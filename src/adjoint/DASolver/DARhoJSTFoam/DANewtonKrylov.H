@@ -32,7 +32,7 @@
         (calcAdjointPCMat). So DARhoJSTFoam does not need the coloring-based
         dRdWTPC.
 
-        Options are read from the rhoJST DAOption: the ANK and NK
+        Options are read from the rhoJST DAOption: the RK4, ANK and NK
         dicts, see readOptions for all options and their defaults.
 
         NOTE: this class is only compiled in the original (non-AD) mode. The
@@ -136,7 +136,6 @@ private:
 
     /// NK options, read from rhoJST.NK
     const dictionary nkDict_;
-    bool nkActive_;
     label nkMaxIters_;
     scalar nkRelTol_;
     scalar nkAbsTol_;
@@ -303,6 +302,9 @@ private:
         const scalar resNormOld,
         const scalar stepSize);
 
+    /// Advance the fields by the configured RK4 steps and increment the iteration index.
+    void solveRK4(const dictionary& options, label& iter);
+
     /// run the ANK iterations, return true if relTol is reached
     bool solveANK(const scalar resNormRef, label& iter);
 
@@ -340,7 +342,7 @@ public:
         iterCallback_ = callback;
     }
 
-    /// Run ANK followed by optional NK from the current fields.
+    /// Run the enabled RK4, ANK and NK stages in order from the current fields.
     /// resNormRef: the reference residual norm for relTol. If <= 0 on input, the residual norm of the current fields is used and returned
     /// relResNorm: the final residual norm relative to resNormRef
     /// Return the number of nonlinear iterations

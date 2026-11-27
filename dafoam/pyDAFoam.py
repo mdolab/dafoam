@@ -527,9 +527,11 @@ class DAOPTION(object):
         ## debugging the accuracy of partial computation, always set it to True
         self.adjUseColoring = True
 
-        ## DARhoJSTFoam flux coefficients and primal solver options. ANK runs first. Enable
-        ## the optional NK stage with "active": True. Each solver accepts partial overrides of
-        ## its nonlinear, GMRES, and preconditioner settings (see DANewtonKrylov::readOptions).
+        ## DARhoJSTFoam runs the active stages in RK4 -> ANK -> NK order.
+        ## With ANK or NK active, RK4 initializes only the first primal solve per solver instance.
+        ## With RK4 alone, each primal solve advances the flow with RK4.
+        ## RK4 takes maxIters local pseudo-time steps with default steadyState in fvSchemes.
+        ## maxCo, maxDeltaT, and rDeltaTSmoothingCoeff apply only to RK4.
         self.rhoJST = {
             "jst_coeffs": {
                 "jst_k2": 0.5,
@@ -538,8 +540,15 @@ class DAOPTION(object):
                 "jst_w0": 0.1,
                 "jst_zeta": 1.0,
             },
-            "ANK": {},
-            "NK": {},
+            "RK4": {
+                "active": False,
+                "maxIters": 100,
+                "maxCo": 0.5,
+                "maxDeltaT": 1e30,
+                "rDeltaTSmoothingCoeff": 0.02,
+            },
+            "ANK": {"active": True},
+            "NK": {"active": False},
         }
 
         ## The Petsc options for solving the adjoint linear equation. These options should work for
@@ -2128,8 +2137,8 @@ class PYDAFOAM(object):
             if isinstance(value, dict):
                 for subKey in value:
                     # no need to set self.options[name][0] since it has the right type
-                    if name == "rhoJST" and subKey == "jst_coeffs":
-                        # Keep the default JST coefficients when a case overrides only some of them.
+                    if name == "rhoJST" and subKey in ("jst_coeffs", "RK4", "ANK", "NK"):
+                        # Keep defaults when a case overrides individual coefficients or solver controls.
                         self.options[name][1][subKey].update(value[subKey])
                     else:
                         self.options[name][1][subKey] = value[subKey]

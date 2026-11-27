@@ -485,6 +485,69 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     }
 }
 
+#if !defined(CODI_ADF) && !defined(CODI_ADR)
+void DAResidualRhoJSTFoam::advanceRK4(const volScalarField& rDeltaT)
+{
+    // Each Jameson stage starts from the same conservative state. Store it
+    // explicitly since OpenFOAM time indexes the steady iteration history.
+    const scalarField rho0(rho_.primitiveField());
+    const vectorField rhoU0(rhoU_.primitiveField());
+    const scalarField rhoE0(rhoE_.primitiveField());
+    const volScalarField muEff("muEff", turbulence_.muEff());
+    const volTensorField tauMC("tauMC", muEff * dev2(Foam::T(fvc::grad(U_))));
+    const scalar alpha[] = {0.25, 1.0 / 3.0, 0.5, 1.0};
+
+    for (const scalar a : alpha)
+    {
+        // Fluxes and sources use the previous stage's primitive state and BCs.
+        this->calcJSTFluxes();
+        if (hasFvSource_)
+        {
+            mesh_.lookupObjectRef<DAFvSource>("DAFvSource").calcFvSource(fvSource_);
+            fvSourceEnergy_ = fvSource_ & U_;
+        }
+        const scalarField dt(a / rDeltaT.primitiveField());
+        rho_.primitiveFieldRef() = rho0 - dt * fvc::div(phi_)().primitiveField();
+        rhoU_.primitiveFieldRef() = rhoU0 - dt * (fvc::div(phiUp_) - fvSource_)().primitiveField();
+        U_.ref() = rhoU_() / rho_();
+        U_.correctBoundaryConditions();
+
+        // The split viscous solves use the full pseudo-step, as in rhoJSTFoam-RK4.
+        const volScalarField rhoRDeltaT(rho_ * rDeltaT);
+        if (!inviscid_)
+        {
+            Foam::solve(fvm::Sp(rhoRDeltaT, U_) - fvm::laplacian(muEff, U_)
+                        == rhoRDeltaT * U_ + fvc::div(tauMC));
+            rhoU_ = rho_ * U_;
+        }
+
+        volScalarField energyDiv(fvc::div(phiEp_) - fvSourceEnergy_);
+        if (!inviscid_)
+        {
+            surfaceScalarField sigmaDotU(
+                "sigmaDotU",
+                (fvc::interpolate(muEff) * mesh_.magSf() * fvc::snGrad(U_)
+                 + fvc::dotInterpolate(mesh_.Sf(), tauMC))
+                    & linearInterpolate(U_));
+            energyDiv -= fvc::div(sigmaDotU);
+        }
+        rhoE_.primitiveFieldRef() = rhoE0 - dt * energyDiv.primitiveField();
+        this->updatePrimitiveFromConservative();
+        if (!inviscid_)
+        {
+            Foam::solve(fvm::Sp(rhoRDeltaT, he_) - fvm::laplacian(turbulence_.alphaEff(), he_)
+                        == rhoRDeltaT * he_);
+            rhoE_ = rho_ * (he_ + 0.5 * magSqr(U_));
+            this->updatePrimitiveFromConservative();
+        }
+    }
+
+    // Correct turbulence once per completed flow step using the steady model equations.
+    this->calcJSTFluxes();
+    mesh_.lookupObjectRef<DATurbulenceModel>("DATurbulenceModel").correct(0);
+}
+#endif
+
 void DAResidualRhoJSTFoam::updateIntermediateVariables()
 {
     /*

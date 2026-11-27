@@ -18,6 +18,7 @@
 #if !defined(CODI_ADF) && !defined(CODI_ADR)
 
 #include "emptyFvPatch.H"
+#include "fvcSmooth.H"
 #include "IOmanip.H"
 #include <sstream>
 #include <iomanip>
@@ -320,7 +321,6 @@ void DANewtonKrylov::readOptions()
     */
 
     // --- NK
-    nkActive_ = nkDict_.getOrDefault<label>("active", 0);
     // convergence: relTol is relative to the reference residual norm
     nkMaxIters_ = nkDict_.getOrDefault<label>("maxIters", 100);
     nkRelTol_ = nkDict_.getOrDefault<scalar>("relTol", 1e-8);
@@ -405,7 +405,7 @@ void DANewtonKrylov::readOptions()
          << ", charTimeStepPhi " << ankCharTimeStepPhi_ << endl;
     printKSP(ankKSP_);
 
-    if (nkActive_)
+    if (nkDict_.getOrDefault<label>("active", 0))
     {
         Info << "NK options:" << nl
              << "    maxIters " << nkMaxIters_ << ", relTol " << nkRelTol_
@@ -1894,6 +1894,50 @@ void DANewtonKrylov::printConvergenceInfo(
     Info << endl;
 }
 
+void DANewtonKrylov::solveRK4(const dictionary& options, label& iter)
+{
+    // The pseudo-time step is local to each cell and independent of the
+    // OpenFOAM time used for function history and solution output.
+    const label maxIters = options.get<label>("maxIters");
+    CFL_ = options.get<scalar>("maxCo");
+    const scalar maxDeltaT = options.get<scalar>("maxDeltaT");
+    const scalar smoothing = options.get<scalar>("rDeltaTSmoothingCoeff");
+    if (maxIters < 1 || CFL_ <= 0 || maxDeltaT <= 0 || smoothing < 0)
+    {
+        FatalIOErrorInFunction(options)
+            << "RK4 requires positive maxIters, maxCo and maxDeltaT, and "
+            << "nonnegative rDeltaTSmoothingCoeff" << exit(FatalIOError);
+    }
+
+    volScalarField rDeltaT(
+        IOobject("rk4RDeltaT", mesh_.time().timeName(), mesh_, IOobject::NO_READ, IOobject::NO_WRITE),
+        mesh_, dimensionedScalar("rDeltaT", dimless / dimTime, 0),
+        fvPatchFieldBase::extrapolatedCalculatedType());
+    // RK stages refresh the flux-dependent boundary conditions at each state.
+    phiBC_.clear();
+    const scalarField& volumes = mesh_.V();
+    for (label step = 0; step < maxIters; ++step)
+    {
+        const volScalarField sumAmaxSf(fvc::surfaceSum(amaxSf_));
+        rDeltaT.primitiveFieldRef() = max(
+            sumAmaxSf.primitiveField() / (2 * CFL_ * volumes), 1 / maxDeltaT);
+        rDeltaT.correctBoundaryConditions();
+        fvc::smooth(rDeltaT, smoothing);
+        daResidual_.advanceRK4(rDeltaT);
+
+        // Refresh the wave speeds and scaled residuals at the completed step.
+        this->calcResiduals();
+        ++nFuncEvals_;
+        this->updateResScale();
+        this->getResidualVec(rVec0_);
+        this->setStateVec(wVec0_, "Var2Vec");
+        scalar resNorm;
+        VecNorm(rVec0_, NORM_2, &resNorm);
+        this->printConvergenceInfo("RK4", ++iter, 1.0, 0.0, resNorm);
+    }
+    this->freezeBCFlux();
+}
+
 bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter)
 {
     /*
@@ -1928,7 +1972,10 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter)
     List<PetscReal> linResHist(ankKSP_.GMRESMaxIters + 1, 0.0);
 
     const label iterStart = iter;
-    this->printConvergenceInfo("ANK", iter, 0.0, 0.0, resNorm);
+    if (iterStart == 0)
+    {
+        this->printConvergenceInfo("ANK", iter, 0.0, 0.0, resNorm);
+    }
 
     for (label iterI = iterStart + 1; iterI <= iterStart + ankMaxIters_; iterI++)
     {
@@ -2253,7 +2300,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
 {
     /*
     Description:
-        Run ANK followed by optional NK from the current conservative and turbulence
+        Run the enabled RK4, ANK and NK stages from the current conservative and turbulence
         fields. ANK -> NK: NK continues with the last ANK CFL and only starts
         if ANK reached its relTol.
 
@@ -2266,8 +2313,19 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
         relResNorm: the final residual norm relative to resNormRef
 
     Return:
-        the number of nonlinear iterations (ANK and NK combined)
+        the number of nonlinear iterations across all active stages
     */
+
+    const dictionary& rhoJST = daOption_.getAllOptions().subDict("rhoJST");
+    const dictionary& rk4 = rhoJST.subDict("RK4");
+    const bool rk4Active = rk4.getOrDefault<label>("active", 0);
+    const bool ankActive = rhoJST.subDict("ANK").getOrDefault<label>("active", 1);
+    const bool nkActive = rhoJST.subDict("NK").getOrDefault<label>("active", 0);
+    if (!rk4Active && !ankActive && !nkActive)
+    {
+        FatalIOErrorInFunction(rhoJST)
+            << "Enable at least one primal stage: RK4, ANK or NK" << exit(FatalIOError);
+    }
 
     nFuncEvals_ = 0;
 
@@ -2291,23 +2349,33 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     this->getResidualVec(rVec0_);
     scalar resNormInit = 0.0;
     VecNorm(rVec0_, NORM_2, &resNormInit);
-    if (resNormRef <= 0)
+    const bool firstPrimal = resNormRef <= 0;
+    if (firstPrimal)
     {
-        resNormRef = resNormInit;
+        resNormRef = max(resNormInit, VSMALL);
     }
     Info << "DANewtonKrylov: initial residual norm " << resNormInit
          << ", reference residual norm " << resNormRef << endl;
 
     label iter = 0;
 
-    // ANK runs first; optional NK continues from its converged state and CFL.
-    const bool ankConverged = this->solveANK(resNormRef, iter);
-    if (nkActive_ && !ankConverged)
+    // Warm starts go directly to ANK/NK unless RK4 is the sole solver.
+    if (rk4Active && (firstPrimal || (!ankActive && !nkActive)))
+    {
+        this->solveRK4(rk4, iter);
+    }
+    // When ANK is active, preserve its convergence gate and CFL handoff to NK.
+    const bool ankConverged = !ankActive || this->solveANK(resNormRef, iter);
+    if (nkActive && !ankConverged)
     {
         Info << "NK skipped because ANK did not reach its relTol" << endl;
     }
-    else if (nkActive_)
+    else if (nkActive)
     {
+        if (!ankActive)
+        {
+            CFL_ = nkCFL0_;
+        }
         this->solveNK(resNormRef, iter);
     }
 
