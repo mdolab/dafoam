@@ -184,6 +184,18 @@ protected:
     /// implement a zeroGradient BC for near wall omega.
     scalarList omegaNearWall_;
 
+    /// the near wall cells of the omegaWallFunction faces (same order as omegaNearWall_)
+    labelList omegaNearWallCells_;
+
+    /// the near wall omega values computed by the omegaWallFunction BC (same order as omegaNearWall_),
+    /// updated in correctOmegaBoundaryConditions
+    scalarList omegaNearWallTarget_;
+
+    /// 1: the omega residual of the near wall cells is diag*(omega - omegaNearWallTarget_), i.e., the same
+    /// constraint as boundaryManipulate in the primal. Used by DARhoJSTFoam, whose Newton-Krylov solver
+    /// drives the residuals to zero, so the residuals must define the near wall omega
+    label constrainOmegaNearWall_ = 0;
+
     /// whether to solve for turb states
     label solveTurbState_ = 0;
 
@@ -237,12 +249,25 @@ public:
     /// specially treatment to correct epsilon BC
     void correctOmegaBoundaryConditions();
 
+    /// return the (relaxed) fvMatrix of k or omega with the div(pc) scheme for the preconditioner
+    tmp<fvScalarMatrix> pcEqn(const word varName);
+
     /// return the diag(), upper(), and lower() scalarFields from the turbulence model's fvMatrix
     virtual void getFvMatrixFields(
         const word varName,
         scalarField& diag,
         scalarField& upper,
         scalarField& lower);
+
+    /// return the boundaryCoeffs of the coupled patches of the same fvMatrix as getFvMatrixFields
+    virtual void getFvMatrixCoupledCoeffs(
+        const word varName,
+        List<scalarField>& coupledCoeffs);
+
+    /// return the approximate derivative of the net source term wrt k or omega
+    virtual void getTurbSourceJacobian(
+        const word varName,
+        scalarField& dSdVar) const;
 
     /// return the value of the destruction term from the turbulence model
     virtual void getTurbProdOverDestruct(volScalarField& PoD) const;

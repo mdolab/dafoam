@@ -70,11 +70,11 @@ void DARhoJSTFoam::initSolver()
                 false))
             .subDict("RAS")
             .lookup("RASModel"));
-    // the first version supports only the SA model
-    if (turbModelName != "SpalartAllmaras")
+    // the supported RAS models: SA and SST
+    if (turbModelName != "SpalartAllmaras" && turbModelName != "kOmegaSST")
     {
         FatalErrorIn("DARhoJSTFoam::initSolver")
-            << "DARhoJSTFoam supports only the SpalartAllmaras RAS model, not "
+            << "DARhoJSTFoam supports only the SpalartAllmaras and kOmegaSST RAS models, not "
             << turbModelName << abort(FatalError);
     }
     daTurbulenceModelPtr_.reset(DATurbulenceModel::New(turbModelName, mesh, daOptionPtr_()));
@@ -135,6 +135,16 @@ label DARhoJSTFoam::solvePrimal()
     // update the BCs, and the conservative and turbulence intermediate
     // variables (rho, rhoU, rhoE, nut, alphat) from p, U, T, nuTilda
     this->updateStateBoundaryConditions();
+
+    // SST: set the near wall omega to its wall function value (the near wall constraint of the omega residual),
+    // as the primal of the segregated solvers does at its first iteration. Otherwise, the initial near wall
+    // omega (e.g., the freestream value) gives a near wall residual many orders of magnitude larger than the
+    // others, which distorts the reference residual norm and the CFL ramp of ANK
+    if (mesh.foundObject<volScalarField>("omega"))
+    {
+        mesh.lookupObjectRef<volScalarField>("omega").correctBoundaryConditions();
+        daTurbulenceModelPtr_->updateIntermediateVariables();
+    }
 
     // print yPlus and the functions (e.g., CD, CL) after each nonlinear iteration,
     // with the time index set to the iteration index

@@ -514,7 +514,12 @@ void DANewtonKrylov::calcWRef()
         equations have similar magnitudes in GMRES and in the norms:
         the averages of rho, |rhoU|, rhoE, and for the turbulence variables
         <name>Ref from the ANK or NK dict. Defaults: nuTilda 1000
-        times the laminar viscosity, others the average of |var|
+        times the laminar viscosity; k 0.01*U^2 with U = |rhoU|/rho, the
+        peak k of turbulent boundary layers (k_max ~ 4.5*u_tau^2 with
+        u_tau ~ 0.05*U);
+        omega its maximum, which is the near wall value ~6*nu/(beta1*y^2),
+        so the scaled omega is in (0, 1] although omega spans many orders of
+        magnitude; others the average of |var|
     */
     WRef_[0] = gAverage(rho_.primitiveField());
     WRef_[1] = max(gAverage(mag(rhoU_.primitiveField())), SMALL);
@@ -528,6 +533,14 @@ void DANewtonKrylov::calcWRef()
         if (name == "nuTilda")
         {
             defaultRef = 1000.0 * gAverage(thermo_.mu()().primitiveField() / rho_.primitiveField());
+        }
+        else if (name == "k")
+        {
+            defaultRef = 0.01 * sqr(WRef_[1] / WRef_[0]);
+        }
+        else if (name == "omega")
+        {
+            defaultRef = max(gMax(turbVars_[idxI].primitiveField()), SMALL);
         }
         WRef_[5 + idxI] = ankDict_.getOrDefault<scalar>(
             name + "Ref",
@@ -571,11 +584,11 @@ void DANewtonKrylov::calcResiduals()
     }
 
     daResidual_.updatePrimitiveFromConservative();
-    // bound nuTilda (primalVarBounds nuTildaMin) so that the SA functions stay finite if a Newton update gives
-    // a negative nuTilda, similar to rhoJSTFoam's max(nuTilda, 0)
-    if (mesh_.foundObject<volScalarField>("nuTilda"))
+    // bound the turbulence variables (primalVarBounds, e.g., nuTildaMin, kMin, omegaMin) so that the turbulence
+    // model functions stay finite if a Newton update gives a negative value, similar to rhoJSTFoam's max(nuTilda, 0)
+    forAll(turbVars_, t)
     {
-        DAUtility::boundVar(daOption_.getAllOptions(), mesh_.lookupObjectRef<volScalarField>("nuTilda"), 0);
+        DAUtility::boundVar(daOption_.getAllOptions(), turbVars_[t], 0);
     }
     daModel_.correctBoundaryConditions();
     daModel_.updateIntermediateVariables();
@@ -1648,9 +1661,10 @@ scalar DANewtonKrylov::physicalityCheck()
         Yildirim et al. 2019 Algorithm 1 (ADflow physicalityCheckANK): the
         largest step omega <= 1 such that |omega*dQ| <= theta_phys*|Q| for
         the density and the total energy E_tot = rhoE - rho*e0 in every cell.
-        Turbulence variables: only the updates that decrease them limit the
-        step (by physicalLSTolTurb); if a cell would limit the step below
-        stepMin, its update is clipped instead
+        Turbulence variables except omega: only the updates that decrease
+        them limit the step (by physicalLSTolTurb); if a cell would limit the
+        step below stepMin, its update is clipped instead. Omega updates are
+        only clipped locally (by physicalLSTolTurb)
     */
     const PetscScalar* wArray;
     PetscScalar* dArray;
@@ -1672,11 +1686,20 @@ scalar DANewtonKrylov::physicalityCheck()
         const scalar dEtot = dArray[i0 + 4] * WRef_[4] - dRho * e0_[cellI];
         omega = min(omega, ankPhysicalLSTol_ * mag(Etot) / (mag(dEtot) + VSMALL));
 
-        // turbulence variables
+        // turbulence variables: only the updates that decrease them limit the step; if a cell would limit
+        // the step below stepMin, its update is clipped instead. Omega does not limit the step (same as
+        // ADflow, which checks only the first turbulence variable): it may need large relative decreases,
+        // e.g., from the freestream value to the wake values. Its update is only clipped locally so that it
+        // does not decrease by more than physicalLSTolTurb, which keeps omega positive
         for (label t = 0; t < nTurb_; t++)
         {
             const scalar wt = wArray[i0 + 5 + t];
             scalar& d = dArray[i0 + 5 + t];
+            if (turbNames_[t] == "omega")
+            {
+                d = min(d, wt * ankPhysicalLSTolTurb_);
+                continue;
+            }
             scalar ratio = wt / (d + VSMALL) * ankPhysicalLSTolTurb_;
             if (ratio < ankStepMin_)
             {

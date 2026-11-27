@@ -9,7 +9,7 @@
 
         - primal: the ANK solver with optional NK refinement (DANewtonKrylov) drives the JST
           residual (DAResidualRhoJSTFoam) and the turbulence residual
-          (DAModel, only SA for now) to zero, fully coupled
+          (DAModel, SA or SST) to zero, fully coupled
         - adjoint: the standard DAFoam reverse-mode AD matrix-free adjoint
           with the primitive states U, p, T and the turbulence variables. The
           adjoint preconditioner is the approximate Jacobian of
