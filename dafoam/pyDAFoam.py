@@ -527,6 +527,21 @@ class DAOPTION(object):
         ## debugging the accuracy of partial computation, always set it to True
         self.adjUseColoring = True
 
+        ## DARhoJSTFoam flux coefficients and primal solver options. ANK runs first. Enable
+        ## the optional NK stage with "active": True. Each solver accepts partial overrides of
+        ## its nonlinear, GMRES, and preconditioner settings (see DANewtonKrylov::readOptions).
+        self.rhoJST = {
+            "jst_coeffs": {
+                "jst_k2": 0.5,
+                "jst_k4": 0.02,
+                "jst_sigma": 6.0,
+                "jst_w0": 0.1,
+                "jst_zeta": 1.0,
+            },
+            "ANK": {},
+            "NK": {},
+        }
+
         ## The Petsc options for solving the adjoint linear equation. These options should work for
         ## most of the case. If the adjoint does not converge, try to increase pcFillLevel to 2, or
         ## try "jacMatReOrdering": "nd"
@@ -2113,7 +2128,11 @@ class PYDAFOAM(object):
             if isinstance(value, dict):
                 for subKey in value:
                     # no need to set self.options[name][0] since it has the right type
-                    self.options[name][1][subKey] = value[subKey]
+                    if name == "rhoJST" and subKey == "jst_coeffs":
+                        # Keep the default JST coefficients when a case overrides only some of them.
+                        self.options[name][1][subKey].update(value[subKey])
+                    else:
+                        self.options[name][1][subKey] = value[subKey]
             else:
                 # It is not dict, just set
                 # no need to set self.options[name][0] since it has the right type

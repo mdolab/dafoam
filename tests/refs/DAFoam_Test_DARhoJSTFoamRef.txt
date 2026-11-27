@@ -1,34 +1,42 @@
+Dictionary Key: CD
+@value         6.2044882116325955 1e-10 1e-12
+Dictionary Key: CL
+@value         0.6670718773414812 1e-10 1e-12
+Dictionary Key: CMZ
+@value     -2094.9280386120231015 1e-10 1e-12
+Dictionary Key: TP1
+@value        22.5246110158977366 1e-10 1e-12
 Dictionary Key: cruise.aero_post.functionals.CMZ
 Dictionary Key: nutilda_in0-Adjoint
-@value      2373.4666291740950328 1e-06 1e-10
+@value      2373.4672182669273752 1e-06 1e-10
 Dictionary Key: nutilda_in0-FD
-@value      2373.4716708077030489 1e-06 1e-10
+@value      2373.4716566801071167 1e-06 1e-10
 Dictionary Key: patchPField20-Adjoint
-@value         0.0007149139532301 1e-06 1e-10
+@value         0.0007149140491068 1e-06 1e-10
 Dictionary Key: patchPField20-FD
-@value         0.0007149140608362 1e-06 1e-10
+@value         0.0007149140642468 1e-06 1e-10
 Dictionary Key: patchV0-Adjoint
-@value        34.6109172664213816 1e-06 1e-10
+@value        34.6109163489898535 1e-06 1e-10
 Dictionary Key: patchV0-FD
-@value        34.6109163494929817 1e-06 1e-10
+@value        34.6109163495711982 1e-06 1e-10
 Dictionary Key: patchV1-Adjoint
-@value      -147.9752019829066114 1e-06 1e-10
+@value      -147.9752017717746355 1e-06 1e-10
 Dictionary Key: patchV1-FD
-@value      -147.9752017392002017 1e-06 1e-10
+@value      -147.9752017391147092 1e-06 1e-10
 Dictionary Key: cruise.aero_post.functionals.TP1
 Dictionary Key: nutilda_in0-Adjoint
-@value         0.1281105258634957 1e-06 1e-10
+@value         0.1281105911982158 1e-06 1e-10
 Dictionary Key: nutilda_in0-FD
-@value         0.1281108286121935 1e-06 1e-10
+@value         0.1281107850372791 1e-06 1e-10
 Dictionary Key: patchPField20-Adjoint
-@value         0.0000072046382501 1e-06 1e-10
+@value         0.0000072046383284 1e-06 1e-10
 Dictionary Key: patchPField20-FD
-@value         0.0000072046383455 1e-06 1e-10
+@value         0.0000072046383401 1e-06 1e-10
 Dictionary Key: patchV0-Adjoint
-@value         0.0988255186259159 1e-06 1e-10
+@value         0.0988255187706415 1e-06 1e-10
 Dictionary Key: patchV0-FD
-@value         0.0988255187941434 1e-06 1e-10
+@value         0.0988255187949107 1e-06 1e-10
 Dictionary Key: patchV1-Adjoint
-@value        -0.0061955371164955 1e-06 1e-10
+@value        -0.0061955381563909 1e-06 1e-10
 Dictionary Key: patchV1-FD
-@value        -0.0061955381678303 1e-06 1e-10
+@value        -0.0061955381679581 1e-06 1e-10

@@ -32,7 +32,7 @@
         (calcAdjointPCMat). So DARhoJSTFoam does not need the coloring-based
         dRdWTPC.
 
-        Options are read from system/fvSolution: the ANK and NewtonKrylov
+        Options are read from the rhoJST DAOption: the ANK and NK
         dicts, see readOptions for all options and their defaults.
 
         NOTE: this class is only compiled in the original (non-AD) mode. The
@@ -134,7 +134,7 @@ private:
     label pResPerVol_, UResPerVol_, TResPerVol_;
     labelList turbResPerVol_;
 
-    /// NK options, read from system/fvSolution NewtonKrylov
+    /// NK options, read from rhoJST.NK
     const dictionary nkDict_;
     bool nkActive_;
     label nkMaxIters_;
@@ -145,9 +145,8 @@ private:
     label nkPCLag_;
     KSPOptions nkKSP_;
 
-    /// ANK options, read from system/fvSolution ANK
+    /// ANK options, read from rhoJST.ANK
     const dictionary ankDict_;
-    bool ankActive_;
     label ankMaxIters_;
     scalar ankRelTol_;
     scalar ankCFL0_;
@@ -308,7 +307,7 @@ private:
     bool solveANK(const scalar resNormRef, label& iter);
 
     /// run the NK iterations
-    void solveNK(const scalar resNormRef, const scalar CFLInit, label& iter);
+    void solveNK(const scalar resNormRef, label& iter);
 
     /// print the convergence information of one nonlinear iteration and call iterCallback_
     void printConvergenceInfo(
@@ -341,7 +340,7 @@ public:
         iterCallback_ = callback;
     }
 
-    /// Run ANK and/or NK from the current fields.
+    /// Run ANK followed by optional NK from the current fields.
     /// resNormRef: the reference residual norm for relTol. If <= 0 on input, the residual norm of the current fields is used and returned
     /// relResNorm: the final residual norm relative to resNormRef
     /// Return the number of nonlinear iterations

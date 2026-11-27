@@ -374,7 +374,7 @@ label DALinearEqn::solveLinearEqn(
     KSPSolve(ksp, rhsVec, solVec);
 
     //Print convergence information
-    label its;
+    PetscInt its;
     KSPGetIterationNumber(ksp, &its);
     PetscScalar initResNorm = rGMRESHist[0];
     PetscScalar finalResNorm = rGMRESHist[its];
@@ -382,7 +382,7 @@ label DALinearEqn::solveLinearEqn(
     KSPGetConvergedReason(ksp, &reason);
     PetscPrintf(
         PETSC_COMM_WORLD,
-        "Main iteration %D KSP Residual norm %14.12e %.2f s \n",
+        "Main iteration %" PetscInt_FMT " KSP Residual norm %14.12e %.2f s \n",
         its,
         finalResNorm,
         this->getRunTime());
@@ -463,7 +463,7 @@ PetscErrorCode DALinearEqn::myKSPMonitor(
 
         PetscPrintf(
             PETSC_COMM_WORLD,
-            "Main iteration %D KSP Residual norm %14.12e %.2f s. ",
+            "Main iteration %" PetscInt_FMT " KSP Residual norm %14.12e %.2f s. ",
             n,
             rnorm,
             runTime);

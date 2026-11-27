@@ -8,6 +8,7 @@
 \*---------------------------------------------------------------------------*/
 
 #include "DAResidualRhoJSTFoam.H"
+#include "orthogonalSnGrad.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -58,12 +59,12 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
     }
 
     // JST coefficients (same defaults as rhoJSTFoam)
-    const IOdictionary& fvSchemes = mesh_.thisDb().lookupObject<IOdictionary>("fvSchemes");
-    jst_k2_ = fvSchemes.lookupOrDefault<scalar>("jst_k2", 0.5);
-    jst_k4_ = fvSchemes.lookupOrDefault<scalar>("jst_k4", 0.02);
-    jst_sigma_ = fvSchemes.lookupOrDefault<scalar>("jst_sigma", 6.0);
-    jst_w0_ = fvSchemes.lookupOrDefault<scalar>("jst_w0", 0.1);
-    jst_zeta_ = fvSchemes.lookupOrDefault<scalar>("jst_zeta", 1.0);
+    const dictionary& coeffs = daOption.getAllOptions().subDict("rhoJST").subDict("jst_coeffs");
+    jst_k2_ = coeffs.get<scalar>("jst_k2");
+    jst_k4_ = coeffs.get<scalar>("jst_k4");
+    jst_sigma_ = coeffs.get<scalar>("jst_sigma");
+    jst_w0_ = coeffs.get<scalar>("jst_w0");
+    jst_zeta_ = coeffs.get<scalar>("jst_zeta");
 
     Info << "DAResidualRhoJSTFoam: jst_k2: " << jst_k2_ << ", jst_k4: " << jst_k4_
          << ", jst_sigma: " << jst_sigma_ << ", jst_w0: " << jst_w0_
@@ -150,6 +151,115 @@ void DAResidualRhoJSTFoam::calcResiduals(const dictionary& options)
     normalizeResiduals(pRes);
     normalizeResiduals(URes);
     normalizeResiduals(TRes);
+}
+
+tmp<surfaceScalarField> DAResidualRhoJSTFoam::calcJSTShockSensor() const
+{
+    // |p_N - p_P| (orthogonal snGrad without non-orthogonal corrections)
+    surfaceScalarField sDiff(
+        mag(fv::orthogonalSnGrad<scalar>(mesh_).snGrad(p_)) / mesh_.deltaCoeffs());
+    // |p_N + p_P|
+    surfaceScalarField sSum(2.0 * linearInterpolate(p_));
+
+    tmp<surfaceScalarField> tsensor(
+        new surfaceScalarField("sensor", sDiff / (sSum + smallP_)));
+    tsensor.ref().setOriented(false);
+    tsensor.ref() = min(max(tsensor(), scalar(0)), scalar(1));
+
+    return tsensor;
+}
+
+tmp<surfaceScalarField> DAResidualRhoJSTFoam::calcJSTWeightDissipation() const
+{
+    const surfaceScalarField& w = mesh_.weights();
+    const surfaceVectorField& Sf = mesh_.Sf();
+    const surfaceScalarField& magSf = mesh_.magSf();
+    const labelUList& owner = mesh_.owner();
+    const labelUList& neighbour = mesh_.neighbour();
+
+    // sum_f (w_Pf - 0.5)*S_Pf and sum_f |S_Pf| of each cell. The neighbour
+    // weight is 1 - w and its outward area vector is -Sf
+    vectorField sumWS(mesh_.nCells(), vector::zero);
+    scalarField sumMagS(mesh_.nCells(), scalar(0));
+    forAll(owner, faceI)
+    {
+        const vector ws((w[faceI] - 0.5) * Sf[faceI]);
+        sumWS[owner[faceI]] += ws;
+        sumWS[neighbour[faceI]] += ws;
+        sumMagS[owner[faceI]] += magSf[faceI];
+        sumMagS[neighbour[faceI]] += magSf[faceI];
+    }
+    forAll(mesh_.boundary(), patchI)
+    {
+        const fvPatch& patch = mesh_.boundary()[patchI];
+        const labelUList& faceCells = patch.faceCells();
+        const scalarField& wP = w.boundaryField()[patchI];
+        const vectorField& SfP = Sf.boundaryField()[patchI];
+        const scalarField& magSfP = magSf.boundaryField()[patchI];
+        forAll(faceCells, faceI)
+        {
+            // only coupled (processor) faces contribute to the asymmetry
+            if (patch.coupled())
+            {
+                sumWS[faceCells[faceI]] += (wP[faceI] - 0.5) * SfP[faceI];
+            }
+            sumMagS[faceCells[faceI]] += magSfP[faceI];
+        }
+    }
+
+    // weight asymmetry a of the cells, with the processor neighbour values
+    volScalarField a(
+        IOobject(
+            "weightAsymmetry",
+            mesh_.time().timeName(),
+            mesh_,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE,
+            false),
+        mesh_,
+        dimensionedScalar("a", dimless, 0.0));
+    forAll(a, cellI)
+    {
+        a[cellI] = mag(sumWS[cellI]) / max(sumMagS[cellI], scalar(VSMALL));
+    }
+    a.correctBoundaryConditions();
+
+    // face coefficient max(max(a_P, a_N) - jst_w0_, 0), zero on non-coupled
+    // boundaries (no dissipation flux there)
+    tmp<surfaceScalarField> tepsW(
+        new surfaceScalarField(
+            IOobject(
+                "epsW",
+                mesh_.time().timeName(),
+                mesh_,
+                IOobject::NO_READ,
+                IOobject::NO_WRITE,
+                false),
+            mesh_,
+            dimensionedScalar("epsW", dimless, 0.0)));
+    surfaceScalarField& epsW = tepsW.ref();
+    forAll(owner, faceI)
+    {
+        epsW[faceI] =
+            max(max(a[owner[faceI]], a[neighbour[faceI]]) - jst_w0_, scalar(0));
+    }
+    forAll(mesh_.boundary(), patchI)
+    {
+        const fvPatch& patch = mesh_.boundary()[patchI];
+        if (patch.coupled())
+        {
+            const scalarField aN(a.boundaryField()[patchI].patchNeighbourField());
+            const labelUList& faceCells = patch.faceCells();
+            scalarField& epsWP = epsW.boundaryFieldRef()[patchI];
+            forAll(epsWP, faceI)
+            {
+                epsWP[faceI] =
+                    max(max(a[faceCells[faceI]], aN[faceI]) - jst_w0_, scalar(0));
+            }
+        }
+    }
+
+    return tepsW;
 }
 
 void DAResidualRhoJSTFoam::calcJSTFluxes()
@@ -256,12 +366,12 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     // pressure shock sensor, frozen at the ANK base state for R1
     const surfaceScalarField sensor(
         "sensor",
-        approxJST ? *frozenSensorPtr_ : JSTShockSensor(p_, smallP_)());
+        approxJST ? *frozenSensorPtr_ : calcJSTShockSensor()());
 
     // JST dissipation coefficients plus the weight dissipation
     surfaceScalarField eps2(jst_k2_ * sensor);
     eps2.setOriented(false);
-    eps2 += JSTWeightDissipation(mesh, jst_w0_);
+    eps2 += calcJSTWeightDissipation();
     surfaceScalarField eps4(max(scalar(0), jst_k4_ - eps2));
     eps4.setOriented(false);
     if (approxJST)

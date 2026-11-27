@@ -7,7 +7,7 @@
         Child class for DARhoJSTFoam: a steady, density-based, compressible
         RANS solver with the JST scheme, integrated from rhoJSTFoam.
 
-        - primal: the ANK and/or NK solver DANewtonKrylov drives the JST
+        - primal: the ANK solver with optional NK refinement (DANewtonKrylov) drives the JST
           residual (DAResidualRhoJSTFoam) and the turbulence residual
           (DAModel, only SA for now) to zero, fully coupled
         - adjoint: the standard DAFoam reverse-mode AD matrix-free adjoint
@@ -15,9 +15,9 @@
           adjoint preconditioner is the approximate Jacobian of
           DANewtonKrylov (calcdRdWT with isPC = 1), so no coloring is needed
 
-        Options: JST coefficients in system/fvSchemes (jst_k2, jst_k4,
+        Options: JST coefficients in rhoJST.jst_coeffs (jst_k2, jst_k4,
         jst_sigma, jst_w0, jst_zeta), ANK and NK options in
-        system/fvSolution (ANK and NewtonKrylov dicts). See rhoJSTFoam's
+        rhoJST.ANK and rhoJST.NK. See rhoJSTFoam's
         README.md for the formulation.
 
 \*---------------------------------------------------------------------------*/

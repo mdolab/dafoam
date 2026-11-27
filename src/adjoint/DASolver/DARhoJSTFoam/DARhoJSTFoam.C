@@ -148,7 +148,7 @@ label DARhoJSTFoam::solvePrimal()
             }
         });
 
-    // run ANK and/or NK. The reference residual norm for relTol is the one
+    // run ANK followed by optional NK. The reference residual norm for relTol is the one
     // of the first (cold start) primal solution
     scalar relResNorm = 1.0;
     label nIters = daNewtonKrylovPtr_->solve(nkResNormRef_, relResNorm);

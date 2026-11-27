@@ -5,7 +5,7 @@ against central finite differences (FD) of the primal solutions (DARhoJSTFoam's
 ANK/NK primal solver runs in the original, non-AD mode only, so the forward-mode
 AD reference used by the other *Forward tests is not available).
 
-Same case and functions as runRegTests_DARhoSimpleFoamForward.py, but aero only:
+Same channel case as runRegTests_DARhoSimpleFoamForward.py, but aero only:
 no actuator disk (fvSource) and adiabatic walls (no heated wall). DARhoJSTFoam
 supports only the SpalartAllmaras model (no fv3), and no wall functions are used
 (the iterative wall function adds noise to the FD).
@@ -38,42 +38,82 @@ replace_text_in_file(
     "        type            fixedValue;\n        value           uniform 310;",
     "        type            zeroGradient;",
 )
-# DARhoJSTFoam settings: the viscous stress scheme and the JST coefficients in fvSchemes,
-# and the ANK/NK primal solver options in fvSolution
-replace_text_in_file(
-    "system/fvSchemes",
-    "    div(pc)                                             bounded Gauss upwind;",
-    "    div(pc)                                             bounded Gauss upwind;\n"
-    + "    div(tauMC)                                          Gauss linear;",
-)
-replace_text_in_file(
-    "system/fvSchemes",
-    "wallDist",
-    "jst_k2 0.5;\njst_k4 0.02;\njst_sigma 6;\njst_w0 0.1;\njst_zeta 1;\n\nwallDist",
-)
-replace_text_in_file(
-    "system/fvSolution",
-    "potentialFlow",
-    "ANK\n{\n    active true;\n    maxIters 300;\n    relTol 1e-3;\n    secondOrdSwitchTol 1e-2;\n}\n"
-    + "NewtonKrylov\n{\n    active true;\n    maxIters 100;\n    relTol 1e-13;\n    PCFillLevel 1;\n}\n"
-    + "potentialFlow",
-)
 gcomm.Barrier()
 
 # aero setup
 # Mach 0.3 at T = 300 K: U0 = 0.3*sqrt(1.4*287*300)
 U0 = 104.0
 p0 = 101325.0
+# Normalize wall forces by the reference dynamic pressure and the 1 m² inlet area.
+rhoRef = p0 / (287.0 * 300.0)
+forceScale = 1.0 / (0.5 * rhoRef * U0**2 * 1.0)
 nuTilda0 = 4.5e-4
 nPatchFaces = 49
 
 daOptions = {
     "designSurfaces": ["walls"],
     "solverName": "DARhoJSTFoam",
-    "primalMinResTol": 1.0e-11,
-    "primalMinResTolDiff": 1e4,
+    "rhoJST": {
+        "jst_coeffs": {
+            "jst_k2": 0.5,
+            "jst_k4": 0.02,
+            "jst_sigma": 6.0,
+            "jst_w0": 0.1,
+            "jst_zeta": 1.0,
+        },
+        "ANK": {
+            "maxIters": 300,  # Case override (default 200)
+            "relTol": 1e-3,  # Case override (default 1e-8)
+            "secondOrdSwitchTol": 1e-2,  # Case override (default 0.0)
+            "CFL0": 5.0,
+            "CFLMin0": 1.0,
+            "CFLLimit": 1e5,
+            "CFLFactor": 10.0,
+            "CFLExponent": 0.5,
+            "CFLCutback": 0.5,
+            "stepMin": 0.01,
+            "constCFLStep": 0.4,
+            "physicalLSTol": 0.2,
+            "physicalLSTolTurb": 0.99,
+            "unsteadyLSTol": 1.0,
+            "PCUpdateTol": 0.5,
+            "JacobianLag": 10,
+            "linResMax": 0.1,
+            "charTimeStep": "none",  # Choices are "none" and "VLR".
+            "charTimeStepPhi": 0.1,
+            # "MachInf": 0.3,  # Required only for "VLR". Use the case Mach number.
+            # "nuTildaRef": 0.01,  # Example override. By default use NK's value or 1000 * mean(mu/rho).
+            # GMRES and preconditioner
+            "GMRESRelTol": 0.05,
+            "GMRESMaxIters": 40,
+            "GMRESRestart": 40,  # Defaults to GMRESMaxIters when omitted.
+            "ASMOverlap": 1,
+            "GlobalPCIters": 1,
+            "LocalPCIters": 1,
+            "PCFillLevel": 2,
+            "JacMatReOrdering": "natural",
+        },
+        "NK": {
+            "active": True,  # Case override (default False)
+            "maxIters": 100,
+            "relTol": 1e-13,  # Case override (default 1e-8)
+            "absTol": 1e-16,
+            "CFL0": 10.0,
+            "CFLMax": 1e8,
+            "PCLag": 1,
+            # "nuTildaRef": 0.01,  # Example override. Default is 1000 * mean(mu/rho).
+            # GMRES and preconditioner
+            "GMRESRelTol": 0.05,
+            "GMRESMaxIters": 100,
+            "GMRESRestart": 100,  # Defaults to GMRESMaxIters when omitted.
+            "ASMOverlap": 1,
+            "GlobalPCIters": 1,
+            "LocalPCIters": 1,
+            "PCFillLevel": 1,
+            "JacMatReOrdering": "natural",
+        },
+    },
     "printDAOptions": False,
-    "useAD": {"mode": "reverse", "seedIndex": 0, "dvName": "shape"},
     "primalBC": {
         "U0": {"variable": "U", "patches": ["inlet"], "value": [U0, 0.0, 0.0]},
         "p0": {"variable": "p", "patches": ["outlet"], "value": [p0]},
@@ -82,6 +122,22 @@ daOptions = {
         "thermo:mu": 1.0e-5,
     },
     "function": {
+        "CD": {
+            "type": "force",
+            "source": "patchToFace",
+            "patches": ["walls"],
+            "directionMode": "fixedDirection",
+            "direction": [1.0, 0.0, 0.0],
+            "scale": forceScale,
+        },
+        "CL": {
+            "type": "force",
+            "source": "patchToFace",
+            "patches": ["walls"],
+            "directionMode": "fixedDirection",
+            "direction": [0.0, 1.0, 0.0],
+            "scale": forceScale,
+        },
         "CMZ": {
             "type": "moment",
             "source": "patchToFace",
@@ -97,7 +153,7 @@ daOptions = {
             "scale": 1.0 / (0.5 * U0 * U0),
         },
     },
-    "adjEqnOption": {"gmresRelTol": 1.0e-12, "pcFillLevel": 1, "jacMatReOrdering": "natural"},
+    "adjEqnOption": {"gmresRelTol": 1.0e-12, "jacMatReOrdering": "natural"},
     "normalizeStates": {"U": U0, "p": p0, "nuTilda": 1e-3, "T": 300.0},
     "inputInfo": {
         "patchV": {
@@ -191,79 +247,44 @@ class Top(Multipoint):
         self.add_objective("cruise.aero_post.TP1", scaler=1.0)
 
 
-def run_tests_fd(om, Top, comm, funcNames, dvNames, dvIndices, fdSteps, funcDict, derivDict):
-    """
-    Compute the adjoint total derivatives and verify them against central finite
-    differences: dF/dx_i ~ (F(x + h e_i) - F(x - h e_i)) / (2 h)
+prob = om.Problem()
+prob.model = Top()
+prob.setup(mode="rev")
+om.n2(prob, show_browser=False, outfile="mphys_aero.html")
+prob.run_model()
 
-    Inputs:
-        dvNames, dvIndices: the design variables and the indices to check, e.g.,
-        ["patchV"], [[0, 1]]
-        fdSteps: the FD step for each design variable, e.g., [1e-3]
+# Record the converged primal values before check_totals perturbs the inputs.
+if gcomm.rank == 0:
+    funcDict = {name: prob.get_val(f"cruise.aero_post.{name}").copy() for name in daOptions["function"]}
 
-    Outputs:
-        funcDict: the function values at the baseline
-        derivDict: derivDict[funcName]["<dvName><index>-Adjoint"] and
-        derivDict[funcName]["<dvName><index>-FD"]
-    """
-
-    # adjoint-deriv
-    prob = om.Problem()
-    prob.model = Top()
-    prob.setup(mode="rev")
-    om.n2(prob, show_browser=False, outfile="mphys_aero.html")
-    prob.run_model()
-    totals = prob.compute_totals(of=funcNames)
-
-    if comm.rank == 0:
-        print(totals)
-    for funcName in funcNames:
-        funcDict[funcName] = prob.get_val(funcName)
-        derivDict[funcName] = {}
-
-    # FD-deriv, each primal is warm started from the previous solution
-    for i, dvName in enumerate(dvNames):
-        h = fdSteps[i]
-        x0 = prob.get_val(dvName).copy()
-        for tempI, index in enumerate(dvIndices[i]):
-            funcVals = []
-            for sign in [1.0, -1.0]:
-                x = x0.copy()
-                x[index] += sign * h
-                prob.set_val(dvName, x)
-                prob.run_model()
-                funcVals.append({f: prob.get_val(f)[0] for f in funcNames})
-            prob.set_val(dvName, x0)
-
-            for funcName in funcNames:
-                adj = totals[(funcName, dvName)][0][tempI]
-                fd = (funcVals[0][funcName] - funcVals[1][funcName]) / (2.0 * h)
-                derivDict[funcName]["%s%i-Adjoint" % (dvName, index)] = [adj]
-                derivDict[funcName]["%s%i-FD" % (dvName, index)] = fd
-                if comm.rank == 0:
-                    print(
-                        "%s wrt %s[%i]: Adjoint %.12e FD %.12e RelErr %.3e"
-                        % (funcName, dvName, index, adj, fd, abs(adj - fd) / max(abs(fd), 1e-16))
-                    )
-
-    # run the baseline again so the case is left at the baseline solution
-    prob.run_model()
-
-
-funcDict = {}
-derivDict = {}
-
-dvNames = ["patchV", "nutilda_in", "patchPField"]
-dvIndices = [[0, 1], [0], [20]]
-fdSteps = [1e-3, 1e-6, 1.0]
 funcNames = [
     "cruise.aero_post.functionals.TP1",
     "cruise.aero_post.functionals.CMZ",
 ]
+derivDict = {name: {} for name in funcNames}
 
-# run the adjoint and FD ref
-run_tests_fd(om, Top, gcomm, funcNames, dvNames, dvIndices, fdSteps, funcDict, derivDict)
+# Use an absolute FD step suited to each design variable's scale.
+for dvName, indices, step in [
+    ("patchV", [0, 1], 1e-3),
+    ("nutilda_in", [0], 1e-6),
+    ("patchPField", [20], 1.0),
+]:
+    results = prob.check_totals(
+        of=funcNames,
+        wrt=[dvName],
+        compact_print=True,
+        step=step,
+        form="central",
+        step_calc="abs",
+    )
+    if gcomm.rank == 0:
+        for funcName in funcNames:
+            deriv = results[(funcName, dvName)]
+            # Columns follow the selected design indices (column 0 is pressure face 20).
+            for col, index in enumerate(indices):
+                derivDict[funcName][f"{dvName}{index}-Adjoint"] = deriv["J_rev"][0, col]
+                derivDict[funcName][f"{dvName}{index}-FD"] = deriv["J_fd"][0, col]
 
-# write the test results
 if gcomm.rank == 0:
+    reg_write_dict(funcDict, 1e-10, 1e-12)
     reg_write_dict(derivDict, 1e-6, 1e-10)

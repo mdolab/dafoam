@@ -23,7 +23,7 @@
           updatePrimitiveFromConservative, which computes U, e, p, T and
           their BCs from the conservative variables rho, rhoU, rhoE)
 
-        JST coefficients are read from system/fvSchemes (defaults in
+        JST coefficients are read from rhoJST.jst_coeffs (defaults in
         brackets): jst_k2 (0.5), jst_k4 (0.02), jst_sigma (6), jst_w0 (0.1),
         jst_zeta (1). See rhoJSTFoam/README.md for the formulation.
 
@@ -36,8 +36,6 @@
 #include "addToRunTimeSelectionTable.H"
 #include "fluidThermo.H"
 #include "turbulentFluidThermoModel.H"
-#include "orthogonalSnGrad.H"
-#include "DAJSTTools.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -100,7 +98,7 @@ protected:
     /// whether the flow is inviscid (mu = 0)
     label inviscid_ = 0;
 
-    /// \name JST coefficients from fvSchemes
+    /// \name JST coefficients from rhoJST.jst_coeffs
     //@{
     scalar jst_k2_;
     scalar jst_k4_;
@@ -152,6 +150,12 @@ public:
     /// update U, e, T, p and their BCs, and the boundary values of rho, rhoU, rhoE from the interior conservative variables (used by DANewtonKrylov)
     void updatePrimitiveFromConservative();
 
+    /// Return the face shock sensor computed from the current pressure, bounded to [0, 1].
+    tmp<surfaceScalarField> calcJSTShockSensor() const;
+
+    /// Return the extra second-order face dissipation for cells with asymmetric interpolation weights.
+    tmp<surfaceScalarField> calcJSTWeightDissipation() const;
+
     /// set the frozen shock sensor for the approximate residual R1 (ANK), nullptr gives the exact residual
     void setFrozenSensor(const surfaceScalarField* sensorPtr)
     {
@@ -176,17 +180,9 @@ public:
     {
         return jst_sigma_;
     }
-    scalar jstW0() const
-    {
-        return jst_w0_;
-    }
     scalar jstZeta() const
     {
         return jst_zeta_;
-    }
-    const dimensionedScalar& smallP() const
-    {
-        return smallP_;
     }
     //@}
 };
