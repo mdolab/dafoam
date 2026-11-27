@@ -136,7 +136,7 @@ label DARhoJSTFoam::solvePrimal()
     // variables (rho, rhoU, rhoE, nut, alphat) from p, U, T, nuTilda
     this->updateStateBoundaryConditions();
 
-    // print the functions (e.g., CD, CL) after each nonlinear iteration,
+    // print yPlus and the functions (e.g., CD, CL) after each nonlinear iteration,
     // with the time index set to the iteration index
     daNewtonKrylovPtr_->setIterCallback(
         [this, &runTime, nSteps](label iterI)
@@ -144,6 +144,7 @@ label DARhoJSTFoam::solvePrimal()
             if (iterI >= 1 && iterI <= nSteps)
             {
                 runTime.setTime(scalar(iterI), iterI);
+                daTurbulenceModelPtr_->printYPlus(1);
                 this->calcAllFunctions(1);
             }
         });
@@ -170,7 +171,6 @@ label DARhoJSTFoam::solvePrimal()
     runTime.setTime(scalar(finalIndex), finalIndex);
     Info << "Final functions:" << endl;
     this->calcAllFunctions(1);
-    daTurbulenceModelPtr_->printYPlus(1);
     this->printElapsedTime(runTime, 1);
 
     runTime.writeNow();
