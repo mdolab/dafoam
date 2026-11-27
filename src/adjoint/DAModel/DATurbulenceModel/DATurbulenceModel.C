@@ -624,6 +624,15 @@ void DATurbulenceModel::getFvMatrixFields(
         << abort(FatalError);
 }
 
+void DATurbulenceModel::getFvMatrixCoupledCoeffs(
+    const word varName,
+    List<scalarField>& coupledCoeffs)
+{
+    FatalErrorIn("DATurbulenceModel::getFvMatrixCoupledCoeffs")
+        << "Child class not implemented!"
+        << abort(FatalError);
+}
+
 void DATurbulenceModel::getTurbSourceJacobian(
     const word varName,
     scalarField& dSdVar) const

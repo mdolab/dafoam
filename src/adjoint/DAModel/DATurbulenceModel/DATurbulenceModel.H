@@ -285,6 +285,11 @@ public:
         scalarField& upper,
         scalarField& lower);
 
+    /// return the boundaryCoeffs of the coupled (processor) patches of the same fvMatrix as getFvMatrixFields
+    virtual void getFvMatrixCoupledCoeffs(
+        const word varName,
+        List<scalarField>& coupledCoeffs);
+
     /// return the approximate derivative of the net source term (production - destruction) wrt varName, per unit volume
     virtual void getTurbSourceJacobian(
         const word varName,

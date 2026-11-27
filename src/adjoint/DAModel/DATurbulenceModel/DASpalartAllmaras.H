@@ -144,12 +144,20 @@ public:
     /// solve the residual equations and update the state
     virtual void correct(label printToScreen);
 
+    /// return the (relaxed) fvMatrix of nuTilda with the div(pc) scheme for the preconditioner
+    tmp<fvScalarMatrix> nuTildaPCEqn(const word varName);
+
     /// return the diag(), upper(), and lower() scalarFields from the turbulence model's fvMatrix
     virtual void getFvMatrixFields(
         const word varName,
         scalarField& diag,
         scalarField& upper,
         scalarField& lower);
+
+    /// return the boundaryCoeffs of the coupled patches of the same fvMatrix as getFvMatrixFields
+    virtual void getFvMatrixCoupledCoeffs(
+        const word varName,
+        List<scalarField>& coupledCoeffs);
 
     /// return the approximate derivative of the net source term wrt nuTilda
     virtual void getTurbSourceJacobian(

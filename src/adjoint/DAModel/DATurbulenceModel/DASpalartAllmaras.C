@@ -487,16 +487,12 @@ void DASpalartAllmaras::calcResiduals(const dictionary& options)
     return;
 }
 
-void DASpalartAllmaras::getFvMatrixFields(
-    const word varName,
-    scalarField& diag,
-    scalarField& upper,
-    scalarField& lower)
+tmp<fvScalarMatrix> DASpalartAllmaras::nuTildaPCEqn(const word varName)
 {
-    /* 
+    /*
     Description:
-        return the diag(), upper(), and lower() scalarFields from the turbulence model's fvMatrix
-        this will be use to compute the preconditioner matrix
+        return the (relaxed) fvMatrix of nuTilda with the div(pc) scheme, used by
+        getFvMatrixFields and getFvMatrixCoupledCoeffs to compute the preconditioner matrix
     */
 
     if (varName != "nuTilda")
@@ -513,7 +509,7 @@ void DASpalartAllmaras::getFvMatrixFields(
 
     volScalarField rho = this->rho();
 
-    fvScalarMatrix nuTildaEqn(
+    tmp<fvScalarMatrix> nuTildaEqn(
         fvm::ddt(phase_, rho, nuTilda_)
             + fvm::div(phaseRhoPhi_, nuTilda_, "div(pc)")
             - fvm::laplacian(phase_ * rho * DnuTildaEff(), nuTilda_)
@@ -521,11 +517,55 @@ void DASpalartAllmaras::getFvMatrixFields(
         == Cb1_ * phase_ * rho * Stilda * nuTilda_ * betaFINuTilda_
             - fvm::Sp(Cw1_ * phase_ * rho * fw(Stilda) * nuTilda_ / sqr(y_), nuTilda_));
 
-    nuTildaEqn.relax();
+    nuTildaEqn.ref().relax();
 
-    diag = nuTildaEqn.D();
-    upper = nuTildaEqn.upper();
-    lower = nuTildaEqn.lower();
+    return nuTildaEqn;
+}
+
+void DASpalartAllmaras::getFvMatrixFields(
+    const word varName,
+    scalarField& diag,
+    scalarField& upper,
+    scalarField& lower)
+{
+    /*
+    Description:
+        return the diag(), upper(), and lower() scalarFields from the turbulence model's fvMatrix
+        this will be use to compute the preconditioner matrix
+    */
+
+    tmp<fvScalarMatrix> nuTildaEqn(this->nuTildaPCEqn(varName));
+
+    diag = nuTildaEqn().D();
+    upper = nuTildaEqn().upper();
+    lower = nuTildaEqn().lower();
+}
+
+void DASpalartAllmaras::getFvMatrixCoupledCoeffs(
+    const word varName,
+    List<scalarField>& coupledCoeffs)
+{
+    /*
+    Description:
+        return the boundaryCoeffs of the coupled (processor) patches of the same fvMatrix as
+        getFvMatrixFields (empty for the other patches). The coefficient of the neighbour cell
+        across a coupled face is -boundaryCoeffs (see fvMatrix::operator&)
+    */
+
+    tmp<fvScalarMatrix> nuTildaEqn(this->nuTildaPCEqn(varName));
+
+    coupledCoeffs.setSize(mesh_.boundary().size());
+    forAll(mesh_.boundary(), patchI)
+    {
+        if (mesh_.boundary()[patchI].coupled())
+        {
+            coupledCoeffs[patchI] = nuTildaEqn().boundaryCoeffs()[patchI];
+        }
+        else
+        {
+            coupledCoeffs[patchI].clear();
+        }
+    }
 }
 
 void DASpalartAllmaras::solveAdjointFP(

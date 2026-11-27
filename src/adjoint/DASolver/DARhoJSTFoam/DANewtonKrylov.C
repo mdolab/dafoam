@@ -571,6 +571,12 @@ void DANewtonKrylov::calcResiduals()
     }
 
     daResidual_.updatePrimitiveFromConservative();
+    // bound nuTilda (primalVarBounds nuTildaMin) so that the SA functions stay finite if a Newton update gives
+    // a negative nuTilda, similar to rhoJSTFoam's max(nuTilda, 0)
+    if (mesh_.foundObject<volScalarField>("nuTilda"))
+    {
+        DAUtility::boundVar(daOption_.getAllOptions(), mesh_.lookupObjectRef<volScalarField>("nuTilda"), 0);
+    }
     daModel_.correctBoundaryConditions();
     daModel_.updateIntermediateVariables();
 
@@ -1399,7 +1405,7 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
     // the coefficients of their fvMatrix (DATurbulenceModel::
     // getFvMatrixFields, the diagonal includes the boundary contributions).
     // The flow/turbulence couplings are only in the matrix-free Jacobian.
-    // NOTE: the processor-boundary coefficients are not included
+    // The processor-boundary coefficients are from getFvMatrixCoupledCoeffs
     DATurbulenceModel& daTurb = const_cast<DATurbulenceModel&>(daModel_.getDATurbulenceModel());
     forAll(turbNames_, t)
     {
@@ -1440,6 +1446,36 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
         {
             addTurb(owner[faceI], neighbour[faceI], upper[faceI]);
             addTurb(neighbour[faceI], owner[faceI], lower[faceI]);
+        }
+
+        // coupled (processor) faces: the neighbour cell coefficient is -boundaryCoeffs (same as rhoJSTFoam)
+        List<scalarField> coupledCoeffs;
+        daTurb.getFvMatrixCoupledCoeffs(turbNames_[t], coupledCoeffs);
+        forAll(mesh_.boundary(), patchI)
+        {
+            if (mesh_.boundary()[patchI].coupled())
+            {
+                const labelUList& faceCells = mesh_.boundary()[patchI].faceCells();
+                const scalarField& bc = coupledCoeffs[patchI];
+                forAll(bc, faceI)
+                {
+                    const label P = faceCells[faceI];
+                    if (!adjointMode)
+                    {
+                        PetscInt row = nVars_ * globalCells_.toGlobal(P) + vI;
+                        PetscInt col = nVars_ * nbrGlobalCells_[patchI][faceI] + vI;
+                        PetscScalar v = -bc[faceI] * resScale_[P] / rho_[P];
+                        MatSetValues(dRdWPC_, 1, &row, 1, &col, &v, ADD_VALUES);
+                    }
+                    else
+                    {
+                        PetscInt stateIdx = nbrAdjIdx_[patchI][nVars_ * faceI + vI];
+                        PetscInt resIdx = adjIdx_[nVars_ * P + vI];
+                        PetscScalar v = -bc[faceI] * rowFac(P, vI) * sState[vI];
+                        MatSetValues(adjPCMat, 1, &stateIdx, 1, &resIdx, &v, ADD_VALUES);
+                    }
+                }
+            }
         }
     }
 
