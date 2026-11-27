@@ -1,0 +1,202 @@
+/*---------------------------------------------------------------------------*\
+
+    DAFoam  : Discrete Adjoint with OpenFOAM
+    Version : v5
+
+    Description:
+        Child class for DARhoJSTFoam: the steady residuals of the density-based
+        JST (Jameson-Schmidt-Turkel) scheme, ported from rhoJSTFoam
+        (calcResiduals.H and JSTFluxes.H).
+
+        The adjoint states are the primitive variables U, p, T (and the
+        turbulence variables of DAModel), while the residuals are those of the
+        conservative equations:
+            pRes: mass, URes: momentum, TRes: energy
+        R(W) = div(F_conv) - viscous terms, per unit volume (multiplied by
+        the cell volume unless listed in the normalizeResiduals option).
+
+        The same residual is used by:
+        - the reverse-mode AD adjoint (calcResiduals after
+          correctBoundaryConditions and updateIntermediateVariables, which
+          compute rho, rhoU, rhoE and their BCs from p, U, T)
+        - the ANK/NK primal solver DANewtonKrylov (calcResiduals after
+          updatePrimitiveFromConservative, which computes U, e, p, T and
+          their BCs from the conservative variables rho, rhoU, rhoE)
+
+        JST coefficients are read from system/fvSchemes (defaults in
+        brackets): jst_k2 (0.5), jst_k4 (0.02), jst_sigma (6), jst_w0 (0.1),
+        jst_zeta (1). See rhoJSTFoam/README.md for the formulation.
+
+\*---------------------------------------------------------------------------*/
+
+#ifndef DAResidualRhoJSTFoam_H
+#define DAResidualRhoJSTFoam_H
+
+#include "DAResidual.H"
+#include "addToRunTimeSelectionTable.H"
+#include "fluidThermo.H"
+#include "turbulentFluidThermoModel.H"
+#include "orthogonalSnGrad.H"
+#include "DAJSTTools.H"
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+namespace Foam
+{
+
+/*---------------------------------------------------------------------------*\
+      Class DAResidualRhoJSTFoam Declaration
+\*---------------------------------------------------------------------------*/
+
+class DAResidualRhoJSTFoam
+    : public DAResidual
+{
+
+protected:
+    /// \name These are state variables and the residuals of the conservative equations
+    //@{
+    volVectorField& U_;
+    volVectorField URes_;
+
+    volScalarField& p_;
+    volScalarField pRes_;
+
+    volScalarField& T_;
+    volScalarField TRes_;
+    //@}
+
+    /// conservative variables
+    volScalarField& rho_;
+    volVectorField& rhoU_;
+    volScalarField& rhoE_;
+
+    /// JST face fluxes of mass, momentum, energy and the wave speed*|S|
+    surfaceScalarField& phi_;
+    surfaceVectorField& phiUp_;
+    surfaceScalarField& phiEp_;
+    surfaceScalarField& amaxSf_;
+
+    /// thermophysical property
+    fluidThermo& thermo_;
+
+    /// internal energy (with OpenFOAM's offset e0 = e - Cv*T)
+    volScalarField& he_;
+
+    /// compressibility psi = rho/p
+    const volScalarField& psi_;
+
+    /// OpenFOAM turbulence model for muEff and alphaEff
+    compressible::turbulenceModel& turbulence_;
+
+    /// fvSource term (momentum source per unit volume, from DAFvSource)
+    volVectorField& fvSource_;
+
+    /// fvSource term for the energy equation (fvSource & U)
+    volScalarField& fvSourceEnergy_;
+
+    /// whether to have the fvSource term
+    label hasFvSource_ = 0;
+
+    /// whether the flow is inviscid (mu = 0)
+    label inviscid_ = 0;
+
+    /// \name JST coefficients from fvSchemes
+    //@{
+    scalar jst_k2_;
+    scalar jst_k4_;
+    scalar jst_sigma_;
+    scalar jst_w0_;
+    scalar jst_zeta_;
+    //@}
+
+    /// small number to avoid dividing by zero in the shock sensor
+    dimensionedScalar smallP_;
+
+    /// frozen shock sensor for the approximate (R1) ANK residual, nullptr for the exact residual
+    const surfaceScalarField* frozenSensorPtr_ = nullptr;
+
+    /// compute the JST fluxes phi_, phiUp_, phiEp_ and amaxSf_ from the current fields
+    void calcJSTFluxes();
+
+public:
+    TypeName("DARhoJSTFoam");
+    // Constructors
+
+    //- Construct from components
+    DAResidualRhoJSTFoam(
+        const word modelType,
+        const fvMesh& mesh,
+        const DAOption& daOption,
+        const DAModel& daModel,
+        const DAIndex& daIndex);
+
+    //- Destructor
+    virtual ~DAResidualRhoJSTFoam()
+    {
+    }
+
+    // Members
+
+    /// clear the members
+    virtual void clear();
+
+    /// compute residual
+    virtual void calcResiduals(const dictionary& options);
+
+    /// update rho, rhoU, rhoE and the thermo variables from the primitive states p, U, T
+    virtual void updateIntermediateVariables();
+
+    /// update the boundary condition for all the states in the selected solver
+    virtual void correctBoundaryConditions();
+
+    /// update U, e, T, p and their BCs, and the boundary values of rho, rhoU, rhoE from the interior conservative variables (used by DANewtonKrylov)
+    void updatePrimitiveFromConservative();
+
+    /// set the frozen shock sensor for the approximate residual R1 (ANK), nullptr gives the exact residual
+    void setFrozenSensor(const surfaceScalarField* sensorPtr)
+    {
+        frozenSensorPtr_ = sensorPtr;
+    }
+
+    /// \name access the JST settings (used by DANewtonKrylov for its preconditioner)
+    //@{
+    label inviscid() const
+    {
+        return inviscid_;
+    }
+    scalar jstK2() const
+    {
+        return jst_k2_;
+    }
+    scalar jstK4() const
+    {
+        return jst_k4_;
+    }
+    scalar jstSigma() const
+    {
+        return jst_sigma_;
+    }
+    scalar jstW0() const
+    {
+        return jst_w0_;
+    }
+    scalar jstZeta() const
+    {
+        return jst_zeta_;
+    }
+    const dimensionedScalar& smallP() const
+    {
+        return smallP_;
+    }
+    //@}
+};
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+} // End namespace Foam
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+#endif
+
+// ************************************************************************* //

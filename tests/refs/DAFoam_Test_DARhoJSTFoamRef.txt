@@ -1,0 +1,34 @@
+Dictionary Key: cruise.aero_post.functionals.CMZ
+Dictionary Key: nutilda_in0-Adjoint
+@value      2373.4666291740950328 1e-06 1e-10
+Dictionary Key: nutilda_in0-FD
+@value      2373.4716708077030489 1e-06 1e-10
+Dictionary Key: patchPField20-Adjoint
+@value         0.0007149139532301 1e-06 1e-10
+Dictionary Key: patchPField20-FD
+@value         0.0007149140608362 1e-06 1e-10
+Dictionary Key: patchV0-Adjoint
+@value        34.6109172664213816 1e-06 1e-10
+Dictionary Key: patchV0-FD
+@value        34.6109163494929817 1e-06 1e-10
+Dictionary Key: patchV1-Adjoint
+@value      -147.9752019829066114 1e-06 1e-10
+Dictionary Key: patchV1-FD
+@value      -147.9752017392002017 1e-06 1e-10
+Dictionary Key: cruise.aero_post.functionals.TP1
+Dictionary Key: nutilda_in0-Adjoint
+@value         0.1281105258634957 1e-06 1e-10
+Dictionary Key: nutilda_in0-FD
+@value         0.1281108286121935 1e-06 1e-10
+Dictionary Key: patchPField20-Adjoint
+@value         0.0000072046382501 1e-06 1e-10
+Dictionary Key: patchPField20-FD
+@value         0.0000072046383455 1e-06 1e-10
+Dictionary Key: patchV0-Adjoint
+@value         0.0988255186259159 1e-06 1e-10
+Dictionary Key: patchV0-FD
+@value         0.0988255187941434 1e-06 1e-10
+Dictionary Key: patchV1-Adjoint
+@value        -0.0061955371164955 1e-06 1e-10
+Dictionary Key: patchV1-FD
+@value        -0.0061955381678303 1e-06 1e-10

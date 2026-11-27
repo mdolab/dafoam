@@ -1,0 +1,366 @@
+/*---------------------------------------------------------------------------*\
+
+    DAFoam  : Discrete Adjoint with OpenFOAM
+    Version : v5
+
+    Description:
+        Approximate Newton-Krylov (ANK) and Newton-Krylov (NK) primal solver
+        for the density-based JST residuals of DARhoJSTFoam, ported from
+        rhoJSTFoam's JSTNewtonKrylov (see rhoJSTFoam/README.md for details).
+
+        The nonlinear variables are W = (rho, rhoU, rhoE) plus the turbulence
+        variables of DAModel (e.g., nuTilda for SA), fully coupled. The
+        residuals are computed by DAResidualRhoJSTFoam (flow) and DAModel
+        (turbulence), i.e., exactly the residuals used by the adjoint.
+
+        Both ANK and NK solve pseudo-transient Newton updates
+
+            (V/dTau + dR_m/dW) dW = R_0(W),   W_new = W - alpha*dW
+
+        with PETSc GMRES and a matrix-free (finite difference) Jacobian.
+        R_m is the approximate residual R_1 (frozen sensor, lumped
+        dissipation) in ANK and the exact residual R_0 in NK. The
+        preconditioner is an approximate Jacobian: the central Euler flux
+        Jacobian plus the lumped JST scalar dissipation, the thin layer
+        viscous Jacobian, the boundary Jacobian through the BC coefficients,
+        and the fvMatrix coefficients of the turbulence model
+        (DATurbulenceModel::getFvMatrixFields).
+
+        The same approximate Jacobian, transformed to the primitive adjoint
+        states (p, U, T, turbulence) with DAFoam's state/residual
+        normalization and transposed, is the adjoint preconditioner
+        (calcAdjointPCMat). So DARhoJSTFoam does not need the coloring-based
+        dRdWTPC.
+
+        Options are read from system/fvSolution: the ANK and NewtonKrylov
+        dicts, see readOptions for all options and their defaults.
+
+        NOTE: this class is only compiled in the original (non-AD) mode. The
+        primal solution is always computed by the non-AD solver.
+
+\*---------------------------------------------------------------------------*/
+
+#ifndef DANewtonKrylov_H
+#define DANewtonKrylov_H
+
+#include <petscksp.h>
+#include <functional>
+#include "fvCFD.H"
+#include "fluidThermo.H"
+#include "turbulentFluidThermoModel.H"
+#include "globalIndex.H"
+#include "DAOption.H"
+#include "DAModel.H"
+#include "DAIndex.H"
+#include "DAResidualRhoJSTFoam.H"
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+namespace Foam
+{
+
+/*---------------------------------------------------------------------------*\
+                    Class DANewtonKrylov Declaration
+\*---------------------------------------------------------------------------*/
+
+class DANewtonKrylov
+{
+
+    // Private Data Types
+
+    /// GMRES and preconditioner options, same names as in DAFoam
+    struct KSPOptions
+    {
+        scalar GMRESRelTol;
+        label GMRESMaxIters;
+        label GMRESRestart;
+        label ASMOverlap;
+        label globalPCIters;
+        label localPCIters;
+        label PCFillLevel;
+        word matOrdering;
+    };
+
+private:
+    /// Disallow default bitwise copy construct and assignment
+    DANewtonKrylov(const DANewtonKrylov&) = delete;
+    void operator=(const DANewtonKrylov&) = delete;
+
+    /// fvMesh
+    fvMesh& mesh_;
+
+    /// DAOption object
+    const DAOption& daOption_;
+
+    /// DAModel object (turbulence residuals)
+    DAModel& daModel_;
+
+    /// DAIndex object (adjoint state indexing for the adjoint PC)
+    const DAIndex& daIndex_;
+
+    /// the JST residual
+    DAResidualRhoJSTFoam& daResidual_;
+
+    /// \name references to the solver variables
+    //@{
+    fluidThermo& thermo_;
+    volScalarField& rho_;
+    volVectorField& rhoU_;
+    volScalarField& rhoE_;
+    volVectorField& U_;
+    volScalarField& e_;
+    volScalarField& p_;
+    const volScalarField& psi_;
+    surfaceScalarField& phi_;
+    surfaceScalarField& amaxSf_;
+    compressible::turbulenceModel& turbulence_;
+    //@}
+
+    /// \name residual fields (mass, momentum, energy)
+    //@{
+    const volScalarField& pRes_;
+    const volVectorField& URes_;
+    const volScalarField& TRes_;
+    //@}
+
+    /// names of the turbulence variables (DAStateInfo modelStates), e.g., nuTilda
+    wordList turbNames_;
+
+    /// turbulence variables and their residuals
+    UPtrList<volScalarField> turbVars_;
+    UPtrList<const volScalarField> turbRes_;
+
+    /// whether the residual fields are per unit volume (listed in normalizeResiduals): flow (p, U, T) and turbulence
+    label pResPerVol_, UResPerVol_, TResPerVol_;
+    labelList turbResPerVol_;
+
+    /// NK options, read from system/fvSolution NewtonKrylov
+    const dictionary nkDict_;
+    bool nkActive_;
+    label nkMaxIters_;
+    scalar nkRelTol_;
+    scalar nkAbsTol_;
+    scalar nkCFL0_;
+    scalar nkCFLMax_;
+    label nkPCLag_;
+    KSPOptions nkKSP_;
+
+    /// ANK options, read from system/fvSolution ANK
+    const dictionary ankDict_;
+    bool ankActive_;
+    label ankMaxIters_;
+    scalar ankRelTol_;
+    scalar ankCFL0_;
+    scalar ankCFLMin0_;
+    scalar ankCFLLimit_;
+    scalar ankCFLFactor_;
+    scalar ankCFLExponent_;
+    scalar ankCFLCutback_;
+    scalar ankStepMin_;
+    scalar ankConstCFLStep_;
+    scalar ankPhysicalLSTol_;
+    scalar ankPhysicalLSTolTurb_;
+    scalar ankUnsteadyLSTol_;
+    scalar ankPCUpdateTol_;
+    label ankJacobianLag_;
+    scalar ankLinResMax_;
+    scalar ankSecondOrdSwitchTol_;
+    word ankCharTimeStep_;
+    scalar ankMachInf_;
+    scalar ankCharTimeStepPhi_;
+    KSPOptions ankKSP_;
+
+    /// number of turbulence variables
+    const label nTurb_;
+
+    /// number of variables per cell: rho, rhoUx, rhoUy, rhoUz, rhoE + turbulence
+    const label nVars_;
+
+    /// number of local cells
+    label nCells_;
+
+    /// global cell indexing across processors (PETSc block row index)
+    globalIndex globalCells_;
+
+    /// global cell index of the neighbour cells on coupled patches
+    List<labelList> nbrGlobalCells_;
+
+    /// global adjoint state indices (DAIndex) of the local cells, nVars_ per cell
+    labelList adjIdx_;
+
+    /// global adjoint state indices of the neighbour cells on coupled patches, nVars_ per face
+    List<labelList> nbrAdjIdx_;
+
+    /// reference values to scale the variables and residuals (nVars_)
+    scalarList WRef_;
+
+    /// current pseudo-time CFL number
+    scalar CFL_;
+
+    /// number of residual evaluations
+    label nFuncEvals_;
+
+    /// energy offset e0 = e - Cv*T of each cell
+    scalarField e0_;
+
+    /// residual scaling of each cell, 1/sum(amaxSf), frozen at the base state of each iteration
+    scalarField resScale_;
+
+    /// if true, calcResiduals computes the approximate residual R_1 with frozenSensor_
+    bool useApproxRes_;
+
+    /// shock sensor frozen at the ANK base state
+    autoPtr<surfaceScalarField> frozenSensor_;
+
+    /// boundary values of the mass flux phi frozen at the base state, used by the flux-dependent BCs (empty: not frozen)
+    List<scalarField> phiBC_;
+
+    /// if true, use the characteristic (VLR) pseudo-time blocks ctsBlocks_
+    bool useCTS_;
+
+    /// scaled 5x5 pseudo-time blocks of the flow equations of each cell (row major)
+    scalarField ctsBlocks_;
+
+    /// function called after each nonlinear iteration (e.g., to print the functions)
+    std::function<void(label)> iterCallback_;
+
+    /// \name PETSc objects
+    //@{
+    Vec wVec0_, wVec1_;
+    Vec rVec0_, rVec1_;
+    Vec rVecBase_;
+    Vec dWVec_;
+    Vec dTInv_;
+    Mat dRdW_, dRdWPC_;
+    KSP ksp_;
+    //@}
+
+    // Private Member Functions
+
+    /// create the PETSc vectors and matrices used by solve()
+    void createPETScObjects();
+
+    /// destroy the PETSc objects of solve() to free their memory
+    void destroyPETScObjects();
+
+    /// read the ANK and NK options
+    void readOptions();
+
+    /// read the GMRES and PC options from dict with the given defaults
+    KSPOptions readKSPOptions(
+        const dictionary& dict,
+        const label defaultMaxIters,
+        const label defaultFillLevel) const;
+
+    /// compute the global cell and adjoint state indices of the neighbour cells on coupled patches
+    void calcNbrIndices();
+
+    /// compute the reference values WRef_ from the current fields
+    void calcWRef();
+
+    /// compute the residuals from the current conservative and turbulence variables (R_1 if useApproxRes_)
+    void calcResiduals();
+
+    /// freeze the boundary mass flux of the last residual evaluation in phiBC_ for the flux-dependent BCs
+    void freezeBCFlux();
+
+    /// copy between the solver variables and a scaled PETSc vec: "Var2Vec" or "Vec2Var"
+    void setStateVec(Vec wVec, const word option);
+
+    /// copy the scaled residuals R*V*resScale_/WRef to rVec
+    void getResidualVec(Vec rVec);
+
+    /// given the scaled states wVec, compute the scaled residuals rVec
+    void calcResidualVec(Vec wVec, Vec rVec);
+
+    /// compute resScale_ = 1/sum(amaxSf) from the current amaxSf_
+    void updateResScale();
+
+    /// compute the scaled pseudo-time term 1/(2*CFL), plus the turbulence source limit if turbSource
+    void setdTInv(const bool turbSource);
+
+    /// compute ctsBlocks_ with the blended VLR preconditioner
+    void setCTSBlocks();
+
+    /// assemble the approximate Jacobian: NK scaling + pseudo time in dRdWPC_, or the transposed adjoint PC in adjPCMat
+    void calcPCMat(const bool adjointMode, Mat adjPCMat);
+
+    /// create the GMRES KSP with the ASM + ILU preconditioner
+    void createKSP(const KSPOptions& opt);
+
+    /// return true if the scaled states wVec have positive rho and T
+    bool isPhysical(Vec wVec);
+
+    /// ANK physicality check: the max step so that rho and the total energy change by less than physicalLSTol
+    scalar physicalityCheck();
+
+    /// NK backtracking line search, returns the step
+    scalar lineSearch();
+
+    /// NK CFL update based on the residual drop and step size
+    scalar updateCFL(
+        const scalar CFL0,
+        const scalar resNorm,
+        const scalar resNormOld,
+        const scalar stepSize);
+
+    /// run the ANK iterations, return true if relTol is reached
+    bool solveANK(const scalar resNormRef, label& iter);
+
+    /// run the NK iterations
+    void solveNK(const scalar resNormRef, const scalar CFLInit, label& iter);
+
+    /// print the convergence information of one nonlinear iteration and call iterCallback_
+    void printConvergenceInfo(
+        const word& solverType,
+        const label iterI,
+        const scalar stepSize,
+        const scalar linRes,
+        const scalar totalResNorm);
+
+public:
+    // Constructors
+
+    /// Construct from the DAFoam objects. turbNames: the turbulence state names (DAStateInfo modelStates)
+    DANewtonKrylov(
+        fvMesh& mesh,
+        const DAOption& daOption,
+        DAModel& daModel,
+        const DAIndex& daIndex,
+        DAResidual& daResidual,
+        const wordList& turbNames);
+
+    /// Destructor
+    ~DANewtonKrylov();
+
+    // Member Functions
+
+    /// set the function called after each nonlinear iteration with the iteration index
+    void setIterCallback(std::function<void(label)> callback)
+    {
+        iterCallback_ = callback;
+    }
+
+    /// Run ANK and/or NK from the current fields.
+    /// resNormRef: the reference residual norm for relTol. If <= 0 on input, the residual norm of the current fields is used and returned
+    /// relResNorm: the final residual norm relative to resNormRef
+    /// Return the number of nonlinear iterations
+    label solve(scalar& resNormRef, scalar& relResNorm);
+
+    /// assemble the adjoint preconditioner [dR/dW]^T (DAFoam states and residuals) at the current fields.
+    /// The residuals must be computed at the current state first. adjPCMat must be created (MatCreate) but not sized
+    void calcAdjointPCMat(Mat adjPCMat);
+
+    /// function for the matrix-free Jacobian (MatMFFDSetFunction): rVec = R(wVec) + V/dTau*(wVec - wVec0)
+    static PetscErrorCode FormFunction(void* ctx, Vec wVec, Vec rVec);
+};
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+} // End namespace Foam
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+#endif
+
+// ************************************************************************* //

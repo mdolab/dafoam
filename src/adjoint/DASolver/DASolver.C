@@ -3701,7 +3701,9 @@ void DASolver::setPrimalBoundaryConditions(const label printInfo)
 
         // Update the BC and intermediate variables for DAHisaFoam.
         // We need to update rho, rhoU, and rhoU right after we updating primitive vars.
-        if (daOptionPtr_->getAllOptions().getWord("solverName") == "DAHisaFoam")
+        // The same for DARhoJSTFoam
+        if (daOptionPtr_->getAllOptions().getWord("solverName") == "DAHisaFoam"
+            || daOptionPtr_->getAllOptions().getWord("solverName") == "DARhoJSTFoam")
         {
             this->updateStateBoundaryConditions();
         }
@@ -3729,7 +3731,9 @@ void DASolver::setPrimalInitialConditions(const label printInfo)
 
         // Update the BC and intermediate variables for DAHisaFoam.
         // We need to update rho, rhoU, and rhoU right after we updating primitive vars.
-        if (daOptionPtr_->getAllOptions().getWord("solverName") == "DAHisaFoam")
+        // The same for DARhoJSTFoam
+        if (daOptionPtr_->getAllOptions().getWord("solverName") == "DAHisaFoam"
+            || daOptionPtr_->getAllOptions().getWord("solverName") == "DARhoJSTFoam")
         {
             this->updateStateBoundaryConditions();
         }

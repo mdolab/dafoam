@@ -107,6 +107,9 @@ public:
         const scalar refVal,
         const scalar tol = 1.0e-6);
 
+    /// whether a BC type is a mixed BC whose prescribed value is its refValue (inletOutlet, freestream, etc.)
+    static label isMixedRefValueBC(const word& bcType);
+
     /// generate global index numbering for local-global index transferring
     static globalIndex genGlobalIndex(const label localIndexSize);
 

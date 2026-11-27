@@ -151,6 +151,11 @@ public:
         scalarField& upper,
         scalarField& lower);
 
+    /// return the approximate derivative of the net source term wrt nuTilda
+    virtual void getTurbSourceJacobian(
+        const word varName,
+        scalarField& dSdVar) const;
+
     /// return the value of the destruction term from the turbulence model
     virtual void getTurbProdOverDestruct(volScalarField& PoD) const;
 

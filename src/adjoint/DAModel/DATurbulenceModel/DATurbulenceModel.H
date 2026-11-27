@@ -285,6 +285,11 @@ public:
         scalarField& upper,
         scalarField& lower);
 
+    /// return the approximate derivative of the net source term (production - destruction) wrt varName, per unit volume
+    virtual void getTurbSourceJacobian(
+        const word varName,
+        scalarField& dSdVar) const;
+
     /// solve the fvMatrixT field with given rhs and solution
     virtual void solveAdjointFP(
         const word varName,

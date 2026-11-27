@@ -598,6 +598,42 @@ void DASpalartAllmaras::solveAdjointFP(
     }
 }
 
+void DASpalartAllmaras::getTurbSourceJacobian(
+    const word varName,
+    scalarField& dSdVar) const
+{
+    /*
+    Description:
+        Approximate derivative of the net source (production - destruction)
+        per unit volume wrt nuTilda, with Stilda and fw frozen:
+            d(P - D)/d(nuTilda) = Cb1*rho*Stilda - 2*Cw1*fw*rho*nuTilda/y^2
+        It is positive where the source alone makes nuTilda grow (a locally
+        unstable pseudo-time mode). Used by the ANK solver of DANewtonKrylov
+        to limit the local pseudo time step of nuTilda (ported from
+        rhoJSTFoam's JSTSpalartAllmaras::sourceJacobian)
+    */
+
+    if (varName != "nuTilda")
+    {
+        FatalErrorIn("getTurbSourceJacobian")
+            << "varName not valid. It has to be nuTilda"
+            << exit(FatalError);
+    }
+
+    const volScalarField chi(this->chi());
+    const volScalarField fv1(this->fv1(chi));
+    const volScalarField Stilda(this->Stilda(chi, fv1));
+    const volScalarField fw(this->fw(Stilda));
+    const volScalarField rho = this->rho();
+
+    forAll(dSdVar, cellI)
+    {
+        dSdVar[cellI] =
+            Cb1_.value() * rho[cellI] * Stilda[cellI]
+            - 2.0 * Cw1_.value() * fw[cellI] * rho[cellI] * nuTilda_[cellI] / sqr(y_[cellI]);
+    }
+}
+
 void DASpalartAllmaras::getTurbProdOverDestruct(volScalarField& PoD) const
 {
     /*

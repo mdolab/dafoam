@@ -96,6 +96,7 @@ DAStateInfo/DAStateInfoSolidDisplacementFoam.C
 DAStateInfo/DAStateInfoInterFoam.C
 DAStateInfo/DAStateInfoTopoChtFoam.C
 DAStateInfo/DAStateInfoHisaFoam.C
+DAStateInfo/DAStateInfoRhoJSTFoam.C
 
 DAResidual/DAResidual.C
 DAResidual/DAResidualScalarTransportFoam.C
@@ -111,6 +112,7 @@ DAResidual/DAResidualSolidDisplacementFoam.C
 DAResidual/DAResidualInterFoam.C
 DAResidual/DAResidualTopoChtFoam.C
 DAResidual/DAResidualHisaFoam.C
+DAResidual/DAResidualRhoJSTFoam.C
 
 DASolver/DASolver.C
 DASolver/DAScalarTransportFoam/DAScalarTransportFoam.C
@@ -127,6 +129,9 @@ DASolver/DASolidDisplacementFoam/DASolidDisplacementFoam.C
 DASolver/DAInterFoam/DAInterFoam.C
 DASolver/DATopoChtFoam/DATopoChtFoam.C
 DASolver/DAHisaFoam/DAHisaFoam.C
+DASolver/DARhoJSTFoam/DARhoJSTFoam.C
+
+DANewtonKrylov/DANewtonKrylov.C
 
 DAMisc/MRFDF/MRFZoneDF.C
 DAMisc/MRFDF/MRFZoneListDF.C

@@ -704,6 +704,39 @@ globalIndex DAUtility::genGlobalIndex(const label localIndexSize)
     return result;
 }
 
+label DAUtility::isMixedRefValueBC(const word& bcType)
+{
+    /*
+    Description:
+        Return 1 if bcType is a mixed BC (derived from mixedFvPatchField) whose
+        prescribed boundary value is stored in refValue(), so that it can be
+        set by refCast<mixedFvPatchField<Type>>(patchField).refValue() = value.
+        These are:
+        - inletOutlet: refValue is inletValue
+        - outletInlet: refValue is outletValue
+        - freestream, freestreamVelocity, freestreamPressure: refValue is
+          freestreamValue
+
+    Input:
+        bcType: the BC type name, e.g., U.boundaryField()[patchI].type()
+
+    Example:
+        if (DAUtility::isMixedRefValueBC(U.boundaryField()[patchI].type()))
+        {
+            refCast<mixedFvPatchField<vector>>(U.boundaryFieldRef()[patchI]).refValue() = U0;
+        }
+    */
+    if (bcType == "inletOutlet"
+        || bcType == "outletInlet"
+        || bcType == "freestream"
+        || bcType == "freestreamVelocity"
+        || bcType == "freestreamPressure")
+    {
+        return 1;
+    }
+    return 0;
+}
+
 label DAUtility::isValueCloseToRef(
     const scalar val,
     const scalar refVal,
