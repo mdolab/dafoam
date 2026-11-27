@@ -380,11 +380,12 @@ class DAFoamSolver(ImplicitComponent):
             if DASolver.getOption("useMeanStates"):
                 DASolver.solver.meanStatesToStates()
 
-            # after solving the primal, we need to print its residual info
+            # DARhoJSTFoam already reports its scaled residuals during the primal solve.
+            residual_mode = "calc" if DASolver.getOption("solverName") == "DARhoJSTFoam" else "print"
             if DASolver.getOption("useAD")["mode"] == "forward":
-                DASolver.solverAD.calcPrimalResidualStatistics("print")
+                DASolver.solverAD.calcPrimalResidualStatistics(residual_mode)
             else:
-                DASolver.solver.calcPrimalResidualStatistics("print")
+                DASolver.solver.calcPrimalResidualStatistics(residual_mode)
 
             # assign the computed flow states to outputs
             states = DASolver.getStates()
