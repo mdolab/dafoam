@@ -2040,6 +2040,10 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter)
 
         if (resNorm <= ankRelTol_ * resNormRef)
         {
+            // Hand NK at least the SER minimum CFL of this residual level. A warm start
+            // that is already below relTol takes no ANK step, so CFL_ would still be CFL0
+            // and NK would crawl from a near-converged state at a tiny CFL.
+            CFL_ = max(CFL_, min(ankCFLLimit_, CFLMinBase * Foam::pow(resNormRef / resNorm, ankCFLExponent_)));
             Info << "ANK: relative tolerance " << resNorm / resNormRef
                  << " <= relTol " << ankRelTol_ << ". ANK completed!" << endl;
             break;

@@ -129,6 +129,23 @@ label DARhoJSTFoam::solvePrimal()
     // reset time to 0
     runTime.setTime(0.0, 0);
 
+    // Save the starting states (the last converged solution, or the initial fields). If this solve
+    // fails, they are restored below, so that the next primal solve (e.g., a shorter line-search
+    // step after a failed trial design) does not warm start from the diverged fields.
+    const wordList& vectorStateNames = stateInfo_["volVectorStates"];
+    wordList scalarStateNames(stateInfo_["volScalarStates"]);
+    scalarStateNames.append(stateInfo_["modelStates"]);
+    List<vectorField> vectorStates0(vectorStateNames.size());
+    forAll(vectorStateNames, idxI)
+    {
+        vectorStates0[idxI] = mesh.lookupObject<volVectorField>(vectorStateNames[idxI]).primitiveField();
+    }
+    List<scalarField> scalarStates0(scalarStateNames.size());
+    forAll(scalarStateNames, idxI)
+    {
+        scalarStates0[idxI] = mesh.lookupObject<volScalarField>(scalarStateNames[idxI]).primitiveField();
+    }
+
     // the number of steps for the function value lists (endTime/deltaT)
     const label nSteps = round(runTime.endTime().value() / runTime.deltaT().value());
 
@@ -193,7 +210,27 @@ label DARhoJSTFoam::solvePrimal()
     Info << "End\n"
          << endl;
 
-    return this->checkPrimalFailure();
+    const label primalFail = this->checkPrimalFailure();
+    if (primalFail)
+    {
+        // restore the starting states and their BCs (the intermediate variables, e.g., rho, rhoU,
+        // rhoE, nut, are recomputed from them at the start of the next solve)
+        Info << "Restoring the states to their values at the start of this primal solve" << endl;
+        forAll(vectorStateNames, idxI)
+        {
+            volVectorField& state = mesh.lookupObjectRef<volVectorField>(vectorStateNames[idxI]);
+            state.primitiveFieldRef() = vectorStates0[idxI];
+            state.correctBoundaryConditions();
+        }
+        forAll(scalarStateNames, idxI)
+        {
+            volScalarField& state = mesh.lookupObjectRef<volScalarField>(scalarStateNames[idxI]);
+            state.primitiveFieldRef() = scalarStates0[idxI];
+            state.correctBoundaryConditions();
+        }
+    }
+
+    return primalFail;
 #endif
 }
 
