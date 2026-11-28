@@ -5,6 +5,7 @@
 
 \*---------------------------------------------------------------------------*/
 
+#include "DAUtility.H"
 #include "DASolver.H"
 #include "functionObject.H"
 #include "wordReList.H"
@@ -3199,7 +3200,7 @@ void DASolver::readMeshPoints(const scalar timeVal)
             IOobject::MUST_READ,
             IOobject::NO_WRITE));
 
-    meshPtr_->movePoints(readPoints);
+    DAUtility::movePoints(meshPtr_(), readPoints);
 }
 
 void DASolver::writeVTK(const char* outputDir)
@@ -4327,7 +4328,7 @@ void DASolver::initDynamicMesh()
         for (label i = 100; i <= 100 + ddtSchemeOrder; i++)
         {
             runTimePtr_->setTime(0.0, i);
-            meshPtr_->movePoints(points0);
+            DAUtility::movePoints(meshPtr_(), points0);
         }
     }
     else
@@ -4337,7 +4338,7 @@ void DASolver::initDynamicMesh()
         for (label i = 100; i <= 100 + ddtSchemeOrder; i++)
         {
             runTimePtr_->setTime(0.0, i);
-            meshPtr_->movePoints(points0Ptr_());
+            DAUtility::movePoints(meshPtr_(), points0Ptr_());
         }
     }
 

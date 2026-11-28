@@ -6,11 +6,94 @@
 \*---------------------------------------------------------------------------*/
 
 #include "DAUtility.H"
+#include "fvMesh.H"
+
+#ifdef CODI_ADR
+#include "basicFvGeometryScheme.H"
+#include "surfaceFields.H"
+#include <algorithm>
+#include <typeinfo>
+#endif
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 namespace Foam
 {
+
+#ifdef CODI_ADR
+namespace
+{
+
+// Mesh flux and geometry update order follow OpenFOAM v2506's fvGeometryScheme
+// and basicFvGeometryScheme (OpenCFD Ltd., GPLv3+).
+class compactMotionGeometry
+    : public basicFvGeometryScheme
+{
+public:
+    using basicFvGeometryScheme::basicFvGeometryScheme;
+
+    void movePoints() override
+    {
+        if (!mesh_.moving() || !scalar::getTape().isActive())
+        {
+            basicFvGeometryScheme::movePoints();
+            return;
+        }
+
+        fvMesh& mesh = const_cast<fvMesh&>(mesh_);
+        auto flux = mesh.setPhi();
+        if (flux)
+        {
+            const pointField& oldPoints = mesh.oldPoints();
+            const pointField& points = mesh.points();
+            const scalar rdt = 1.0 / mesh.time().deltaTValue();
+            codi::PreaccumulationHelper<scalar> faceTape;
+
+            // Different coordinates can share an AD identifier, e.g. under rigid motion.
+            // Register each independent identifier once in the local face Jacobian.
+            const auto sweptFlux = [&](const face& f) {
+                faceTape.start();
+                for (const label pointI : f)
+                {
+                    for (direction cmpt = 0; cmpt < 3; ++cmpt)
+                    {
+                        faceTape.addInput(oldPoints[pointI][cmpt], points[pointI][cmpt]);
+                    }
+                }
+                auto& ids = faceTape.inputData;
+                std::sort(ids.begin(), ids.end());
+                ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+                scalar volume = f.sweptVol(oldPoints, points);
+                if (!ids.empty())
+                {
+                    // Other users of the active tape may already have seeded these inputs.
+                    faceTape.finish(true, volume);
+                }
+                return scalar(volume * rdt);
+            };
+
+            // Match the native meshPhi layout, including zero-sized empty patches.
+            auto& internal = flux.ref().primitiveFieldRef();
+            forAll(internal, faceI)
+            {
+                internal[faceI] = sweptFlux(mesh.faces()[faceI]);
+            }
+            for (auto& patchFlux : flux.ref().boundaryFieldRef())
+            {
+                const polyPatch& patch = patchFlux.patch().patch();
+                forAll(patchFlux, faceI)
+                {
+                    patchFlux[faceI] = sweptFlux(patch[faceI]);
+                }
+            }
+        }
+        mesh.primitiveMesh::clearGeom();
+        mesh.primitiveMesh::updateGeom();
+    }
+};
+
+} // End anonymous namespace
+#endif
 
 // Constructors
 DAUtility::DAUtility()
@@ -19,6 +102,30 @@ DAUtility::DAUtility()
 
 DAUtility::~DAUtility()
 {
+}
+
+void DAUtility::movePoints(
+    fvMesh& mesh,
+    const pointField& points)
+{
+    /*
+    Description:
+        Moving mesh points while recording an Xv product normally puts the
+        intermediate swept-volume calculations for every face on the AD tape.
+        Store each face's derivatives with respect to its old and new points
+        in one local Jacobian to reduce tape memory while preserving mesh flux
+        and its coordinate derivatives for moving-mesh residuals.
+    */
+
+#ifdef CODI_ADR
+    // Upgrade only the stock basic scheme. The mesh owns the scheme thereafter.
+    if (scalar::getTape().isActive() && typeid(mesh.geometry()) == typeid(basicFvGeometryScheme))
+    {
+        tmp<fvGeometryScheme> scheme(new compactMotionGeometry(mesh, mesh.schemesDict().subOrEmptyDict("geometry")));
+        mesh.geometry(scheme);
+    }
+#endif
+    mesh.movePoints(points);
 }
 
 void DAUtility::pyDict2OFDict(

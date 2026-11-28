@@ -53,6 +53,7 @@ DAFvSource/DAFvSourceUniformPressureGradient.C
 
 DAInput/DAInput.C
 DAInput/DAInputVolCoord.C
+DAInput/DAInputBatch.C
 DAInput/DAInputStateVar.C
 DAInput/DAInputPatchVelocity.C
 DAInput/DAInputPatchVar.C

@@ -14,6 +14,9 @@
 #include <petscksp.h>
 #include "Python.h"
 #include "DASolver.H"
+#ifdef CODI_ADR
+#include "DAInputBatch.H"
+#endif
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -118,6 +121,13 @@ public:
         const double* seed,
         double* product)
     {
+#ifdef CODI_ADR
+        if (inputType == "volCoord")
+        {
+            calcXvJacTVecProduct(DASolverPtr_(), inputName, input, outputName, outputType, seed, product);
+            return;
+        }
+#endif
         DASolverPtr_->calcJacTVecProduct(
             inputName,
             inputType,

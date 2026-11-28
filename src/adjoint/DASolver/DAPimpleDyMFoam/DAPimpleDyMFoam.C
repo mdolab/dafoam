@@ -27,6 +27,7 @@
 
 \*---------------------------------------------------------------------------*/
 
+#include "DAUtility.H"
 #include "DAPimpleDyMFoam.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -192,7 +193,7 @@ label DAPimpleDyMFoam::solvePrimal()
                         IOobject::NO_WRITE),
                     mesh.points());
 
-                mesh.movePoints(readPoints);
+                DAUtility::movePoints(mesh, readPoints);
                 U.correctBoundaryConditions();
 
                 if (mesh.changing())
