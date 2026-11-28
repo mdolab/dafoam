@@ -24,7 +24,7 @@
           their BCs from the conservative variables rho, rhoU, rhoE)
 
         JST coefficients are read from rhoJST.jst_coeffs (defaults in
-        brackets): jst_k2 (0.5), jst_k4 (0.02), jst_sigma (6), jst_w0 (0.1).
+        brackets): jst_k2 (0.25), jst_k4 (0.0156), jst_sigma (6), jst_w0 (0.1).
         See rhoJSTFoam/README.md for the formulation.
 
 \*---------------------------------------------------------------------------*/
@@ -112,6 +112,9 @@ protected:
     /// Resolved low-Mach reference shared with the ANK pseudo-time preconditioner.
     scalar machRef_ = 0.0;
 
+    /// Use the entropy proxy instead of pressure in the JST switch.
+    bool entropySensor_;
+
     /// small number to avoid dividing by zero in the shock sensor
     dimensionedScalar smallP_;
 
@@ -158,7 +161,7 @@ public:
     /// Take one Jameson RK4 step using the given per-cell reciprocal pseudo-time step.
     void advanceRK4(const volScalarField& rDeltaT);
 
-    /// Return the face shock sensor computed from the current pressure, bounded to [0, 1].
+    /// Return the face shock sensor computed from pressure or the entropy proxy, bounded to [0, 1].
     tmp<surfaceScalarField> calcJSTShockSensor() const;
 
     /// Return the extra second-order face dissipation for cells with asymmetric interpolation weights.

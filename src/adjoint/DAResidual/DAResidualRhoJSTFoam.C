@@ -61,6 +61,14 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
     // JST coefficients (same defaults as rhoJSTFoam)
     const dictionary& rhoJST = daOption.getAllOptions().subDict("rhoJST");
     const dictionary& coeffs = rhoJST.subDict("jst_coeffs");
+    const word sensor = rhoJST.getOrDefault<word>("shockSensor", "entropy");
+    if (sensor != "pressure" && sensor != "entropy")
+    {
+        FatalIOErrorInFunction(rhoJST)
+            << "Unknown rhoJST.shockSensor " << sensor << ". Choose pressure or entropy."
+            << exit(FatalIOError);
+    }
+    entropySensor_ = (sensor == "entropy");
     const bool lowMach = rhoJST.getOrDefault<label>("lowMach", 0);
     if (lowMach)
     {
@@ -80,7 +88,7 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
     jst_zeta_ = lowMach ? machRef_ : scalar(1.0);
 
     Info << "DAResidualRhoJSTFoam: jst_k2: " << jst_k2_ << ", jst_k4: " << jst_k4_
-         << ", jst_sigma: " << jst_sigma_ << ", jst_w0: " << jst_w0_
+         << ", shockSensor: " << sensor << ", jst_sigma: " << jst_sigma_ << ", jst_w0: " << jst_w0_
          << ", jst_zeta: " << jst_zeta_ << ", inviscid: " << inviscid_ << endl;
 }
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -168,11 +176,18 @@ void DAResidualRhoJSTFoam::calcResiduals(const dictionary& options)
 
 tmp<surfaceScalarField> DAResidualRhoJSTFoam::calcJSTShockSensor() const
 {
-    // |p_N - p_P| (orthogonal snGrad without non-orthogonal corrections)
+    // Keep the original two-cell face stencil for both sensors. ADflow's
+    // viscous JST switch uses p/rho^gamma to detect entropy variations.
+    tmp<volScalarField> switchField(p_);
+    if (entropySensor_)
+    {
+        // Nondimensionalize density before raising it to the local gamma.
+        const dimensionedScalar rhoUnit("rhoUnit", dimDensity, 1.0);
+        switchField = p_ / pow(rho_ / rhoUnit, thermo_.gamma());
+    }
     surfaceScalarField sDiff(
-        mag(fv::orthogonalSnGrad<scalar>(mesh_).snGrad(p_)) / mesh_.deltaCoeffs());
-    // |p_N + p_P|
-    surfaceScalarField sSum(2.0 * linearInterpolate(p_));
+        mag(fv::orthogonalSnGrad<scalar>(mesh_).snGrad(switchField())) / mesh_.deltaCoeffs());
+    surfaceScalarField sSum(2.0 * linearInterpolate(switchField()));
 
     tmp<surfaceScalarField> tsensor(
         new surfaceScalarField("sensor", sDiff / (sSum + smallP_)));
@@ -285,7 +300,7 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
         DANewtonKrylov. Same as rhoJSTFoam's JSTFluxes.H:
         - central flux with the interpolation weights blended toward 0.5 by
           jst_zeta
-        - 2nd/4th order scalar dissipation with the pressure shock sensor and
+        - 2nd/4th order scalar dissipation with the selected shock sensor and
           the weight dissipation, switched off on non-coupled boundaries
         - low Mach number (Turkel) preconditioned dissipation if jst_zeta < 1
         - approximate residual R1 if frozenSensorPtr_ is set (ANK): frozen
@@ -376,7 +391,7 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     // approximate (R1) fluxes for ANK
     const bool approxJST = (frozenSensorPtr_ != nullptr);
 
-    // pressure shock sensor, frozen at the ANK base state for R1
+    // shock sensor, frozen at the ANK base state for R1
     const surfaceScalarField sensor(
         "sensor",
         approxJST ? *frozenSensorPtr_ : calcJSTShockSensor()());

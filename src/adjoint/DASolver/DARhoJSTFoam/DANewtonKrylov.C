@@ -20,6 +20,7 @@
 #include "emptyFvPatch.H"
 #include "fvcSmooth.H"
 #include "IOmanip.H"
+#include <algorithm>
 #include <sstream>
 #include <iomanip>
 
@@ -1857,7 +1858,7 @@ void DANewtonKrylov::printConvergenceInfo(
     {
         std::ostringstream os;
         os << std::scientific << std::setprecision(nDigits) << val;
-        return word(os.str());
+        return os.str();
     };
 
     // sumSqr: rho, rhoU (3 components), rhoE, turbulence variables
@@ -1886,36 +1887,39 @@ void DANewtonKrylov::printConvergenceInfo(
         reduce(sumSqr[i], sumOp<scalar>());
     }
 
-    Info << setw(6) << "Type"
-         << setw(6) << "Iter"
-         << setw(8) << "ResEval"
-         << setw(10) << "CFL"
-         << setw(10) << "Step"
-         << setw(10) << "LinRes"
-         << setw(12) << "Res(rho)"
-         << setw(12) << "Res(rhoU)"
-         << setw(12) << "Res(rhoE)";
+    // Right-align each heading and value within their shared width. Write the
+    // separator explicitly so wide labels or numbers cannot merge columns.
+    std::ostringstream headings, values;
+    auto column = [&](const std::string& heading, const std::string& value)
+    {
+        if (headings.tellp() > 0)
+        {
+            headings << "  ";
+            values << "  ";
+        }
+        const auto width = static_cast<int>(std::max(heading.size(), value.size()));
+        headings << std::setw(width) << heading;
+        values << std::setw(width) << value;
+    };
+
+    column("Iter", std::to_string(iterI));
+    column("Type", solverType);
+    column("REval", std::to_string(nFuncEvals_));
+    column("CFL", sci(CFL_, 0));
+    column("Step", sci(stepSize, 0));
+    column("LinRes", sci(linRes, 0));
+    column("Res-rho", sci(Foam::sqrt(sumSqr[0]), 3));
+    column("Res-rhoU", sci(Foam::sqrt(sumSqr[1]), 3));
+    column("Res-rhoE", sci(Foam::sqrt(sumSqr[2]), 3));
     forAll(turbNames_, t)
     {
-        Info << setw(12) << word("Res(" + turbNames_[t] + ")");
+        // Retain the residual and ordering of each transported turbulence state.
+        const std::string heading = nTurb_ == 1 ? "Res-Turb" : "Res-Turb" + std::to_string(t + 1);
+        column(heading, sci(Foam::sqrt(sumSqr[3 + t]), 3));
     }
-    Info << setw(13) << "Res(Total)"
-         << setw(12) << "ExecTime"
-         << endl;
-
-    Info << setw(6) << solverType
-         << setw(6) << iterI
-         << setw(8) << nFuncEvals_
-         << setw(10) << sci(CFL_, 1)
-         << setw(10) << sci(stepSize, 1)
-         << setw(10) << sci(linRes, 1);
-    forAll(sumSqr, i)
-    {
-        Info << setw(12) << sci(Foam::sqrt(sumSqr[i]), 3);
-    }
-    Info << setw(13) << sci(totalResNorm, 3)
-         << setw(12) << sci(mesh_.time().elapsedCpuTime(), 3)
-         << endl;
+    column("Res-All", sci(totalResNorm, 3));
+    column("ExecTime", sci(mesh_.time().elapsedCpuTime(), 3));
+    Info << headings.str().c_str() << nl << values.str().c_str() << endl;
 
     if (iterCallback_)
     {

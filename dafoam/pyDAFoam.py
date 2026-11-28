@@ -537,9 +537,17 @@ class DAOPTION(object):
         self.rhoJST = {
             "lowMach": False,
             "MachRef": -1.0,
+            # Warm-started ANK/NK can converge to a spurious temperature field when
+            # a large temperature jump produces only a small pressure jump. Default
+            # to the entropy proxy p/rho^gamma so the JST sensor also responds to
+            # temperature changes through density. Set "pressure" for pressure alone.
+            "shockSensor": "entropy",
+            # Entropy defaults to ADflow's (jst_k2, jst_k4) = (0.25, 0.0156).
+            # To reproduce the original pressure setup, select "pressure" and
+            # explicitly set (jst_k2, jst_k4) = (0.5, 0.02).
             "jst_coeffs": {
-                "jst_k2": 0.5,
-                "jst_k4": 0.02,
+                "jst_k2": 0.25,
+                "jst_k4": 0.0156,
                 "jst_sigma": 6.0,
                 "jst_w0": 0.1,
             },
