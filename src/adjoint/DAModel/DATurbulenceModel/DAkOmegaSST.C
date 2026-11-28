@@ -421,14 +421,6 @@ void DAkOmegaSST::correctOmegaBoundaryConditions()
 
     // save the perturbed omega at the wall
     this->saveOmegaNearWall();
-    // the construction of the omega fvMatrix (fvm terms) calls updateCoeffs without evaluate, so the
-    // omegaWallFunction can still be flagged as updated here, and correctBoundaryConditions would then skip
-    // updateCoeffs, i.e., not recompute the near wall omega and G from the current states. Reset the flag
-    // so that they are always recomputed and the residuals do not depend on the previous evaluation
-    forAll(omega_.boundaryField(), patchI)
-    {
-        omega_.boundaryFieldRef()[patchI].setUpdated(false);
-    }
     // correct omega boundary conditions, this includes updating wall face and near wall omega values,
     // updating the inter-proc BCs
     omega_.correctBoundaryConditions();

@@ -59,7 +59,6 @@ daOptions = {
             "jst_k4": 0.02,
             "jst_sigma": 6.0,
             "jst_w0": 0.1,
-            "jst_zeta": 1.0,
         },
         "ANK": {
             "maxIters": 300,  # Case override (default 200)
@@ -79,9 +78,8 @@ daOptions = {
             "PCUpdateTol": 0.5,
             "JacobianLag": 10,
             "linResMax": 0.1,
-            "charTimeStep": "none",  # Choices are "none" and "VLR".
             "charTimeStepPhi": 0.1,
-            # "MachInf": 0.3,  # Required only for "VLR". Use the case Mach number.
+            # "MachInf": 0.3,  # Optional VLR override when lowMach is enabled.
             # "nuTildaRef": 0.01,  # Example override. By default use NK's value or 1000 * mean(mu/rho).
             # GMRES and preconditioner
             "GMRESRelTol": 0.05,

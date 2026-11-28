@@ -146,16 +146,16 @@ label DARhoJSTFoam::solvePrimal()
         daTurbulenceModelPtr_->updateIntermediateVariables();
     }
 
-    // print yPlus and the functions (e.g., CD, CL) after each nonlinear iteration,
+    // Record functions each iteration and print them with yPlus on reporting iterations,
     // with the time index set to the iteration index
     daNewtonKrylovPtr_->setIterCallback(
-        [this, &runTime, nSteps](label iterI)
+        [this, &runTime, nSteps](label iterI, bool print)
         {
             if (iterI >= 1 && iterI <= nSteps)
             {
                 runTime.setTime(scalar(iterI), iterI);
-                daTurbulenceModelPtr_->printYPlus(1);
-                this->calcAllFunctions(1);
+                daTurbulenceModelPtr_->printYPlus(print);
+                this->calcAllFunctions(print);
             }
         });
 

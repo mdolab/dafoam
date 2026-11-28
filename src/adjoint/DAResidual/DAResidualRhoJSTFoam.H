@@ -24,8 +24,8 @@
           their BCs from the conservative variables rho, rhoU, rhoE)
 
         JST coefficients are read from rhoJST.jst_coeffs (defaults in
-        brackets): jst_k2 (0.5), jst_k4 (0.02), jst_sigma (6), jst_w0 (0.1),
-        jst_zeta (1). See rhoJSTFoam/README.md for the formulation.
+        brackets): jst_k2 (0.5), jst_k4 (0.02), jst_sigma (6), jst_w0 (0.1).
+        See rhoJSTFoam/README.md for the formulation.
 
 \*---------------------------------------------------------------------------*/
 
@@ -104,8 +104,13 @@ protected:
     scalar jst_k4_;
     scalar jst_sigma_;
     scalar jst_w0_;
-    scalar jst_zeta_;
     //@}
+
+    /// Internal JST acoustic scale: MachRef for low-Mach treatment, 1 otherwise.
+    scalar jst_zeta_;
+
+    /// Resolved low-Mach reference shared with the ANK pseudo-time preconditioner.
+    scalar machRef_ = 0.0;
 
     /// small number to avoid dividing by zero in the shock sensor
     dimensionedScalar smallP_;
@@ -182,6 +187,10 @@ public:
     scalar jstSigma() const
     {
         return jst_sigma_;
+    }
+    scalar machRef() const
+    {
+        return machRef_;
     }
     scalar jstZeta() const
     {

@@ -163,7 +163,6 @@ private:
     label ankJacobianLag_;
     scalar ankLinResMax_;
     scalar ankSecondOrdSwitchTol_;
-    word ankCharTimeStep_;
     scalar ankMachInf_;
     scalar ankCharTimeStepPhi_;
     KSPOptions ankKSP_;
@@ -220,7 +219,7 @@ private:
     scalarField ctsBlocks_;
 
     /// function called after each nonlinear iteration (e.g., to print the functions)
-    std::function<void(label)> iterCallback_;
+    std::function<void(label, bool)> iterCallback_;
 
     /// \name PETSc objects
     //@{
@@ -257,7 +256,10 @@ private:
     void calcWRef();
 
     /// compute the residuals from the current conservative and turbulence variables (R_1 if useApproxRes_)
-    void calcResiduals();
+    void calcResiduals(const bool resetCoeffs);
+
+    /// Clear patch update flags for all primitive and turbulence fields used by ANK/NK.
+    void resetBoundaryCoeffs();
 
     /// freeze the boundary mass flux of the last residual evaluation in phiBC_ for the flux-dependent BCs
     void freezeBCFlux();
@@ -269,7 +271,7 @@ private:
     void getResidualVec(Vec rVec);
 
     /// given the scaled states wVec, compute the scaled residuals rVec
-    void calcResidualVec(Vec wVec, Vec rVec);
+    void calcResidualVec(Vec wVec, Vec rVec, const bool resetCoeffs = true);
 
     /// compute resScale_ = 1/sum(amaxSf) from the current amaxSf_
     void updateResScale();
@@ -337,7 +339,7 @@ public:
     // Member Functions
 
     /// set the function called after each nonlinear iteration with the iteration index
-    void setIterCallback(std::function<void(label)> callback)
+    void setIterCallback(std::function<void(label, bool)> callback)
     {
         iterCallback_ = callback;
     }

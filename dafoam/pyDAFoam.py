@@ -532,13 +532,16 @@ class DAOPTION(object):
         ## With RK4 alone, each primal solve advances the flow with RK4.
         ## RK4 takes maxIters local pseudo-time steps with default steadyState in fvSchemes.
         ## maxCo, maxDeltaT, and rDeltaTSmoothingCoeff apply only to RK4.
+        ## lowMach scales JST acoustic dissipation by MachRef and enables VLR stepping in ANK.
+        ## Set MachRef explicitly in (0, 1] when lowMach is enabled (-1 means unset).
         self.rhoJST = {
+            "lowMach": False,
+            "MachRef": -1.0,
             "jst_coeffs": {
                 "jst_k2": 0.5,
                 "jst_k4": 0.02,
                 "jst_sigma": 6.0,
                 "jst_w0": 0.1,
-                "jst_zeta": 1.0,
             },
             "RK4": {
                 "active": False,
@@ -547,8 +550,56 @@ class DAOPTION(object):
                 "maxDeltaT": 1e30,
                 "rDeltaTSmoothingCoeff": 0.02,
             },
-            "ANK": {"active": True},
-            "NK": {"active": False},
+            # Both stages share turbulence scaling. Optional nuTildaRef, kRef, and omegaRef
+            # overrides are read from ANK first, then NK. Otherwise the solver uses
+            # 1000 * mean(mu/rho), 0.01 * (mean(|rhoU|)/mean(rho))**2, and max(omega).
+            "ANK": {
+                "active": True,
+                "maxIters": 200,
+                "relTol": 1e-8,  # Relative residual at which ANK finishes and hands off to active NK.
+                "CFL0": 5.0,
+                "CFLMin0": 1.0,
+                "CFLLimit": 1e5,
+                "CFLFactor": 10.0,
+                "CFLExponent": 0.5,
+                "CFLCutback": 0.5,
+                "stepMin": 0.01,
+                "constCFLStep": 0.4,
+                "physicalLSTol": 0.2,
+                "physicalLSTolTurb": 0.99,
+                "unsteadyLSTol": 1.0,
+                "PCUpdateTol": 0.5,
+                "JacobianLag": 10,
+                "linResMax": 0.1,
+                "secondOrdSwitchTol": 0.0,  # Relative residual threshold for the full JST linearization.
+                # lowMach enables VLR stepping in ANK. Its optional MachInf override defaults to MachRef.
+                "charTimeStepPhi": 0.1,
+                "GMRESRelTol": 0.05,
+                "GMRESMaxIters": 40,
+                # GMRESRestart defaults to GMRESMaxIters (40 unless overridden).
+                "ASMOverlap": 1,
+                "GlobalPCIters": 1,
+                "LocalPCIters": 1,
+                "PCFillLevel": 2,
+                "JacMatReOrdering": "natural",
+            },
+            "NK": {
+                "active": False,
+                "maxIters": 100,
+                "relTol": 1e-8,
+                "absTol": 1e-16,
+                "CFL0": 10.0,
+                "CFLMax": 1e8,
+                "PCLag": 1,
+                "GMRESRelTol": 0.05,
+                "GMRESMaxIters": 100,
+                # GMRESRestart defaults to GMRESMaxIters (100 unless overridden).
+                "ASMOverlap": 1,
+                "GlobalPCIters": 1,
+                "LocalPCIters": 1,
+                "PCFillLevel": 1,
+                "JacMatReOrdering": "natural",
+            },
         }
 
         ## The Petsc options for solving the adjoint linear equation. These options should work for
@@ -1206,6 +1257,11 @@ class PYDAFOAM(object):
             self.defaultOptions["primalVarBounds"][1]["pMax"] = 50000.0
             self.defaultOptions["primalVarBounds"][1]["p_rghMin"] = -50000.0
             self.defaultOptions["primalVarBounds"][1]["p_rghMax"] = 50000.0
+
+        # Require the case to specify its reference Mach when enabling low-Mach treatment.
+        if options["solverName"] == "DARhoJSTFoam" and options.get("rhoJST", {}).get("lowMach", False):
+            if "MachRef" not in options["rhoJST"]:
+                raise Error("Set rhoJST.MachRef explicitly when lowMach is enabled.")
 
         # Set options based on defaultOptions
         # we basically overwrite defaultOptions with the given options

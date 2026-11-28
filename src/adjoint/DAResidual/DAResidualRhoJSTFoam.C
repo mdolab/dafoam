@@ -59,12 +59,25 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
     }
 
     // JST coefficients (same defaults as rhoJSTFoam)
-    const dictionary& coeffs = daOption.getAllOptions().subDict("rhoJST").subDict("jst_coeffs");
+    const dictionary& rhoJST = daOption.getAllOptions().subDict("rhoJST");
+    const dictionary& coeffs = rhoJST.subDict("jst_coeffs");
+    const bool lowMach = rhoJST.getOrDefault<label>("lowMach", 0);
+    if (lowMach)
+    {
+        machRef_ = rhoJST.get<scalar>("MachRef");
+        if (!(machRef_ > 0 && machRef_ <= 1))
+        {
+            FatalIOErrorInFunction(rhoJST)
+                << "Set rhoJST.MachRef explicitly to a value in (0, 1] when lowMach is enabled."
+                << exit(FatalIOError);
+        }
+        Info << "rhoJST lowMach: MachRef = " << machRef_ << endl;
+    }
     jst_k2_ = coeffs.get<scalar>("jst_k2");
     jst_k4_ = coeffs.get<scalar>("jst_k4");
     jst_sigma_ = coeffs.get<scalar>("jst_sigma");
     jst_w0_ = coeffs.get<scalar>("jst_w0");
-    jst_zeta_ = coeffs.get<scalar>("jst_zeta");
+    jst_zeta_ = lowMach ? machRef_ : scalar(1.0);
 
     Info << "DAResidualRhoJSTFoam: jst_k2: " << jst_k2_ << ", jst_k4: " << jst_k4_
          << ", jst_sigma: " << jst_sigma_ << ", jst_w0: " << jst_w0_
@@ -542,9 +555,8 @@ void DAResidualRhoJSTFoam::advanceRK4(const volScalarField& rDeltaT)
         }
     }
 
-    // Correct turbulence once per completed flow step using the steady model equations.
+    // Supply the final-stage flux for the caller's turbulence correction.
     this->calcJSTFluxes();
-    mesh_.lookupObjectRef<DATurbulenceModel>("DATurbulenceModel").correct(0);
 }
 #endif
 
