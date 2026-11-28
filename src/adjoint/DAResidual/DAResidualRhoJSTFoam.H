@@ -24,7 +24,7 @@
           their BCs from the conservative variables rho, rhoU, rhoE)
 
         JST coefficients are read from rhoJST.jst_coeffs (defaults in
-        brackets): jst_k2 (0.25), jst_k4 (0.0156), jst_sigma (6), jst_w0 (0.1).
+        brackets): jst_k2 (0.5), jst_k4 (0.02), jst_sigma (6), jst_w0 (0.1).
         See rhoJSTFoam/README.md for the formulation.
 
 \*---------------------------------------------------------------------------*/

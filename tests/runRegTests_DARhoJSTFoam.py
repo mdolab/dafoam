@@ -38,11 +38,13 @@ daOptions = {
     "designSurfaces": ["wing"],
     "solverName": "DARhoJSTFoam",
     "rhoJST": {
-        "ANK": {"active": True, "maxIters": 300, "relTol": 1e-3, "secondOrdSwitchTol": 1e-2},
-        "NK": {"active": True, "maxIters": 100, "relTol": 1e-13, "absTol": 1e-16},
+        # Use the original pressure sensor and dissipation coefficients for this airfoil.
+        "shockSensor": "entropy",
+        "jst_coeffs": {"jst_k2": 0.25, "jst_k4": 0.0156},
+        "ANK": {"active": True, "maxIters": 300, "relTol": 1e-3},
+        "NK": {"active": True, "maxIters": 100, "relTol": 1e-13},
     },
-    "primalMinResTol": 1.0e-11,
-    "primalMinResTolDiff": 1e4,
+    "primalInitCondition": {"U": [U0, 0.0, 0.0]},
     "primalBC": {
         "U0": {"variable": "U", "patches": ["inout"], "value": [U0, 0.0, 0.0]},
         "T0": {"variable": "T", "patches": ["inout"], "value": [T0]},

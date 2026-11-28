@@ -61,7 +61,7 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
     // JST coefficients (same defaults as rhoJSTFoam)
     const dictionary& rhoJST = daOption.getAllOptions().subDict("rhoJST");
     const dictionary& coeffs = rhoJST.subDict("jst_coeffs");
-    const word sensor = rhoJST.getOrDefault<word>("shockSensor", "entropy");
+    const word sensor = rhoJST.getOrDefault<word>("shockSensor", "pressure");
     if (sensor != "pressure" && sensor != "entropy")
     {
         FatalIOErrorInFunction(rhoJST)
@@ -380,8 +380,10 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     phiUp_ = surfaceInterpolationScheme<tensor>::interpolate(
                  rhoU_ * U_ + p_ * tensor::I, tmp<surfaceScalarField>(wC))
         & mesh.Sf();
+    // ADflow uses total enthalpy density in both the central and JST energy fluxes.
+    const volScalarField rhoH(rhoE_ + p_);
     phiEp_ = surfaceInterpolationScheme<vector>::interpolate(
-                 (rhoE_ + p_) * U_, tmp<surfaceScalarField>(wC))
+                 rhoH * U_, tmp<surfaceScalarField>(wC))
         & mesh.Sf();
     // force to use oriented fluxes with signs
     phi_.setOriented();
@@ -413,10 +415,10 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     // non-orthogonal corrections)
     surfaceScalarField dRho(fv::orthogonalSnGrad<scalar>(mesh).snGrad(rho_) / mesh.deltaCoeffs());
     surfaceVectorField dRhoU(fv::orthogonalSnGrad<vector>(mesh).snGrad(rhoU_) / mesh.deltaCoeffs());
-    surfaceScalarField dRhoE(fv::orthogonalSnGrad<scalar>(mesh).snGrad(rhoE_) / mesh.deltaCoeffs());
+    surfaceScalarField dRhoH(fv::orthogonalSnGrad<scalar>(mesh).snGrad(rhoH) / mesh.deltaCoeffs());
     dRho.setOriented();
     dRhoU.setOriented();
-    dRhoE.setOriented();
+    dRhoH.setOriented();
 
     // JST boundary closure: no dissipation flux through non-coupled patches
     // (walls, far field, symmetry). Coupled (processor) faces are kept so
@@ -433,14 +435,14 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     };
     zeroNonCoupledBoundary(dRho);
     zeroNonCoupledBoundary(dRhoU);
-    zeroNonCoupledBoundary(dRhoE);
+    zeroNonCoupledBoundary(dRhoH);
 
     // add the dissipation fluxes specR*|S|*P^-1*D, with the low Mach number
     // (Turkel) preconditioner P^-1 of the dissipation if jst_zeta < 1
     auto addDissipation = [&](
                               surfaceScalarField& DRho,
                               surfaceVectorField& DRhoU,
-                              surfaceScalarField& DRhoE)
+                              surfaceScalarField& DRhoH)
     {
         if (jst_zeta_ < 1.0)
         {
@@ -453,17 +455,17 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
             // 1/Mr^2 - 1 >= 0
             const surfaceScalarField fMr(
                 1.0 / min(max(magSqrUF / c2F, sqr(jst_zeta_)), scalar(1)) - 1.0);
-            // (1/Mr^2 - 1)*Dp/c^2
+            // Recover Dp from (D rho, D momentum, D rhoH) using D rhoE = D rhoH - Dp.
             const surfaceScalarField fDp(
-                fMr * (gammaF - 1.0)
-                * (DRhoE - (e0F - 0.5 * magSqrUF) * DRho - (UF & DRhoU)) / c2F);
+                fMr * (gammaF - 1.0) / gammaF
+                * (DRhoH - (e0F - 0.5 * magSqrUF) * DRho - (UF & DRhoU)) / c2F);
             DRho += fDp;
             DRhoU += fDp * UF;
-            DRhoE += fDp * (e0F + 0.5 * magSqrUF + c2F / (gammaF - 1.0));
+            DRhoH += fDp * (e0F + 0.5 * magSqrUF + c2F / (gammaF - 1.0));
         }
         phi_ -= DRho * mesh.magSf() * specR;
         phiUp_ -= DRhoU * mesh.magSf() * specR;
-        phiEp_ -= DRhoE * mesh.magSf() * specR;
+        phiEp_ -= DRhoH * mesh.magSf() * specR;
     };
 
     if (approxJST)
@@ -471,8 +473,8 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
         // approximate fluxes: 2nd order (lumped) dissipation only
         surfaceScalarField DRho(eps2 * dRho);
         surfaceVectorField DRhoU(eps2 * dRhoU);
-        surfaceScalarField DRhoE(eps2 * dRhoE);
-        addDissipation(DRho, DRhoU, DRhoE);
+        surfaceScalarField DRhoH(eps2 * dRhoH);
+        addDissipation(DRho, DRhoU, DRhoH);
     }
     else
     {
@@ -489,27 +491,27 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
         };
         volScalarField d2Rho(undividedLaplacian(dRho, rho_.dimensions()));
         volVectorField d2RhoU(undividedLaplacian(dRhoU, rhoU_.dimensions()));
-        volScalarField d2RhoE(undividedLaplacian(dRhoE, rhoE_.dimensions()));
+        volScalarField d2RhoH(undividedLaplacian(dRhoH, rhoH.dimensions()));
 
         // 3rd order differences d3W = d2W_N - d2W_P (same unit as W)
         surfaceScalarField d3Rho(fv::orthogonalSnGrad<scalar>(mesh).snGrad(d2Rho) / mesh.deltaCoeffs());
         surfaceVectorField d3RhoU(fv::orthogonalSnGrad<vector>(mesh).snGrad(d2RhoU) / mesh.deltaCoeffs());
-        surfaceScalarField d3RhoE(fv::orthogonalSnGrad<scalar>(mesh).snGrad(d2RhoE) / mesh.deltaCoeffs());
+        surfaceScalarField d3RhoH(fv::orthogonalSnGrad<scalar>(mesh).snGrad(d2RhoH) / mesh.deltaCoeffs());
         d3Rho.setOriented();
         d3RhoU.setOriented();
-        d3RhoE.setOriented();
+        d3RhoH.setOriented();
 
         // same boundary closure as for dW (also removes the spurious
         // symmetry-plane reflection of d2RhoU)
         zeroNonCoupledBoundary(d3Rho);
         zeroNonCoupledBoundary(d3RhoU);
-        zeroNonCoupledBoundary(d3RhoE);
+        zeroNonCoupledBoundary(d3RhoH);
 
         // dW gives the 2nd order and d3W the 4th order dissipation
         surfaceScalarField DRho(eps2 * dRho - eps4 * d3Rho);
         surfaceVectorField DRhoU(eps2 * dRhoU - eps4 * d3RhoU);
-        surfaceScalarField DRhoE(eps2 * dRhoE - eps4 * d3RhoE);
-        addDissipation(DRho, DRhoU, DRhoE);
+        surfaceScalarField DRhoH(eps2 * dRhoH - eps4 * d3RhoH);
+        addDissipation(DRho, DRhoU, DRhoH);
     }
 }
 

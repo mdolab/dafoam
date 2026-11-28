@@ -40,9 +40,11 @@ daOptions = {
     "rhoJST": {
         "lowMach": True,
         "MachRef": 0.15,
+        "shockSensor": "pressure",
+        "jst_coeffs": {"jst_k2": 0.5, "jst_k4": 0.02},
         "RK4": {"active": True, "maxIters": 50, "maxCo": 0.5},
-        "ANK": {"active": True, "maxIters": 300, "relTol": 1e-4, "secondOrdSwitchTol": 1e-2},
-        "NK": {"active": True, "maxIters": 100, "relTol": 1e-08, "absTol": 1e-15},
+        "ANK": {"active": True, "maxIters": 300, "relTol": 1e-4},
+        "NK": {"active": True, "maxIters": 100, "relTol": 1e-12},
     },
     "primalBC": {
         "U0": {"variable": "U", "patches": ["inlet"], "value": [U0, 0.0, 0.0]},

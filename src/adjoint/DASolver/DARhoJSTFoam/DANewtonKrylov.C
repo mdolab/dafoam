@@ -1162,6 +1162,21 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
         const scalar cf = jst_zeta * (wf * sP.c + (1.0 - wf) * sN.c);
         const scalar diss = eps * (cf + mag(Uf & S) / magS) * magS;
 
+        // The energy difference in the JST flux is delta(rhoE + p).
+        // Differentiate pressure in the conservative variables on each side.
+        auto pressureGradient = [](const CellState& s, scalar (&dp)[5])
+        {
+            const scalar gm1 = s.gamma - 1.0;
+            dp[0] = gm1 * (0.5 * magSqr(s.U) - s.e0);
+            for (label j = 0; j < 3; j++)
+            {
+                dp[1 + j] = -gm1 * s.U[j];
+            }
+            dp[4] = gm1;
+        };
+        scalar dpP[5], dpN[5];
+        pressureGradient(sP, dpP);
+        pressureGradient(sN, dpN);
         for (label k = 0; k < 5; k++)
         {
             for (label l = 0; l < 5; l++)
@@ -1171,6 +1186,11 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
             }
             dFdWP[k][k] += diss;
             dFdWN[k][k] -= diss;
+        }
+        for (label l = 0; l < 5; l++)
+        {
+            dFdWP[4][l] += diss * dpP[l];
+            dFdWN[4][l] -= diss * dpN[l];
         }
 
         // low Mach number preconditioned dissipation
@@ -1189,9 +1209,10 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
             {
                 for (label l = 0; l < 5; l++)
                 {
-                    const scalar dkl = diss * fMr * sv[k] * r[l];
-                    dFdWP[k][l] += dkl;
-                    dFdWN[k][l] -= dkl;
+                    // Chain the face pressure projection through each cell's rhoH jump.
+                    const scalar scale = diss * fMr * sv[k] / (1.0 + gm1);
+                    dFdWP[k][l] += scale * (r[l] + gm1 * dpP[l]);
+                    dFdWN[k][l] -= scale * (r[l] + gm1 * dpN[l]);
                 }
             }
         }

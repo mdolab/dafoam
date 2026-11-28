@@ -544,17 +544,14 @@ class DAOPTION(object):
         self.rhoJST = {
             "lowMach": False,
             "MachRef": -1.0,
-            # Warm-started ANK/NK can converge to a spurious temperature field when
-            # a large temperature jump produces only a small pressure jump. Default
-            # to the entropy proxy p/rho^gamma so the JST sensor also responds to
-            # temperature changes through density. Set "pressure" for pressure alone.
-            "shockSensor": "entropy",
-            # Entropy defaults to ADflow's (jst_k2, jst_k4) = (0.25, 0.0156).
-            # To reproduce the original pressure setup, select "pressure" and
-            # explicitly set (jst_k2, jst_k4) = (0.5, 0.02).
+            # DAFoam defaults to "pressure" with jst_k2=0.5 and jst_k4=0.02.
+            # For ADflow's viscous JST settings, select "entropy" (p/rho^gamma)
+            # and explicitly set jst_k2=0.25 and jst_k4=0.0156 in jst_coeffs.
+            # Selecting a sensor alone uses the coefficient defaults below.
+            "shockSensor": "pressure",
             "jst_coeffs": {
-                "jst_k2": 0.25,
-                "jst_k4": 0.0156,
+                "jst_k2": 0.5,
+                "jst_k4": 0.02,
                 "jst_sigma": 6.0,
                 "jst_w0": 0.1,
             },
@@ -571,7 +568,7 @@ class DAOPTION(object):
             "ANK": {
                 "active": True,
                 "maxIters": 200,
-                "relTol": 1e-8,  # Relative residual at which ANK finishes and hands off to active NK.
+                "relTol": 1e-5,  # Relative residual at which ANK finishes and hands off to active NK.
                 "CFL0": 5.0,
                 "CFLMin0": 1.0,
                 "CFLLimit": 1e5,
@@ -586,15 +583,15 @@ class DAOPTION(object):
                 "PCUpdateTol": 0.5,
                 "JacobianLag": 10,
                 "linResMax": 0.1,
-                "secondOrdSwitchTol": 0.0,  # Relative residual threshold for the full JST linearization.
+                "secondOrdSwitchTol": 0.02,  # Relative residual threshold for the full JST linearization.
                 # lowMach enables VLR stepping in ANK. Its optional MachInf override defaults to MachRef.
                 "charTimeStepPhi": 0.1,
-                "GMRESRelTol": 0.05,
-                "GMRESMaxIters": 40,
+                "GMRESRelTol": 0.01,
+                "GMRESMaxIters": 100,
                 # GMRESRestart defaults to GMRESMaxIters (40 unless overridden).
-                "ASMOverlap": 1,
-                "GlobalPCIters": 1,
-                "LocalPCIters": 1,
+                "ASMOverlap": 2,
+                "GlobalPCIters": 2,
+                "LocalPCIters": 3,
                 "PCFillLevel": 2,
                 "JacMatReOrdering": "natural",
             },
@@ -606,13 +603,13 @@ class DAOPTION(object):
                 "CFL0": 10.0,
                 "CFLMax": 1e8,
                 "PCLag": 1,
-                "GMRESRelTol": 0.05,
+                "GMRESRelTol": 0.01,
                 "GMRESMaxIters": 100,
                 # GMRESRestart defaults to GMRESMaxIters (100 unless overridden).
-                "ASMOverlap": 1,
-                "GlobalPCIters": 1,
-                "LocalPCIters": 1,
-                "PCFillLevel": 1,
+                "ASMOverlap": 2,
+                "GlobalPCIters": 2,
+                "LocalPCIters": 3,
+                "PCFillLevel": 2,
                 "JacMatReOrdering": "natural",
             },
         }
