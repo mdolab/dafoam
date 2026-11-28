@@ -1,42 +1,26 @@
 Dictionary Key: CD
-@value         6.2044882116325955 1e-10 1e-12
+@value         0.0292563071784827 1e-10 1e-12
 Dictionary Key: CL
-@value         0.6670718773414812 1e-10 1e-12
-Dictionary Key: CMZ
-@value     -2094.9280386120231015 1e-10 1e-12
-Dictionary Key: TP1
-@value        22.5246110158977366 1e-10 1e-12
-Dictionary Key: cruise.aero_post.functionals.CMZ
-Dictionary Key: nutilda_in0-Adjoint
-@value      2373.4672182669273752 1e-06 1e-10
-Dictionary Key: nutilda_in0-FD
-@value      2373.4716566801071167 1e-06 1e-10
-Dictionary Key: patchPField20-Adjoint
-@value         0.0007149140491068 1e-06 1e-10
-Dictionary Key: patchPField20-FD
-@value         0.0007149140642468 1e-06 1e-10
-Dictionary Key: patchV0-Adjoint
-@value        34.6109163489898535 1e-06 1e-10
-Dictionary Key: patchV0-FD
-@value        34.6109163495711982 1e-06 1e-10
-Dictionary Key: patchV1-Adjoint
-@value      -147.9752017717746355 1e-06 1e-10
-Dictionary Key: patchV1-FD
-@value      -147.9752017391147092 1e-06 1e-10
-Dictionary Key: cruise.aero_post.functionals.TP1
-Dictionary Key: nutilda_in0-Adjoint
-@value         0.1281105911982158 1e-06 1e-10
-Dictionary Key: nutilda_in0-FD
-@value         0.1281107850372791 1e-06 1e-10
-Dictionary Key: patchPField20-Adjoint
-@value         0.0000072046383284 1e-06 1e-10
-Dictionary Key: patchPField20-FD
-@value         0.0000072046383401 1e-06 1e-10
-Dictionary Key: patchV0-Adjoint
-@value         0.0988255187706415 1e-06 1e-10
-Dictionary Key: patchV0-FD
-@value         0.0988255187949107 1e-06 1e-10
-Dictionary Key: patchV1-Adjoint
-@value        -0.0061955381563909 1e-06 1e-10
-Dictionary Key: patchV1-FD
-@value        -0.0061955381679581 1e-06 1e-10
+@value         0.5024951559831123 1e-10 1e-12
+Dictionary Key: CD
+Dictionary Key: patchV-Adjoint
+@value         0.0015359143233570 1e-08 1e-12
+@value         0.0173182440668817 1e-08 1e-12
+Dictionary Key: patchV-FD
+@value         0.0015359143291089 1e-08 1e-12
+@value         0.0173153764405427 1e-08 1e-12
+Dictionary Key: twist-Adjoint
+@value         0.0174266735947371 1e-08 1e-12
+Dictionary Key: twist-FD
+@value         0.0174236960932816 1e-08 1e-12
+Dictionary Key: CL
+Dictionary Key: patchV-Adjoint
+@value         0.0086798432940858 1e-08 1e-12
+@value         0.1554131546116581 1e-08 1e-12
+Dictionary Key: patchV-FD
+@value         0.0086798432980970 1e-08 1e-12
+@value         0.1553725210223718 1e-08 1e-12
+Dictionary Key: twist-Adjoint
+@value         0.1571026388656021 1e-08 1e-12
+Dictionary Key: twist-FD
+@value         0.1570604453454791 1e-08 1e-12

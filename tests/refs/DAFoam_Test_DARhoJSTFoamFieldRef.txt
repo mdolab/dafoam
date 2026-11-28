@@ -1,9 +1,9 @@
 Dictionary Key: CD
-@value         6.2062634392513374 1e-08 1e-10
+@value        24.5075765331322941 1e-08 1e-10
 Dictionary Key: CD
 Dictionary Key: betaK-Adjoint
-@value        -0.0000000007332089 1e-05 5e-11
-@value         0.0000012577789052 1e-05 5e-11
+@value        -0.0000000014812141 1e-05 5e-11
+@value         0.0000006845651591 1e-05 5e-11
 Dictionary Key: betaK-FD
-@value        -0.0000000016904096 1e-05 5e-11
-@value         0.0000012590226106 1e-05 5e-11
+@value        -0.0000000014799753 1e-05 5e-11
+@value         0.0000006858542747 1e-05 5e-11

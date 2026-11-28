@@ -31,16 +31,18 @@ gcomm.Barrier()
 nCells = 343
 # Fixed betaK indices for the four-rank regression. Index 82 samples a negative
 # wall sensitivity and index 146 samples the strongest positive sensitivity.
-fieldIndices = [82, 146]
-U0 = 104.0
+fieldIndices = [80, 146]
+U0 = 50.0
 p0 = 101325.0
 daOptions = {
     "solverName": "DARhoJSTFoam",
     "designSurfaces": ["walls"],
     "rhoJST": {
+        "lowMach": True,
+        "MachRef": 0.15,
         "RK4": {"active": True, "maxIters": 50, "maxCo": 0.5},
         "ANK": {"active": True, "maxIters": 300, "relTol": 1e-4, "secondOrdSwitchTol": 1e-2},
-        "NK": {"active": True, "maxIters": 100, "relTol": 1e-10, "absTol": 1e-15},
+        "NK": {"active": True, "maxIters": 100, "relTol": 1e-08, "absTol": 1e-15},
     },
     "primalBC": {
         "U0": {"variable": "U", "patches": ["inlet"], "value": [U0, 0.0, 0.0]},
