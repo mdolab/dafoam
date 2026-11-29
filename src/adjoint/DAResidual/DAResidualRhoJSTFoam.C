@@ -418,8 +418,7 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
         // patches (walls, far field, symmetry), so they do not contribute to
         // d2W. Coupled (processor) faces are kept so parallel runs match
         // serial ones
-        auto zeroNonCoupledBoundary = [](auto& sf)
-        {
+        auto zeroNonCoupledBoundary = [](auto& sf) {
             forAll(sf.boundaryField(), patchI)
             {
                 if (!sf.boundaryField()[patchI].coupled())
@@ -435,8 +434,7 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
         // undivided Laplacian d2W_P = sum_f (W_N - W_P) of each cell.
         // fvc::div divides by the cell volume, so multiply it back. The
         // processor values are updated for the coupled faces
-        auto undividedLaplacian = [&](const auto& dW, const dimensionSet& dims)
-        {
+        auto undividedLaplacian = [&](const auto& dW, const dimensionSet& dims) {
             auto td2W = fvc::div(dW);
             auto& d2W = td2W.ref();
             d2W.primitiveFieldRef() *= mesh.V().field();
@@ -454,14 +452,11 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
 
     // values of a cell on one side of a face, and the low Mach face values
     // (zero and unused if jst_zeta = 1)
-    auto cellSide = [&](const label cellI) -> JSTSide
-    {
-        return {rho_[cellI], rhoU_[cellI], U_[cellI], p_[cellI], rhoH[cellI], c[cellI],
-                d2Rho[cellI], d2RhoU[cellI], d2RhoH[cellI]};
+    auto cellSide = [&](const label cellI) -> JSTSide {
+        return {rho_[cellI], rhoU_[cellI], U_[cellI], p_[cellI], rhoH[cellI], c[cellI], d2Rho[cellI], d2RhoU[cellI], d2RhoH[cellI]};
     };
     const scalar zero(0.0);
-    auto lowMachFace = [&](const label patchI, const label faceI) -> LowMachFace
-    {
+    auto lowMachFace = [&](const label patchI, const label faceI) -> LowMachFace {
         if (!lowMach)
         {
             return {zero, zero, zero};
@@ -479,10 +474,7 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     forAll(owner, faceI)
     {
         calcJSTFaceFlux(
-            w[faceI], wC[faceI], Sf[faceI], magSf[faceI],
-            cellSide(owner[faceI]), cellSide(neighbour[faceI]),
-            sensor[faceI], epsW[faceI], lowMachFace(-1, faceI),
-            phi_[faceI], phiUp_[faceI], phiEp_[faceI]);
+            w[faceI], wC[faceI], Sf[faceI], magSf[faceI], cellSide(owner[faceI]), cellSide(neighbour[faceI]), sensor[faceI], epsW[faceI], lowMachFace(-1, faceI), phi_[faceI], phiUp_[faceI], phiEp_[faceI]);
     }
 
     // boundary faces
@@ -510,16 +502,10 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
             const scalarField d2RhoHN(d2RhoH.boundaryField()[patchI].patchNeighbourField());
             forAll(faceCells, faceI)
             {
-                const JSTSide N{
-                    rhoN[faceI], rhoUN[faceI], UN[faceI], pN[faceI], rhoHN[faceI], cN[faceI],
-                    d2RhoN[faceI], d2RhoUN[faceI], d2RhoHN[faceI]};
+                const JSTSide N {
+                    rhoN[faceI], rhoUN[faceI], UN[faceI], pN[faceI], rhoHN[faceI], cN[faceI], d2RhoN[faceI], d2RhoUN[faceI], d2RhoHN[faceI]};
                 calcJSTFaceFlux(
-                    w.boundaryField()[patchI][faceI], wC.boundaryField()[patchI][faceI],
-                    SfP[faceI], magSf.boundaryField()[patchI][faceI],
-                    cellSide(faceCells[faceI]), N,
-                    sensor.boundaryField()[patchI][faceI], epsW.boundaryField()[patchI][faceI],
-                    lowMachFace(patchI, faceI),
-                    phiP[faceI], phiUpP[faceI], phiEpP[faceI]);
+                    w.boundaryField()[patchI][faceI], wC.boundaryField()[patchI][faceI], SfP[faceI], magSf.boundaryField()[patchI][faceI], cellSide(faceCells[faceI]), N, sensor.boundaryField()[patchI][faceI], epsW.boundaryField()[patchI][faceI], lowMachFace(patchI, faceI), phiP[faceI], phiUpP[faceI], phiEpP[faceI]);
             }
         }
         else
@@ -534,7 +520,9 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
                     U_.boundaryField()[patchI][faceI],
                     p_.boundaryField()[patchI][faceI],
                     rhoH.boundaryField()[patchI][faceI],
-                    phiP[faceI], phiUpP[faceI], phiEpP[faceI]);
+                    phiP[faceI],
+                    phiUpP[faceI],
+                    phiEpP[faceI]);
             }
         }
     }
@@ -692,8 +680,7 @@ void DAResidualRhoJSTFoam::subtractViscousFluxes()
     const volVectorField gradHe(fvc::grad(he_));
 
     // values of a cell on one side of a face
-    auto cellSide = [&](const label cellI) -> ViscousSide
-    {
+    auto cellSide = [&](const label cellI) -> ViscousSide {
         return {muEff[cellI], alphaEff[cellI], U_[cellI], he_[cellI], gradU[cellI], gradHe[cellI]};
     };
 
@@ -701,9 +688,7 @@ void DAResidualRhoJSTFoam::subtractViscousFluxes()
     forAll(owner, faceI)
     {
         subtractViscousFaceFlux(
-            w[faceI], Sf[faceI], magSf[faceI], deltaCoeffs[faceI], corrVecs[faceI],
-            cellSide(owner[faceI]), cellSide(neighbour[faceI]),
-            phiUp_[faceI], phiEp_[faceI]);
+            w[faceI], Sf[faceI], magSf[faceI], deltaCoeffs[faceI], corrVecs[faceI], cellSide(owner[faceI]), cellSide(neighbour[faceI]), phiUp_[faceI], phiEp_[faceI]);
     }
 
     // boundary faces
@@ -726,14 +711,10 @@ void DAResidualRhoJSTFoam::subtractViscousFluxes()
             const vectorField gradHeN(gradHe.boundaryField()[patchI].patchNeighbourField());
             forAll(faceCells, faceI)
             {
-                const ViscousSide N{
+                const ViscousSide N {
                     muEffN[faceI], alphaEffN[faceI], UN[faceI], heN[faceI], gradUN[faceI], gradHeN[faceI]};
                 subtractViscousFaceFlux(
-                    w.boundaryField()[patchI][faceI], Sf.boundaryField()[patchI][faceI],
-                    magSf.boundaryField()[patchI][faceI], deltaCoeffs.boundaryField()[patchI][faceI],
-                    corrVecs.boundaryField()[patchI][faceI],
-                    cellSide(faceCells[faceI]), N,
-                    phiUpP[faceI], phiEpP[faceI]);
+                    w.boundaryField()[patchI][faceI], Sf.boundaryField()[patchI][faceI], magSf.boundaryField()[patchI][faceI], deltaCoeffs.boundaryField()[patchI][faceI], corrVecs.boundaryField()[patchI][faceI], cellSide(faceCells[faceI]), N, phiUpP[faceI], phiEpP[faceI]);
             }
         }
         else
@@ -744,14 +725,10 @@ void DAResidualRhoJSTFoam::subtractViscousFluxes()
             const scalarField snGradHe(he_.boundaryField()[patchI].snGrad());
             forAll(faceCells, faceI)
             {
-                const ViscousSide b{
-                    muEff.boundaryField()[patchI][faceI], alphaEff.boundaryField()[patchI][faceI],
-                    U_.boundaryField()[patchI][faceI], he_.boundaryField()[patchI][faceI],
-                    gradU.boundaryField()[patchI][faceI], gradHe.boundaryField()[patchI][faceI]};
+                const ViscousSide b {
+                    muEff.boundaryField()[patchI][faceI], alphaEff.boundaryField()[patchI][faceI], U_.boundaryField()[patchI][faceI], he_.boundaryField()[patchI][faceI], gradU.boundaryField()[patchI][faceI], gradHe.boundaryField()[patchI][faceI]};
                 subtractViscousBoundaryFlux(
-                    Sf.boundaryField()[patchI][faceI], magSf.boundaryField()[patchI][faceI],
-                    b, snGradU[faceI], snGradHe[faceI],
-                    phiUpP[faceI], phiEpP[faceI]);
+                    Sf.boundaryField()[patchI][faceI], magSf.boundaryField()[patchI][faceI], b, snGradU[faceI], snGradHe[faceI], phiUpP[faceI], phiEpP[faceI]);
             }
         }
     }

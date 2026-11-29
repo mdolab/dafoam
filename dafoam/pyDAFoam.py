@@ -901,7 +901,14 @@ class PYDAFOAM(object):
 
         self.solverRegistry = {
             "Incompressible": ["DASimpleFoam", "DAPimpleFoam", "DAPimpleDyMFoam", "DAInterFoam", "DATopoChtFoam"],
-            "Compressible": ["DARhoSimpleFoam", "DARhoSimpleCFoam", "DATurboFoam", "DARhoPimpleFoam", "DAHisaFoam", "DARhoJSTFoam"],
+            "Compressible": [
+                "DARhoSimpleFoam",
+                "DARhoSimpleCFoam",
+                "DATurboFoam",
+                "DARhoPimpleFoam",
+                "DAHisaFoam",
+                "DARhoJSTFoam",
+            ],
             "Solid": ["DASolidDisplacementFoam", "DAHeatTransferFoam", "DAScalarTransportFoam"],
         }
 

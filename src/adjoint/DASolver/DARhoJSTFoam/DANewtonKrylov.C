@@ -358,8 +358,7 @@ void DANewtonKrylov::readOptions()
     ankMachInf_ = ankDict_.getOrDefault<scalar>("MachInf", daResidual_.machRef());
     ankKSP_ = this->readKSPOptions(ankDict_, 40, 2);
 
-    auto printKSP = [](const KSPOptions& opt)
-    {
+    auto printKSP = [](const KSPOptions& opt) {
         Info << "    GMRESRelTol " << opt.GMRESRelTol
              << ", GMRESMaxIters " << opt.GMRESMaxIters
              << ", GMRESRestart " << opt.GMRESRestart << nl
@@ -1019,8 +1018,7 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
     }
     // adjoint mode: residual row scaling. The blocks are derivatives of R*V,
     // the DAFoam residual is R (divide by V) if listed in normalizeResiduals
-    auto rowFac = [&](label rowLocal, label k)
-    {
+    auto rowFac = [&](label rowLocal, label k) {
         label perVol = 0;
         if (k == 0)
         {
@@ -1047,12 +1045,9 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
         scalar rho, E, gamma, e0, c, mu, alpha, p, T, Cv;
         vector m, U;
     };
-    auto cellState = [&](label cellI)
-    {
-        return CellState{
-            rho_[cellI], rhoE_[cellI], gamma[cellI], e0[cellI], c[cellI],
-            muEff[cellI], alphaEff[cellI], p_[cellI], T[cellI], Cv[cellI],
-            rhoU_[cellI], U_[cellI]};
+    auto cellState = [&](label cellI) {
+        return CellState {
+            rho_[cellI], rhoE_[cellI], gamma[cellI], e0[cellI], c[cellI], muEff[cellI], alphaEff[cellI], p_[cellI], T[cellI], Cv[cellI], rhoU_[cellI], U_[cellI]};
     };
 
     // add sign*blk (the derivative of the face flux of the row cell wrt the
@@ -1067,8 +1062,7 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
                         const label* colAdj,
                         const CellState& colS,
                         const JacBlock& blk,
-                        scalar sign)
-    {
+                        scalar sign) {
         if (!adjointMode)
         {
             // scaled block blk[k][l]*WRef[l]/WRef[k]*resScale_ (turbulence
@@ -1126,8 +1120,7 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
 
     // viscous flux Jacobian of one cell (HiSA jacobianViscous/laplacian):
     // D = d(cMu*U, cAlpha*e)/dW
-    auto viscousBlock = [](const CellState& s, scalar cMu, scalar cAlpha, JacBlock& D)
-    {
+    auto viscousBlock = [](const CellState& s, scalar cMu, scalar cAlpha, JacBlock& D) {
         zeroBlock(D);
         for (label i = 0; i < 3; i++)
         {
@@ -1142,10 +1135,7 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
     // derivatives of the face flux F_f (out of the owner cell) wrt the owner
     // (P) and neighbour (N) states
     auto faceJacobian = [&](
-                            scalar wf, const vector& S, scalar magS, scalar dCoeff, scalar eps,
-                            const CellState& sP, const CellState& sN,
-                            JacBlock& dFdWP, JacBlock& dFdWN)
-    {
+                            scalar wf, const vector& S, scalar magS, scalar dCoeff, scalar eps, const CellState& sP, const CellState& sN, JacBlock& dFdWP, JacBlock& dFdWN) {
         JacBlock AP, AN;
         eulerFluxJacobian(sP.rho, sP.m, sP.E, sP.gamma, sP.e0, S, AP);
         eulerFluxJacobian(sN.rho, sN.m, sN.E, sN.gamma, sN.e0, S, AN);
@@ -1157,8 +1147,7 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
 
         // The energy difference in the JST flux is delta(rhoE + p).
         // Differentiate pressure in the conservative variables on each side.
-        auto pressureGradient = [](const CellState& s, scalar (&dp)[5])
-        {
+        auto pressureGradient = [](const CellState& s, scalar(&dp)[5]) {
             const scalar gm1 = s.gamma - 1.0;
             dp[0] = gm1 * (0.5 * magSqr(s.U) - s.e0);
             for (label j = 0; j < 3; j++)
@@ -1196,8 +1185,7 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
             const scalar fMr = 1.0 / min(max(q2 / c2, sqr(jst_zeta)), 1.0) - 1.0;
             const scalar r[5] = {gm1 * (0.5 * q2 - e0f), -gm1 * Uf.x(), -gm1 * Uf.y(), -gm1 * Uf.z(), gm1};
             const scalar sv[5] = {
-                1.0 / c2, Uf.x() / c2, Uf.y() / c2, Uf.z() / c2,
-                (e0f + 0.5 * q2) / c2 + 1.0 / gm1};
+                1.0 / c2, Uf.x() / c2, Uf.y() / c2, Uf.z() / c2, (e0f + 0.5 * q2) / c2 + 1.0 / gm1};
             for (label k = 0; k < 5; k++)
             {
                 for (label l = 0; l < 5; l++)
@@ -1231,8 +1219,7 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
     // JST dissipation coefficient with the lumped 4th order term, plus the
     // weight dissipation of the residual
     const surfaceScalarField epsW(daResidual_.calcJSTWeightDissipation());
-    auto dissCoeff = [&](scalar sensorf, scalar epsWf)
-    {
+    auto dissCoeff = [&](scalar sensorf, scalar epsWf) {
         return jst_k2 * sensorf + epsWf + jst_sigma * jst_k4;
     };
 
@@ -1248,9 +1235,7 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
 
         JacBlock dFdWP, dFdWN;
         faceJacobian(
-            wC[faceI], Sf[faceI], magSf[faceI], deltaCoeffs[faceI],
-            dissCoeff(sensor[faceI], epsW[faceI]),
-            sP, sN, dFdWP, dFdWN);
+            wC[faceI], Sf[faceI], magSf[faceI], deltaCoeffs[faceI], dissCoeff(sensor[faceI], epsW[faceI]), sP, sN, dFdWP, dFdWN);
 
         // F_f leaves P and enters N
         const label gP = globalCells_.toGlobal(P);
@@ -1302,23 +1287,17 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
             {
                 const label P = faceCells[faceI];
                 const CellState sP = cellState(P);
-                const CellState sN{
-                    rhoN[faceI], EN[faceI], gN[faceI], e0N[faceI], cN[faceI],
-                    muN[faceI], alphaN[faceI], pN[faceI], TN[faceI], CvN[faceI],
-                    mN[faceI], UN[faceI]};
+                const CellState sN {
+                    rhoN[faceI], EN[faceI], gN[faceI], e0N[faceI], cN[faceI], muN[faceI], alphaN[faceI], pN[faceI], TN[faceI], CvN[faceI], mN[faceI], UN[faceI]};
 
                 JacBlock dFdWP, dFdWN;
                 faceJacobian(
-                    wC.boundaryField()[patchI][faceI], SfP[faceI],
-                    magSfP[faceI], dCoeffP[faceI],
-                    dissCoeff(sensorP[faceI], epsWP[faceI]),
-                    sP, sN, dFdWP, dFdWN);
+                    wC.boundaryField()[patchI][faceI], SfP[faceI], magSfP[faceI], dCoeffP[faceI], dissCoeff(sensorP[faceI], epsWP[faceI]), sP, sN, dFdWP, dFdWN);
 
                 const label gP = globalCells_.toGlobal(P);
                 addBlock(P, gP, gP, &adjIdx_[nVars_ * P], sP, dFdWP, 1.0);
                 addBlock(
-                    P, gP, nbrGlobalCells_[patchI][faceI],
-                    &nbrAdjIdx_[patchI][nVars_ * faceI], sN, dFdWN, 1.0);
+                    P, gP, nbrGlobalCells_[patchI][faceI], &nbrAdjIdx_[patchI][nVars_ * faceI], sN, dFdWN, 1.0);
             }
         }
         else
@@ -1471,8 +1450,7 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
         daTurb.getFvMatrixFields(turbNames_[t], D, upper, lower);
 
         // add val = d(R*V)_row/d(var)_col to the matrix
-        auto addTurb = [&](label rowLocal, label colLocal, scalar val)
-        {
+        auto addTurb = [&](label rowLocal, label colLocal, scalar val) {
             if (!adjointMode)
             {
                 // the NK residual is divided by rho and scaled by resScale_,
@@ -1868,8 +1846,7 @@ void DANewtonKrylov::printConvergenceInfo(
     */
 
     // scientific format with nDigits decimals
-    auto sci = [](const scalar val, const label nDigits)
-    {
+    auto sci = [](const scalar val, const label nDigits) {
         std::ostringstream os;
         os << std::scientific << std::setprecision(nDigits) << val;
         return os.str();
@@ -1904,8 +1881,7 @@ void DANewtonKrylov::printConvergenceInfo(
     // Right-align each heading and value within their shared width. Write the
     // separator explicitly so wide labels or numbers cannot merge columns.
     std::ostringstream headings, values;
-    auto column = [&](const std::string& heading, const std::string& value)
-    {
+    auto column = [&](const std::string& heading, const std::string& value) {
         if (headings.tellp() > 0)
         {
             headings << "  ";

@@ -166,8 +166,7 @@ label DARhoJSTFoam::solvePrimal()
     // Record and print functions with yPlus at each iteration,
     // with the time index set to the iteration index
     daNewtonKrylovPtr_->setIterCallback(
-        [this, &runTime, nSteps](label iterI)
-        {
+        [this, &runTime, nSteps](label iterI) {
             if (iterI >= 1 && iterI <= nSteps)
             {
                 runTime.setTime(scalar(iterI), iterI);

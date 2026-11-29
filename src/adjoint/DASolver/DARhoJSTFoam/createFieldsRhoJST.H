@@ -56,7 +56,7 @@ rhoUPtr_.reset(
             mesh,
             IOobject::NO_READ,
             IOobject::NO_WRITE),
-        rho * U));
+        rho* U));
 volVectorField& rhoU = rhoUPtr_();
 
 rhoEPtr_.reset(
@@ -67,7 +67,7 @@ rhoEPtr_.reset(
             mesh,
             IOobject::NO_READ,
             IOobject::NO_WRITE),
-        rho * (e + 0.5 * magSqr(U))));
+        rho*(e + 0.5 * magSqr(U))));
 
 // JST mass flux (also used by the turbulence model and BCs such as
 // inletOutlet), momentum and energy fluxes, and the wave speed amaxSf,
@@ -114,7 +114,7 @@ amaxSfPtr_.reset(
             IOobject::NO_READ,
             IOobject::NO_WRITE),
         mesh,
-        dimensionedScalar("amaxSf", dimVelocity * dimArea, 0.0)));
+        dimensionedScalar("amaxSf", dimVelocity* dimArea, 0.0)));
 
 // fvSource terms (e.g., actuator disk), computed by DAFvSource
 fvSourcePtr_.reset(

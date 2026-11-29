@@ -33,12 +33,12 @@ public:
         const label start,
         const label count)
         : regIOobject(
-              IOobject(
-                  "DAFoamInputSlice",
-                  mesh.time().timeName(),
-                  mesh,
-                  IOobject::NO_READ,
-                  IOobject::NO_WRITE)),
+            IOobject(
+                "DAFoamInputSlice",
+                mesh.time().timeName(),
+                mesh,
+                IOobject::NO_READ,
+                IOobject::NO_WRITE)),
           values(x),
           begin(start),
           length(count)
