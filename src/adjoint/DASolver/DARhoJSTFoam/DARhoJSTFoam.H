@@ -7,7 +7,7 @@
         Child class for DARhoJSTFoam: a steady, density-based, compressible
         RANS solver with the JST scheme.
 
-        - primal: run the active stages in ANK, NK order. ANK and NK solve
+        - primal: run ANK first and optionally continue with NK. ANK and NK solve
           the flow and turbulence equations fully coupled.
         - adjoint: the standard DAFoam reverse-mode AD matrix-free adjoint
           with the primitive states U, p, T and the turbulence variables. The
@@ -16,7 +16,7 @@
 
         Options: JST coefficients in rhoJST.jst_coeffs (jst_k2, jst_k4,
         jst_sigma, jst_w0), stage options in rhoJST.ANK
-        and rhoJST.NK. Only ANK is active by default.
+        and rhoJST.NK. NK is disabled by default.
 
 \*---------------------------------------------------------------------------*/
 

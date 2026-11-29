@@ -534,16 +534,66 @@ class DAOPTION(object):
         ## debugging the accuracy of partial computation, always set it to True
         self.adjUseColoring = True
 
-        ## DARhoJSTFoam runs the active stages in ANK -> NK order.
-        ## lowMach scales JST acoustic dissipation by MachRef and enables VLR stepping in ANK.
-        ## Set MachRef explicitly in (0, 1] when lowMach is enabled (-1 means unset).
+        # DARhoJSTFoam runs ANK first, followed by NK when enabled.
+        #
+        # Flow and JST settings
+        #   lowMach: Enable for low-Mach flows (e.g., Ma < 0.3) when standard JST dissipation is too strong.
+        #   MachRef: Required with lowMach=True. Set it to the inlet or freestream Mach number.
+        #   shockSensor: Use "pressure" for pressure jumps or "entropy" for variations in p/rho^gamma.
+        #     To match ADflow's viscous JST settings, use "entropy" with jst_k2=0.25 and jst_k4=0.0156.
+        #   jst_coeffs:
+        #     jst_k2: Increase to damp oscillations near shocks.
+        #     jst_k4: Increase to damp high-frequency oscillations in smooth regions.
+        #     jst_sigma: Increase for more damping in the approximate linear solves if GMRES struggles.
+        #     jst_w0: Lower to add damping if cell-to-cell oscillations appear where the mesh transitions from fine to coarse.
+        #
+        # Convergence controls
+        #   ANK.maxIters, NK.maxIters: Raise the stage limit if the residual is still falling when the limit is reached.
+        #   ANK.relTol: Lower for a tighter ANK solve. With NK enabled, raise it to hand off earlier.
+        #   NK.active: Enable to refine the ANK solution with Newton iterations.
+        #   NK.relTol: Lower for a tighter final solve. Both stages measure relTol against the first cold-start residual.
+        #
+        # Advanced ANK controls
+        #   handoffTolFactor: After maxIters, NK may start within this multiple of relTol. Set to 1 for a strict handoff.
+        #   CFL0: Lower the starting CFL if the first ANK steps are rejected.
+        #   CFLMin0: Lower the initial CFL floor if steps are still rejected at minimum CFL.
+        #   CFLLimit: Lower the maximum CFL if instability appears late in the ramp.
+        #   CFLFactor: Reduce toward 1 for slower CFL growth after a residual decrease.
+        #   CFLExponent: Lower if the minimum CFL rises too quickly as the residual falls.
+        #   CFLCutback: Lower for a larger CFL reduction after a small or rejected step.
+        #   stepMin: Raise to reject smaller step fractions and cut CFL sooner above its floor.
+        #   constCFLStep: Raise to require a larger accepted step before ramping CFL.
+        #   physicalLSTol: Lower to limit fractional changes in density and total energy per step.
+        #   physicalLSTolTurb: Lower to limit fractional decreases in turbulence variables per step.
+        #   unsteadyLSTol: Lower below 1 to require more residual decrease in the pseudo-time line search.
+        #   PCUpdateTol: Raise toward 1 to rebuild after a smaller residual drop since the last rebuild.
+        #   JacobianLag: Lower to rebuild more often if GMRES slows between preconditioner updates.
+        #   linResMax: Lower to trigger CFL cutback and a rebuild for smaller linear residual ratios.
+        #   secondOrdSwitchTol: Raise to switch earlier to full JST linearization if late ANK progress stalls.
+        #   MachInf (optional, low-Mach ANK): Defaults to MachRef. Override for a separate time-step reference.
+        #   charTimeStepPhi: Raise to increase the local Mach-number floor (sqrt(charTimeStepPhi) * MachInf) near stagnation.
+        #
+        # Advanced NK controls
+        #   absTol: Raise to stop at a larger absolute residual norm even if relTol is unmet.
+        #   CFL0: Lower if NK needs smaller recovery steps. The cutback floor is 0.001 * CFL0.
+        #   CFLMax: Lower to cap CFL growth if large NK steps are repeatedly rejected.
+        #   PCLag: Raise to reuse the preconditioner for more steps if rebuilds dominate runtime.
+        #
+        # Advanced settings shared by ANK and NK
+        #   GMRESRelTol: Lower for a more accurate linear update at higher cost per nonlinear step.
+        #   GMRESMaxIters: Raise if GMRES hits its limit while the linear residual is still decreasing.
+        #   GMRESRestart (optional): Defaults to GMRESMaxIters. Lower to save memory at the cost of more restarts.
+        #   ASMOverlap: Increase overlap if GMRES slows with more MPI ranks. Larger overlaps cost memory.
+        #   GlobalPCIters: Increase for more Schwarz sweeps per GMRES iteration at higher parallel cost.
+        #   LocalPCIters: Increase for a more accurate subdomain solve at higher local cost.
+        #   PCFillLevel: Increase ILU fill if GMRES stalls and more memory is available.
+        #   JacMatReOrdering: Keep mesh ordering on boundary-layer grids. Try "rcm" or "nd" if ILU is weak.
+        #   nuTildaRef, kRef, omegaRef (optional): Override with a representative magnitude in the variable's units
+        #     if it is poorly scaled. Defaults are 1000 * mean(mu/rho), 0.01 * (mean(|rhoU|)/mean(rho))**2,
+        #     and max(omega), respectively. If specified in both stages, the ANK value takes precedence.
         self.rhoJST = {
             "lowMach": False,
             "MachRef": -1.0,
-            # DAFoam defaults to "pressure" with jst_k2=0.5 and jst_k4=0.02.
-            # For ADflow's viscous JST settings, select "entropy" (p/rho^gamma)
-            # and explicitly set jst_k2=0.25 and jst_k4=0.0156 in jst_coeffs.
-            # Selecting a sensor alone uses the coefficient defaults below.
             "shockSensor": "pressure",
             "jst_coeffs": {
                 "jst_k2": 0.5,
@@ -551,14 +601,11 @@ class DAOPTION(object):
                 "jst_sigma": 6.0,
                 "jst_w0": 0.1,
             },
-            # Both stages share turbulence scaling. Optional nuTildaRef, kRef, and omegaRef
-            # overrides are read from ANK first, then NK. Otherwise the solver uses
-            # 1000 * mean(mu/rho), 0.01 * (mean(|rhoU|)/mean(rho))**2, and max(omega).
             "ANK": {
-                "active": True,
                 "maxIters": 200,
-                "relTol": 1e-5,  # Relative residual at which ANK finishes and hands off to active NK.
-                "handoffTolFactor": 10.0,  # Allow NK within this multiple of relTol after maxIters (1 = strict).
+                "relTol": 1e-5,
+
+                "handoffTolFactor": 10.0,
                 "CFL0": 5.0,
                 "CFLMin0": 1.0,
                 "CFLLimit": 1e5,
@@ -573,12 +620,10 @@ class DAOPTION(object):
                 "PCUpdateTol": 0.5,
                 "JacobianLag": 10,
                 "linResMax": 0.1,
-                "secondOrdSwitchTol": 1e-16,  # Relative residual threshold for the full JST linearization (ADflow default: never in ANK).
-                # lowMach enables VLR stepping in ANK. Its optional MachInf override defaults to MachRef.
+                "secondOrdSwitchTol": 1e-16,
                 "charTimeStepPhi": 0.1,
                 "GMRESRelTol": 0.01,
                 "GMRESMaxIters": 100,
-                # GMRESRestart defaults to GMRESMaxIters (40 unless overridden).
                 "ASMOverlap": 2,
                 "GlobalPCIters": 2,
                 "LocalPCIters": 3,
@@ -589,13 +634,13 @@ class DAOPTION(object):
                 "active": False,
                 "maxIters": 100,
                 "relTol": 1e-8,
+
                 "absTol": 1e-16,
                 "CFL0": 10.0,
                 "CFLMax": 1e8,
                 "PCLag": 1,
                 "GMRESRelTol": 0.01,
                 "GMRESMaxIters": 100,
-                # GMRESRestart defaults to GMRESMaxIters (100 unless overridden).
                 "ASMOverlap": 2,
                 "GlobalPCIters": 2,
                 "LocalPCIters": 3,

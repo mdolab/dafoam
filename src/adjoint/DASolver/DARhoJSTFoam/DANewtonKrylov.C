@@ -369,8 +369,10 @@ void DANewtonKrylov::readOptions()
              << ", JacMatReOrdering " << opt.matOrdering << endl;
     };
 
-    Info << "ANK options:" << nl
+    Info << "ANK convergence controls:" << nl
          << "    maxIters " << ankMaxIters_ << ", relTol " << ankRelTol_ << nl
+         << "Advanced ANK controls:" << nl
+         << "    handoffTolFactor " << ankDict_.getOrDefault<scalar>("handoffTolFactor", 10.0) << nl
          << "    CFL0 " << ankCFL0_ << ", CFLMin0 " << ankCFLMin0_
          << ", CFLLimit " << ankCFLLimit_
          << ", CFLFactor " << ankCFLFactor_
@@ -392,9 +394,10 @@ void DANewtonKrylov::readOptions()
 
     if (nkDict_.getOrDefault<label>("active", 0))
     {
-        Info << "NK options:" << nl
-             << "    maxIters " << nkMaxIters_ << ", relTol " << nkRelTol_
-             << ", absTol " << nkAbsTol_ << nl
+        Info << "NK convergence controls:" << nl
+             << "    active 1, maxIters " << nkMaxIters_ << ", relTol " << nkRelTol_
+             << nl << "Advanced NK controls:" << nl
+             << "    absTol " << nkAbsTol_ << nl
              << "    CFL0 " << nkCFL0_ << ", CFLMax " << nkCFLMax_
              << ", PCLag " << nkPCLag_ << endl;
         printKSP(nkKSP_);
@@ -2290,7 +2293,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
 {
     /*
     Description:
-        Run the enabled ANK and NK stages from the current conservative and turbulence
+        Run ANK and optionally NK from the current conservative and turbulence
         fields. ANK -> NK: NK continues with the last ANK CFL and only starts
         if the final ANK state meets the handoff tolerance.
 
@@ -2307,13 +2310,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     */
 
     const dictionary& rhoJST = daOption_.getAllOptions().subDict("rhoJST");
-    const bool ankActive = rhoJST.subDict("ANK").getOrDefault<label>("active", 1);
     const bool nkActive = rhoJST.subDict("NK").getOrDefault<label>("active", 0);
-    if (!ankActive && !nkActive)
-    {
-        FatalIOErrorInFunction(rhoJST)
-            << "Enable at least one primal stage: ANK or NK" << exit(FatalIOError);
-    }
 
     nFuncEvals_ = 0;
 
@@ -2347,18 +2344,14 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
 
     label iter = 0;
 
-    // When ANK is active, preserve its convergence gate and CFL handoff to NK.
-    const bool readyForNK = !ankActive || this->solveANK(resNormRef, iter);
+    // NK inherits the final ANK state and CFL when the handoff criteria are met.
+    const bool readyForNK = this->solveANK(resNormRef, iter);
     if (nkActive && !readyForNK)
     {
         Info << "NK skipped because the ANK state did not meet the handoff criteria" << endl;
     }
     else if (nkActive)
     {
-        if (!ankActive)
-        {
-            CFL_ = nkCFL0_;
-        }
         this->solveNK(resNormRef, iter);
     }
 

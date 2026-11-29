@@ -109,7 +109,7 @@ label DARhoJSTFoam::solvePrimal()
 {
     /*
     Description:
-        Run the enabled ANK and NK stages to get converged state variables, starting
+        Run ANK and optionally NK to get converged state variables, starting
         from the current fields (the initial fields or the previous primal
         solution). The functions are printed after each nonlinear
         iteration, and the solution is written to the time folder of the
@@ -175,7 +175,7 @@ label DARhoJSTFoam::solvePrimal()
             }
         });
 
-    // run the active stages in ANK -> NK order. The reference residual norm for relTol is the one
+    // run ANK first, followed by optional NK. The reference residual norm for relTol is the one
     // of the first (cold start) primal solution
     scalar relResNorm = 1.0;
     label nIters = daNewtonKrylovPtr_->solve(nkResNormRef_, relResNorm);

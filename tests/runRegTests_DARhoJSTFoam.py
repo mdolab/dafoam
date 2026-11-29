@@ -41,7 +41,7 @@ daOptions = {
         # Use the original pressure sensor and dissipation coefficients for this airfoil.
         "shockSensor": "entropy",
         "jst_coeffs": {"jst_k2": 0.25, "jst_k4": 0.0156},
-        "ANK": {"active": True, "maxIters": 300, "relTol": 1e-3},
+        "ANK": {"maxIters": 300, "relTol": 1e-3},
         "NK": {"active": True, "maxIters": 100, "relTol": 1e-13},
     },
     "primalInitCondition": {"U": [U0, 0.0, 0.0]},

@@ -340,7 +340,7 @@ public:
         iterCallback_ = callback;
     }
 
-    /// Run the enabled ANK and NK stages in order from the current fields.
+    /// Run ANK and optionally NK from the current fields.
     /// resNormRef: the reference residual norm for relTol. If <= 0 on input, the residual norm of the current fields is used and returned
     /// relResNorm: the final residual norm relative to resNormRef
     /// Return the number of nonlinear iterations
