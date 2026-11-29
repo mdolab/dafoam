@@ -190,8 +190,15 @@ private:
     /// reference values to scale the variables and residuals (nVars_)
     scalarList WRef_;
 
+    /// Dimensional density and signed velocity bounds shared by ANK and NK.
+    FixedList<scalar, 2> rhoBounds_, velocityBounds_;
+    scalarField internalEnergyBounds_[2];
+
     /// current pseudo-time CFL number
     scalar CFL_;
+
+    /// CFL to resume with the last converged ANK-only flow
+    scalar lastConvergedANKCFL_ = 0.0;
 
     /// number of residual evaluations
     label nFuncEvals_;
@@ -287,8 +294,11 @@ private:
     /// create the GMRES KSP with the ASM + ILU preconditioner
     void createKSP(const KSPOptions& opt);
 
-    /// return true if the scaled states wVec have positive rho and T
-    bool isPhysical(Vec wVec);
+    /// Load shared ANK/NK bounds and evaluate the internal energy at the temperature limits.
+    void readStateBounds();
+
+    /// Clamp a scaled nonlinear flow state in place; return true if any cell changed.
+    bool boundFlowState(Vec wVec);
 
     /// ANK physicality check: the max step so that rho and the total energy change by less than physicalLSTol
     scalar physicalityCheck();
@@ -304,7 +314,7 @@ private:
         const scalar stepSize);
 
     /// run the ANK iterations, return true if the final iterate is suitable for NK
-    bool solveANK(const scalar resNormRef, label& iter);
+    bool solveANK(const scalar resNormRef, label& iter, const bool warmStart);
 
     /// run the NK iterations
     void solveNK(const scalar resNormRef, label& iter);
@@ -315,6 +325,7 @@ private:
         const label iterI,
         const scalar stepSize,
         const scalar linRes,
+        const scalar linRelTol,
         const scalar totalResNorm);
 
 public:

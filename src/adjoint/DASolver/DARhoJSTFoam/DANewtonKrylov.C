@@ -760,9 +760,9 @@ void DANewtonKrylov::setdTInv(const bool turbSource)
         V/dTau = sum(amaxSf)/(2*CFL): with the residual scaling resScale_ it
         becomes 1/(2*CFL) in every cell.
         Turbulence source term limit (turbSource, ANK only): max(dS/dvar, 0)
-        is added to the pseudo-time term of the turbulence variables, so that
-        1/dTau + J stays positive where the production grows faster than the
-        destruction (DATurbulenceModel::getTurbSourceJacobian)
+        augments the local inverse time scale. Apply the same CFL to the
+        transport and source scales, so both pseudo-time terms vanish in
+        the large-CFL limit.
     */
     List<scalarField> dSdVar(nTurb_);
     if (turbSource)
@@ -789,7 +789,7 @@ void DANewtonKrylov::setdTInv(const bool turbSource)
             for (label t = 0; t < nTurb_; t++)
             {
                 dTInvArray[nVars_ * cellI + 5 + t] +=
-                    max(dSdVar[t][cellI], 0.0) * mesh_.V()[cellI] * resScale_[cellI] / rho_[cellI];
+                    max(dSdVar[t][cellI], 0.0) * mesh_.V()[cellI] * resScale_[cellI] / (rho_[cellI] * CFL_);
             }
         }
     }
@@ -1654,31 +1654,80 @@ void DANewtonKrylov::createKSP(const KSPOptions& opt)
     KSPSetTolerances(ksp_, opt.GMRESRelTol, 1e-30, PETSC_DEFAULT, opt.GMRESMaxIters);
 }
 
-bool DANewtonKrylov::isPhysical(Vec wVec)
+void DANewtonKrylov::readStateBounds()
 {
-    // check rho > 0 and T > 0, i.e., e - e0 = E/rho - 0.5*|U|^2 - e0 > 0
-    const PetscScalar* wArray;
-    VecGetArrayRead(wVec, &wArray);
-    bool physical = true;
-    for (label cellI = 0; cellI < nCells_; cellI++)
+    const dictionary& bounds = daOption_.getAllOptions().subDict("rhoJST").subDict("stateBounds");
+    if (bounds.size() != 3)
     {
-        const label i0 = nVars_ * cellI;
-        const scalar rho = wArray[i0] * WRef_[0];
-        vector m;
-        for (label d = 0; d < 3; d++)
-        {
-            m[d] = wArray[i0 + 1 + d] * WRef_[1 + d];
-        }
-        const scalar E = wArray[i0 + 4] * WRef_[4];
-        if (rho <= 0 || E / rho - 0.5 * magSqr(m / rho) - e0_[cellI] <= 0)
-        {
-            physical = false;
-            break;
-        }
+        FatalIOErrorInFunction(bounds) << "Expected rho, U and T ranges" << exit(FatalIOError);
     }
-    VecRestoreArrayRead(wVec, &wArray);
+    const auto range = [&](const word& name)
+    {
+        const auto limits = bounds.get<FixedList<scalar, 2>>(name);
+        if (!std::isfinite(limits[0]) || !std::isfinite(limits[1]) || limits[0] >= limits[1]
+            || (name != "U" && limits[0] <= 0))
+        {
+            FatalIOErrorInFunction(bounds) << "Invalid range for " << name << ": " << limits << exit(FatalIOError);
+        }
+        return limits;
+    };
+    rhoBounds_ = range("rho");
+    velocityBounds_ = range("U");
+    const auto temperatures = range("T");
+    // Convert both temperature limits using the case's thermodynamic energy reference.
+    forAll(temperatures, i)
+    {
+        const auto T = volScalarField::New("boundTemperature", mesh_, dimensionedScalar(dimTemperature, temperatures[i]));
+        internalEnergyBounds_[i] = thermo_.he(p_, T())().primitiveField();
+    }
+}
 
-    return returnReduceAnd(physical);
+bool DANewtonKrylov::boundFlowState(Vec wVec)
+{
+    // Clip the nonlinear candidate in place so its residual and accepted state agree.
+    PetscScalar* w;
+    VecGetArray(wVec, &w);
+    label clipped = 0;
+    for (label c = 0; c < nCells_; ++c)
+    {
+        PetscScalar* cell = w + nVars_ * c;
+        const scalar oldRho = cell[0] * WRef_[0];
+        const scalar rho = min(max(oldRho, rhoBounds_[0]), rhoBounds_[1]);
+        bool changed = rho != oldRho;
+        if (changed)
+        {
+            cell[0] = rho / WRef_[0];
+        }
+
+        // Bounding momentum to rho*[Umin,Umax] bounds velocity without dividing by the trial density.
+        vector momentum;
+        for (label d = 0; d < 3; ++d)
+        {
+            const scalar oldMomentum = cell[1 + d] * WRef_[1 + d];
+            momentum[d] = min(max(oldMomentum, rho * velocityBounds_[0]), rho * velocityBounds_[1]);
+            if (momentum[d] != oldMomentum)
+            {
+                cell[1 + d] = momentum[d] / WRef_[1 + d];
+                changed = true;
+            }
+        }
+        const scalar kinetic = 0.5 * magSqr(momentum) / rho;
+        const scalar oldEnergy = cell[4] * WRef_[4];
+        const scalar energy = min(max(oldEnergy, rho * internalEnergyBounds_[0][c] + kinetic), rho * internalEnergyBounds_[1][c] + kinetic);
+        if (energy != oldEnergy)
+        {
+            cell[4] = energy / WRef_[4];
+            changed = true;
+        }
+        clipped += changed;
+    }
+    VecRestoreArray(wVec, &w);
+    reduce(clipped, sumOp<label>());
+    if (clipped)
+    {
+        Info << "rhoJST bounded the flow state in " << clipped << " cells (rho, U or T)" << endl;
+    }
+    return clipped > 0;
 }
 
 scalar DANewtonKrylov::physicalityCheck()
@@ -1757,7 +1806,7 @@ scalar DANewtonKrylov::lineSearch()
     Description:
         NK backtracking line search: wVec1 = wVec0 - alpha*dWVec, accept
         alpha if the unsteady residual is smaller than R(w0). Steps that give
-        negative rho or T are rejected before computing R. On return,
+        out-of-range flow states are bounded before computing R. On return,
         wVec1_, rVec1_ (steady residuals), and the solver variables are at
         the accepted state (wVec0_ if no step is accepted)
     */
@@ -1774,12 +1823,7 @@ scalar DANewtonKrylov::lineSearch()
     {
         VecWAXPY(wVec1_, -alpha, dWVec_, wVec0_);
 
-        if (!this->isPhysical(wVec1_))
-        {
-            alpha *= sigma;
-            continue;
-        }
-
+        this->boundFlowState(wVec1_);
         FormFunction(this, wVec1_, rVec1_);
         scalar rNorm1 = 0.0;
         VecNorm(rVec1_, NORM_2, &rNorm1);
@@ -1839,6 +1883,7 @@ void DANewtonKrylov::printConvergenceInfo(
     const label iterI,
     const scalar stepSize,
     const scalar linRes,
+    const scalar linRelTol,
     const scalar totalResNorm)
 {
     /*
@@ -1900,7 +1945,8 @@ void DANewtonKrylov::printConvergenceInfo(
     column("REval", std::to_string(nFuncEvals_));
     column("CFL", sci(CFL_, 0));
     column("Step", sci(stepSize, 0));
-    column("LinRes", sci(linRes, 0));
+    // Mark missed linear tolerances before rounding and reserve the same width on success.
+    column("LinRes", (linRes <= linRelTol ? "  " : "!!") + sci(linRes, 0));
     column("Res-rho", sci(Foam::sqrt(sumSqr[0]), 3));
     column("Res-rhoU", sci(Foam::sqrt(sumSqr[1]), 3));
     column("Res-rhoE", sci(Foam::sqrt(sumSqr[2]), 3));
@@ -1922,13 +1968,13 @@ void DANewtonKrylov::printConvergenceInfo(
     Info << endl;
 }
 
-bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter)
+bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool warmStart)
 {
     /*
     Description:
         Approximate Newton-Krylov solver, Yildirim et al. 2019 Algorithm 3
         and ADflow's ANKStep, with the turbulence fully coupled. Return true
-        if the final iterate is suitable for NK. iter: the last iteration index on output
+        if the final iterate is suitable for NK.
     */
 
     Info << nl << "********* Solving the flow using the approximate "
@@ -1944,7 +1990,13 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter)
     VecNorm(rVec0_, NORM_2, &resNorm);
 
     // initialize the CFL, step, and PC lagging variables
-    CFL_ = ankCFL0_;
+    // Resume the pseudo-time scale learned by ANK together with the converged flow.
+    // Resetting only the CFL restarts a low-CFL transient after each design change.
+    CFL_ = warmStart ? min(lastConvergedANKCFL_, ankCFLLimit_) : ankCFL0_;
+    if (warmStart)
+    {
+        Info << "Resuming ANK at the last converged CFL " << CFL_ << endl;
+    }
     scalar CFLMinBase = ankCFLMin0_;
     scalar CFLMin = ankCFLMin0_;
     scalar lambda = 1.0;
@@ -1958,7 +2010,7 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter)
     const label iterStart = iter;
     if (iterStart == 0)
     {
-        this->printConvergenceInfo("ANK", iter, 0.0, 0.0, resNorm);
+        this->printConvergenceInfo("ANK", iter, 0.0, 0.0, ankKSP_.GMRESRelTol, resNorm);
     }
 
     for (label iterI = iterStart + 1; iterI <= iterStart + ankMaxIters_; iterI++)
@@ -1975,10 +2027,12 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter)
 
         if (resNorm <= ankRelTol_ * resNormRef)
         {
-            // Hand NK at least the SER minimum CFL of this residual level. A warm start
-            // that is already below relTol takes no ANK step, so CFL_ would still be CFL0
-            // and NK would crawl from a near-converged state at a tiny CFL.
-            CFL_ = max(CFL_, min(ankCFLLimit_, CFLMinBase * Foam::pow(resNormRef / resNorm, ankCFLExponent_)));
+            // Only NK needs a handoff floor. For ANK-only solves keep the CFL
+            // actually used at convergence so the next design can resume it.
+            if (nkDict_.getOrDefault<label>("active", 0))
+            {
+                CFL_ = max(CFL_, min(ankCFLLimit_, CFLMinBase * Foam::pow(resNormRef / max(resNorm, VSMALL), ankCFLExponent_)));
+            }
             Info << "ANK: relative tolerance " << resNorm / resNormRef
                  << " <= relTol " << ankRelTol_ << ". ANK completed!" << endl;
             break;
@@ -2064,42 +2118,41 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter)
             for (label lsI = 0; lsI < 12; lsI++)
             {
                 VecWAXPY(wVec1_, -lambda, dWVec_, wVec0_);
-                if (this->isPhysical(wVec1_))
+                this->boundFlowState(wVec1_);
+                FormFunction(this, wVec1_, rVec1_);
+                scalar unsteadyNorm = 0.0;
+                VecNorm(rVec1_, NORM_2, &unsteadyNorm);
+                if (std::isfinite(unsteadyNorm) && unsteadyNorm <= ankUnsteadyLSTol_ * resNorm)
                 {
-                    FormFunction(this, wVec1_, rVec1_);
-                    scalar unsteadyNorm = 0.0;
-                    VecNorm(rVec1_, NORM_2, &unsteadyNorm);
-                    if (std::isfinite(unsteadyNorm) && unsteadyNorm <= ankUnsteadyLSTol_ * resNorm)
-                    {
-                        LSFailed = false;
-                        break;
-                    }
+                    LSFailed = false;
+                    break;
                 }
                 lambda *= 0.7;
             }
-
             if (LSFailed)
             {
                 if (CFL_ > CFLMin)
                 {
                     lambda = 0.0;
                 }
-                else if (!this->isPhysical(wVec1_))
+                else
                 {
-                    lambda = 0.0;
-                    CFLMinBase *= ankCFLCutback_;
+                    VecWAXPY(wVec1_, -lambda, dWVec_, wVec0_);
+                    this->boundFlowState(wVec1_);
                 }
             }
         }
 
-        // --- update the states and compute the steady residuals R_0
-        VecWAXPY(wVec1_, -lambda, dWVec_, wVec0_);
+        if (lambda == 0)
+        {
+            VecCopy(wVec0_, wVec1_);
+        }
         this->calcResidualVec(wVec1_, rVec1_);
         VecCopy(wVec1_, wVec0_);
         VecCopy(rVec1_, rVec0_);
         VecNorm(rVec0_, NORM_2, &resNorm);
 
-        this->printConvergenceInfo(updatePC ? "*ANK" : "ANK", iterI, lambda, linRes, resNorm);
+        this->printConvergenceInfo(updatePC ? "*ANK" : "ANK", iterI, lambda, linRes, ankKSP_.GMRESRelTol, resNorm);
 
         // --- update the PC in the next iteration if the linear solve failed
         // with a lagged PC or the step was rejected
@@ -2132,9 +2185,7 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter)
     useCTS_ = false;
     // Only the handoff uses the relaxed tolerance after ANK exhausts its budget.
     const scalar factor = ankDict_.getOrDefault<scalar>("handoffTolFactor", 10.0);
-    return std::isfinite(relativeNorm)
-        && (converged || relativeNorm <= ankRelTol_ * factor)
-        && this->isPhysical(wVec0_);
+    return std::isfinite(relativeNorm) && (converged || relativeNorm <= ankRelTol_ * factor);
 }
 
 void DANewtonKrylov::solveNK(
@@ -2170,7 +2221,7 @@ void DANewtonKrylov::solveNK(
     const label iterStart = iter;
     if (iterStart == 0)
     {
-        this->printConvergenceInfo("NK", iter, 0.0, 0.0, resNorm);
+        this->printConvergenceInfo("NK", iter, 0.0, 0.0, nkKSP_.GMRESRelTol, resNorm);
     }
 
     for (label iterI = iterStart + 1; iterI <= iterStart + nkMaxIters_; iterI++)
@@ -2225,7 +2276,7 @@ void DANewtonKrylov::solveNK(
         resNormOld = resNorm;
         VecNorm(rVec0_, NORM_2, &resNorm);
 
-        this->printConvergenceInfo(updatePC ? "*NK" : "NK", iterI, stepSize, linRes, resNorm);
+        this->printConvergenceInfo(updatePC ? "*NK" : "NK", iterI, stepSize, linRes, nkKSP_.GMRESRelTol, resNorm);
     }
 }
 
@@ -2294,8 +2345,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     /*
     Description:
         Run ANK and optionally NK from the current conservative and turbulence
-        fields. ANK -> NK: NK continues with the last ANK CFL and only starts
-        if the final ANK state meets the handoff tolerance.
+        fields. NK inherits the final ANK CFL after a successful handoff.
 
     Input/Output:
         resNormRef: the reference residual norm for relTol. If <= 0, the
@@ -2313,6 +2363,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     const bool nkActive = rhoJST.subDict("NK").getOrDefault<label>("active", 0);
 
     nFuncEvals_ = 0;
+    this->readStateBounds();
 
     // create the PETSc objects for this solution, they are destroyed at the end
     this->createPETScObjects();
@@ -2328,6 +2379,10 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     // this first evaluation, then it is frozen at the initial state
     phiBC_.clear();
     this->setStateVec(wVec0_, "Var2Vec");
+    if (this->boundFlowState(wVec0_))
+    {
+        this->setStateVec(wVec0_, "Vec2Var");
+    }
     this->calcResiduals();
     this->freezeBCFlux();
     this->calcResiduals();
@@ -2338,6 +2393,8 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     if (firstPrimal)
     {
         resNormRef = max(resNormInit, VSMALL);
+        lastConvergedANKCFL_ = 0.0;
+        Info << "A double exclamation mark before LinRes indicates a missed GMRES relative tolerance." << endl;
     }
     Info << "DANewtonKrylov: initial residual norm " << resNormInit
          << ", reference residual norm " << resNormRef << endl;
@@ -2345,7 +2402,8 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     label iter = 0;
 
     // NK inherits the final ANK state and CFL when the handoff criteria are met.
-    const bool readyForNK = this->solveANK(resNormRef, iter);
+    const bool resumeANK = !firstPrimal && !nkActive && lastConvergedANKCFL_ > 0;
+    const bool readyForNK = this->solveANK(resNormRef, iter, resumeANK);
     if (nkActive && !readyForNK)
     {
         Info << "NK skipped because the ANK state did not meet the handoff criteria" << endl;
@@ -2362,6 +2420,11 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     scalar resNorm = 0.0;
     VecNorm(rVec0_, NORM_2, &resNorm);
     relResNorm = resNorm / resNormRef;
+
+    if (!nkActive && relResNorm <= ankRelTol_)
+    {
+        lastConvergedANKCFL_ = CFL_;
+    }
 
     // free the PETSc objects (PC matrix, its factorization, KSP, and vectors)
     // because they are not needed after the primal solution

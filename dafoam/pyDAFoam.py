@@ -555,7 +555,7 @@ class DAOPTION(object):
         #
         # Advanced ANK controls
         #   handoffTolFactor: After maxIters, NK may start within this multiple of relTol. Set to 1 for a strict handoff.
-        #   CFL0: Lower the starting CFL if the first ANK steps are rejected.
+        #   CFL0: Starting CFL for a cold flow. ANK-only warm solves reuse the last converged CFL.
         #   CFLMin0: Lower the initial CFL floor if steps are still rejected at minimum CFL.
         #   CFLLimit: Lower the maximum CFL if instability appears late in the ramp.
         #   CFLFactor: Reduce toward 1 for slower CFL growth after a residual decrease.
@@ -595,6 +595,14 @@ class DAOPTION(object):
             "lowMach": False,
             "MachRef": -1.0,
             "shockSensor": "pressure",
+            # Dimensional [min, max] bounds shared by ANK and NK.
+            # rho: kg/m^3. U: m/s, applied to each signed velocity component.
+            # T: K. Both temperature limits apply to the conservative update.
+            "stateBounds": {
+                "rho": [0.2, 5.0],
+                "U": [-500.0, 500.0],
+                "T": [100.0, 1000.0],
+            },
             "jst_coeffs": {
                 "jst_k2": 0.5,
                 "jst_k4": 0.02,
@@ -2267,7 +2275,7 @@ class PYDAFOAM(object):
             if isinstance(value, dict):
                 for subKey in value:
                     # no need to set self.options[name][0] since it has the right type
-                    if name == "rhoJST" and subKey in ("jst_coeffs", "ANK", "NK"):
+                    if name == "rhoJST" and subKey in ("jst_coeffs", "ANK", "NK", "stateBounds"):
                         # Keep defaults when a case overrides individual coefficients or solver controls.
                         self.options[name][1][subKey].update(value[subKey])
                     else:

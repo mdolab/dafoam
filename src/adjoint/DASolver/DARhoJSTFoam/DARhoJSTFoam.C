@@ -213,21 +213,19 @@ label DARhoJSTFoam::solvePrimal()
     const label primalFail = !std::isfinite(relResNorm) || this->checkPrimalFailure();
     if (primalFail)
     {
-        // restore the starting states and their BCs (the intermediate variables, e.g., rho, rhoU,
-        // rhoE, nut, are recomputed from them at the start of the next solve)
+        // Restore all primary fields before rebuilding boundary and conservative fields for the retry.
         Info << "Restoring the states to their values at the start of this primal solve" << endl;
         forAll(vectorStateNames, idxI)
         {
             volVectorField& state = mesh.lookupObjectRef<volVectorField>(vectorStateNames[idxI]);
             state.primitiveFieldRef() = vectorStates0[idxI];
-            state.correctBoundaryConditions();
         }
         forAll(scalarStateNames, idxI)
         {
             volScalarField& state = mesh.lookupObjectRef<volScalarField>(scalarStateNames[idxI]);
             state.primitiveFieldRef() = scalarStates0[idxI];
-            state.correctBoundaryConditions();
         }
+        this->updateStateBoundaryConditions();
     }
 
     return primalFail;
