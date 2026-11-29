@@ -109,7 +109,7 @@ label DARhoJSTFoam::solvePrimal()
 {
     /*
     Description:
-        Run the enabled RK4, ANK and NK stages to get converged state variables, starting
+        Run the enabled ANK and NK stages to get converged state variables, starting
         from the current fields (the initial fields or the previous primal
         solution). The functions are printed after each nonlinear
         iteration, and the solution is written to the time folder of the
@@ -163,20 +163,20 @@ label DARhoJSTFoam::solvePrimal()
         daTurbulenceModelPtr_->updateIntermediateVariables();
     }
 
-    // Record functions each iteration and print them with yPlus on reporting iterations,
+    // Record and print functions with yPlus at each iteration,
     // with the time index set to the iteration index
     daNewtonKrylovPtr_->setIterCallback(
-        [this, &runTime, nSteps](label iterI, bool print)
+        [this, &runTime, nSteps](label iterI)
         {
             if (iterI >= 1 && iterI <= nSteps)
             {
                 runTime.setTime(scalar(iterI), iterI);
-                daTurbulenceModelPtr_->printYPlus(print);
-                this->calcAllFunctions(print);
+                daTurbulenceModelPtr_->printYPlus(true);
+                this->calcAllFunctions(true);
             }
         });
 
-    // run the active stages in RK4 -> ANK -> NK order. The reference residual norm for relTol is the one
+    // run the active stages in ANK -> NK order. The reference residual norm for relTol is the one
     // of the first (cold start) primal solution
     scalar relResNorm = 1.0;
     label nIters = daNewtonKrylovPtr_->solve(nkResNormRef_, relResNorm);

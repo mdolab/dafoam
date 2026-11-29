@@ -534,11 +534,7 @@ class DAOPTION(object):
         ## debugging the accuracy of partial computation, always set it to True
         self.adjUseColoring = True
 
-        ## DARhoJSTFoam runs the active stages in RK4 -> ANK -> NK order.
-        ## With ANK or NK active, RK4 initializes only the first primal solve per solver instance.
-        ## With RK4 alone, each primal solve advances the flow with RK4.
-        ## RK4 takes maxIters local pseudo-time steps with default steadyState in fvSchemes.
-        ## maxCo, maxDeltaT, and rDeltaTSmoothingCoeff apply only to RK4.
+        ## DARhoJSTFoam runs the active stages in ANK -> NK order.
         ## lowMach scales JST acoustic dissipation by MachRef and enables VLR stepping in ANK.
         ## Set MachRef explicitly in (0, 1] when lowMach is enabled (-1 means unset).
         self.rhoJST = {
@@ -554,13 +550,6 @@ class DAOPTION(object):
                 "jst_k4": 0.02,
                 "jst_sigma": 6.0,
                 "jst_w0": 0.1,
-            },
-            "RK4": {
-                "active": False,
-                "maxIters": 100,
-                "maxCo": 0.5,
-                "maxDeltaT": 1e30,
-                "rDeltaTSmoothingCoeff": 0.02,
             },
             # Both stages share turbulence scaling. Optional nuTildaRef, kRef, and omegaRef
             # overrides are read from ANK first, then NK. Otherwise the solver uses
@@ -2205,7 +2194,7 @@ class PYDAFOAM(object):
             if isinstance(value, dict):
                 for subKey in value:
                     # no need to set self.options[name][0] since it has the right type
-                    if name == "rhoJST" and subKey in ("jst_coeffs", "RK4", "ANK", "NK"):
+                    if name == "rhoJST" and subKey in ("jst_coeffs", "ANK", "NK"):
                         # Keep defaults when a case overrides individual coefficients or solver controls.
                         self.options[name][1][subKey].update(value[subKey])
                     else:

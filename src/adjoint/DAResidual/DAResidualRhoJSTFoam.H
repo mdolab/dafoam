@@ -259,9 +259,6 @@ public:
     /// update U, e, T, p and their BCs, and the boundary values of rho, rhoU, rhoE from the interior conservative variables (used by DANewtonKrylov)
     void updatePrimitiveFromConservative();
 
-    /// Take one Jameson RK4 step using the given per-cell reciprocal pseudo-time step.
-    void advanceRK4(const volScalarField& rDeltaT);
-
     /// Return the face shock sensor computed from pressure or the entropy proxy, bounded to [0, 1].
     tmp<surfaceScalarField> calcJSTShockSensor() const;
 

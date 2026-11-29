@@ -16,7 +16,6 @@
 #if !defined(CODI_ADF) && !defined(CODI_ADR)
 
 #include "emptyFvPatch.H"
-#include "fvcSmooth.H"
 #include "IOmanip.H"
 #include <algorithm>
 #include <sstream>
@@ -577,7 +576,7 @@ void DANewtonKrylov::resetBoundaryCoeffs()
     }
 }
 
-void DANewtonKrylov::calcResiduals(const bool resetCoeffs)
+void DANewtonKrylov::calcResiduals()
 {
     /*
     Description:
@@ -600,10 +599,7 @@ void DANewtonKrylov::calcResiduals(const bool resetCoeffs)
         }
     }
 
-    if (resetCoeffs)
-    {
-        this->resetBoundaryCoeffs();
-    }
+    this->resetBoundaryCoeffs();
     daResidual_.updatePrimitiveFromConservative();
     // bound the turbulence variables (primalVarBounds, e.g., nuTildaMin, kMin, omegaMin) so that the turbulence
     // model functions stay finite if a Newton update gives a negative value
@@ -735,7 +731,7 @@ void DANewtonKrylov::getResidualVec(Vec rVec)
     VecRestoreArray(rVec, &rArray);
 }
 
-void DANewtonKrylov::calcResidualVec(Vec wVec, Vec rVec, const bool resetCoeffs)
+void DANewtonKrylov::calcResidualVec(Vec wVec, Vec rVec)
 {
     /*
     Description:
@@ -743,7 +739,7 @@ void DANewtonKrylov::calcResidualVec(Vec wVec, Vec rVec, const bool resetCoeffs)
         solver variables are left at the wVec state
     */
     this->setStateVec(wVec, "Vec2Var");
-    this->calcResiduals(resetCoeffs);
+    this->calcResiduals();
     this->getResidualVec(rVec);
     nFuncEvals_++;
 }
@@ -1941,72 +1937,10 @@ void DANewtonKrylov::printConvergenceInfo(
 
     if (iterCallback_)
     {
-        iterCallback_(iterI, true);
+        iterCallback_(iterI);
     }
 
     Info << endl;
-}
-
-void DANewtonKrylov::solveRK4(const dictionary& options, label& iter)
-{
-    // The pseudo-time step is local to each cell and independent of the
-    // OpenFOAM time used for function history and solution output.
-    const label maxIters = options.get<label>("maxIters");
-    CFL_ = options.get<scalar>("maxCo");
-    const scalar maxDeltaT = options.get<scalar>("maxDeltaT");
-    const scalar smoothing = options.get<scalar>("rDeltaTSmoothingCoeff");
-    if (maxIters < 1 || CFL_ <= 0 || maxDeltaT <= 0 || smoothing < 0)
-    {
-        FatalIOErrorInFunction(options)
-            << "RK4 requires positive maxIters, maxCo and maxDeltaT, and "
-            << "nonnegative rDeltaTSmoothingCoeff" << exit(FatalIOError);
-    }
-
-    volScalarField rDeltaT(
-        IOobject("rk4RDeltaT", mesh_.time().timeName(), mesh_, IOobject::NO_READ, IOobject::NO_WRITE),
-        mesh_, dimensionedScalar("rDeltaT", dimless / dimTime, 0),
-        fvPatchFieldBase::extrapolatedCalculatedType());
-    // RK stages refresh the flux-dependent boundary conditions at each state.
-    phiBC_.clear();
-    const scalarField& volumes = mesh_.V();
-    DATurbulenceModel& daTurb = mesh_.lookupObjectRef<DATurbulenceModel>("DATurbulenceModel");
-    for (label step = 0; step < maxIters; ++step)
-    {
-        const volScalarField sumAmaxSf(fvc::surfaceSum(amaxSf_));
-        rDeltaT.primitiveFieldRef() = max(
-            sumAmaxSf.primitiveField() / (2 * CFL_ * volumes), 1 / maxDeltaT);
-        rDeltaT.correctBoundaryConditions();
-        fvc::smooth(rDeltaT, smoothing);
-        daResidual_.advanceRK4(rDeltaT);
-
-        // The last residual assembly may have cached coefficients for an older phi.
-        // Use the final-stage flux for the single turbulence correction per RK4 step.
-        forAll(turbVars_, t)
-        {
-            resetFieldBoundaryCoeffs(turbVars_[t]);
-        }
-        daTurb.correct(0);
-
-        // Refresh the wave speeds and scaled residuals at the completed step.
-        this->calcResiduals(false);
-        ++nFuncEvals_;
-        this->updateResScale();
-        this->getResidualVec(rVec0_);
-        this->setStateVec(wVec0_, "Var2Vec");
-        ++iter;
-        if (iter % 100 == 0)
-        {
-            scalar resNorm;
-            VecNorm(rVec0_, NORM_2, &resNorm);
-            this->printConvergenceInfo("RK4", iter, 1.0, 0.0, resNorm);
-        }
-        else if (iterCallback_)
-        {
-            // Advance the time index and record function history on quiet steps.
-            iterCallback_(iter, false);
-        }
-    }
-    this->freezeBCFlux();
 }
 
 bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter)
@@ -2375,7 +2309,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
 {
     /*
     Description:
-        Run the enabled RK4, ANK and NK stages from the current conservative and turbulence
+        Run the enabled ANK and NK stages from the current conservative and turbulence
         fields. ANK -> NK: NK continues with the last ANK CFL and only starts
         if ANK reached its relTol.
 
@@ -2392,14 +2326,12 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     */
 
     const dictionary& rhoJST = daOption_.getAllOptions().subDict("rhoJST");
-    const dictionary& rk4 = rhoJST.subDict("RK4");
-    const bool rk4Active = rk4.getOrDefault<label>("active", 0);
     const bool ankActive = rhoJST.subDict("ANK").getOrDefault<label>("active", 1);
     const bool nkActive = rhoJST.subDict("NK").getOrDefault<label>("active", 0);
-    if (!rk4Active && !ankActive && !nkActive)
+    if (!ankActive && !nkActive)
     {
         FatalIOErrorInFunction(rhoJST)
-            << "Enable at least one primal stage: RK4, ANK or NK" << exit(FatalIOError);
+            << "Enable at least one primal stage: ANK or NK" << exit(FatalIOError);
     }
 
     nFuncEvals_ = 0;
@@ -2414,14 +2346,13 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     e0_ = (e_ - thermo_.Cv() * thermo_.T())().primitiveField();
 
     const bool firstPrimal = resNormRef <= 0;
-    const bool runRK4 = rk4Active && (firstPrimal || (!ankActive && !nkActive));
     // residual norm of the initial fields. The BC flux is not frozen for
     // this first evaluation, then it is frozen at the initial state
     phiBC_.clear();
     this->setStateVec(wVec0_, "Var2Vec");
-    this->calcResiduals(!runRK4);
+    this->calcResiduals();
     this->freezeBCFlux();
-    this->calcResiduals(!runRK4);
+    this->calcResiduals();
     this->updateResScale();
     this->getResidualVec(rVec0_);
     scalar resNormInit = 0.0;
@@ -2435,11 +2366,6 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
 
     label iter = 0;
 
-    // Warm starts go directly to ANK/NK unless RK4 is the sole solver.
-    if (runRK4)
-    {
-        this->solveRK4(rk4, iter);
-    }
     // When ANK is active, preserve its convergence gate and CFL handoff to NK.
     const bool ankConverged = !ankActive || this->solveANK(resNormRef, iter);
     if (nkActive && !ankConverged)
@@ -2456,7 +2382,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     }
 
     // make sure the solver variables are at the final state
-    this->calcResidualVec(wVec0_, rVec0_, ankActive || nkActive);
+    this->calcResidualVec(wVec0_, rVec0_);
     this->updateResScale();
     this->getResidualVec(rVec0_);
     scalar resNorm = 0.0;

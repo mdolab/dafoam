@@ -31,7 +31,7 @@
         (calcAdjointPCMat). So DARhoJSTFoam does not need the coloring-based
         dRdWTPC.
 
-        Options are read from the rhoJST DAOption: the RK4, ANK and NK
+        Options are read from the rhoJST DAOption: the ANK and NK
         dicts, see readOptions for all options and their defaults.
 
         NOTE: this class is only compiled in the original (non-AD) mode. The
@@ -218,7 +218,7 @@ private:
     scalarField ctsBlocks_;
 
     /// function called after each nonlinear iteration (e.g., to print the functions)
-    std::function<void(label, bool)> iterCallback_;
+    std::function<void(label)> iterCallback_;
 
     /// \name PETSc objects
     //@{
@@ -255,7 +255,7 @@ private:
     void calcWRef();
 
     /// compute the residuals from the current conservative and turbulence variables (R_1 if useApproxRes_)
-    void calcResiduals(const bool resetCoeffs);
+    void calcResiduals();
 
     /// Clear patch update flags for all primitive and turbulence fields used by ANK/NK.
     void resetBoundaryCoeffs();
@@ -270,7 +270,7 @@ private:
     void getResidualVec(Vec rVec);
 
     /// given the scaled states wVec, compute the scaled residuals rVec
-    void calcResidualVec(Vec wVec, Vec rVec, const bool resetCoeffs = true);
+    void calcResidualVec(Vec wVec, Vec rVec);
 
     /// compute resScale_ = 1/sum(amaxSf) from the current amaxSf_
     void updateResScale();
@@ -302,9 +302,6 @@ private:
         const scalar resNorm,
         const scalar resNormOld,
         const scalar stepSize);
-
-    /// Advance the fields by the configured RK4 steps and increment the iteration index.
-    void solveRK4(const dictionary& options, label& iter);
 
     /// run the ANK iterations, return true if relTol is reached
     bool solveANK(const scalar resNormRef, label& iter);
@@ -338,12 +335,12 @@ public:
     // Member Functions
 
     /// set the function called after each nonlinear iteration with the iteration index
-    void setIterCallback(std::function<void(label, bool)> callback)
+    void setIterCallback(std::function<void(label)> callback)
     {
         iterCallback_ = callback;
     }
 
-    /// Run the enabled RK4, ANK and NK stages in order from the current fields.
+    /// Run the enabled ANK and NK stages in order from the current fields.
     /// resNormRef: the reference residual norm for relTol. If <= 0 on input, the residual norm of the current fields is used and returned
     /// relResNorm: the final residual norm relative to resNormRef
     /// Return the number of nonlinear iterations
