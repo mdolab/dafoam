@@ -4,8 +4,7 @@
     Version : v5
 
     Description:
-        Create the fields of DARhoJSTFoam, modified from rhoJSTFoam's
-        createFields.H
+        Create the fields of DARhoJSTFoam
 
 \*---------------------------------------------------------------------------*/
 

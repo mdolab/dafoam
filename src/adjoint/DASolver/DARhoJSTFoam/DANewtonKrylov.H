@@ -5,8 +5,7 @@
 
     Description:
         Approximate Newton-Krylov (ANK) and Newton-Krylov (NK) primal solver
-        for the density-based JST residuals of DARhoJSTFoam, ported from
-        rhoJSTFoam's JSTNewtonKrylov (see rhoJSTFoam/README.md for details).
+        for the density-based JST residuals of DARhoJSTFoam.
 
         The nonlinear variables are W = (rho, rhoU, rhoE) plus the turbulence
         variables of DAModel (e.g., nuTilda for SA), fully coupled. The

@@ -3,8 +3,8 @@
     DAFoam  : Discrete Adjoint with OpenFOAM
     Version : v5
 
-    This class is integrated from rhoJSTFoam (a density-based JST solver
-    with the ANK/NK solvers for OpenFOAM), see DARhoJSTFoam.H
+    A density-based JST solver with the ANK/NK primal solvers, see
+    DARhoJSTFoam.H
 
 \*---------------------------------------------------------------------------*/
 

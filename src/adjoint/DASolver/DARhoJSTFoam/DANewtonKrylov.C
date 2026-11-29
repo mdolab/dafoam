@@ -5,9 +5,7 @@
 
     Description:
         ANK/NK primal solver for DARhoJSTFoam, see DANewtonKrylov.H.
-        Ported from rhoJSTFoam's JSTNewtonKrylov, whose NK structure follows
-        dafoam-nk-template and whose preconditioner follows HiSA's
-        approximate Jacobian.
+        The preconditioner follows HiSA's approximate Jacobian.
 
 \*---------------------------------------------------------------------------*/
 
@@ -317,7 +315,7 @@ void DANewtonKrylov::readOptions()
     /*
     Description:
         Read the NK and ANK subdictionaries of the rhoJST option.
-        Same names and defaults as rhoJSTFoam. ANK defaults are from
+        ANK defaults are from
         Yildirim et al. 2019 Table 2 and ADflow
     */
 
@@ -412,7 +410,7 @@ DANewtonKrylov::KSPOptions DANewtonKrylov::readKSPOptions(
 {
     /*
     Description:
-        Read the GMRES and PC options from dict (same names as rhoJSTFoam)
+        Read the GMRES and PC options from dict
     */
     KSPOptions opt;
     opt.GMRESRelTol = dict.getOrDefault<scalar>("GMRESRelTol", 0.05);
@@ -608,7 +606,7 @@ void DANewtonKrylov::calcResiduals(const bool resetCoeffs)
     }
     daResidual_.updatePrimitiveFromConservative();
     // bound the turbulence variables (primalVarBounds, e.g., nuTildaMin, kMin, omegaMin) so that the turbulence
-    // model functions stay finite if a Newton update gives a negative value, similar to rhoJSTFoam's max(nuTilda, 0)
+    // model functions stay finite if a Newton update gives a negative value
     forAll(turbVars_, t)
     {
         DAUtility::boundVar(daOption_.getAllOptions(), turbVars_[t], 0);
@@ -815,8 +813,7 @@ void DANewtonKrylov::setCTSBlocks()
         The pseudo-time term of the flow equations of a cell becomes
         V/dTau*P^-1*dQ, with the blended inverse preconditioner
         P^-1 = b*P_VLR^-1 + (1 - b)*I, b = CFL/CFLLimit, and
-        P_VLR^-1 = S*Pbar^-1*S^-1 in conservative variables (see rhoJSTFoam's
-        README for details). The solver variables must be at the base state
+        P_VLR^-1 = S*Pbar^-1*S^-1 in conservative variables. The solver variables must be at the base state
     */
 
     const scalar b = min(CFL_ / ankCFLLimit_, 1.0);
@@ -1510,7 +1507,7 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
             addTurb(neighbour[faceI], owner[faceI], lower[faceI]);
         }
 
-        // coupled (processor) faces: the neighbour cell coefficient is -boundaryCoeffs (same as rhoJSTFoam)
+        // coupled (processor) faces: the neighbour cell coefficient is -boundaryCoeffs
         List<scalarField> coupledCoeffs;
         if (!adjointMode)
         {

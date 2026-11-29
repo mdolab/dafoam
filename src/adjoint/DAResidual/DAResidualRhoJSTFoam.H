@@ -4,9 +4,12 @@
     Version : v5
 
     Description:
-        Child class for DARhoJSTFoam: the steady residuals of the density-based
-        JST (Jameson-Schmidt-Turkel) scheme, ported from rhoJSTFoam
-        (calcResiduals.H and JSTFluxes.H).
+        Child class for DARhoJSTFoam: a steady-state density-based solver using
+        JST (Jameson-Schmidt-Turkel) scheme. 
+        
+        DARhoJSTFoam is a reimplementation of ADflow (https://github.com/mdolab/adflow)
+        but for OpenFOAM environment with unstructurd meshes. Many of the solution
+        strategies, like ANK and NK, are directly taken from ADflow.
 
         The adjoint states are the primitive variables U, p, T (and the
         turbulence variables of DAModel), while the residuals are those of the
@@ -25,7 +28,6 @@
 
         JST coefficients are read from rhoJST.jst_coeffs (defaults in
         brackets): jst_k2 (0.5), jst_k4 (0.02), jst_sigma (6), jst_w0 (0.1).
-        See rhoJSTFoam/README.md for the formulation.
 
 \*---------------------------------------------------------------------------*/
 

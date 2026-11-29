@@ -5,7 +5,7 @@
 
     Description:
         Child class for DARhoJSTFoam: a steady, density-based, compressible
-        RANS solver with the JST scheme, integrated from rhoJSTFoam.
+        RANS solver with the JST scheme.
 
         - primal: run the active stages in RK4, ANK, NK order. RK4 advances
           the conservative flow and corrects turbulence once per pseudo-step.
@@ -17,8 +17,7 @@
 
         Options: JST coefficients in rhoJST.jst_coeffs (jst_k2, jst_k4,
         jst_sigma, jst_w0), stage options in rhoJST.RK4,
-        rhoJST.ANK and rhoJST.NK. Only ANK is active by default. See rhoJSTFoam's
-        README.md for the formulation.
+        rhoJST.ANK and rhoJST.NK. Only ANK is active by default.
 
 \*---------------------------------------------------------------------------*/
 

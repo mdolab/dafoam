@@ -707,8 +707,7 @@ void DASpalartAllmaras::getTurbSourceJacobian(
             d(P - D)/d(nuTilda) = Cb1*rho*Stilda - 2*Cw1*fw*rho*nuTilda/y^2
         It is positive where the source alone makes nuTilda grow (a locally
         unstable pseudo-time mode). Used by the ANK solver of DANewtonKrylov
-        to limit the local pseudo time step of nuTilda (ported from
-        rhoJSTFoam's JSTSpalartAllmaras::sourceJacobian)
+        to limit the local pseudo time step of nuTilda
     */
 
     if (varName != "nuTilda")

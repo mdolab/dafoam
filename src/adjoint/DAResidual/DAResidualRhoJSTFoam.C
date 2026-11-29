@@ -3,7 +3,7 @@
     DAFoam  : Discrete Adjoint with OpenFOAM
     Version : v5
 
-    This class is ported from rhoJSTFoam (calcResiduals.H, JSTFluxes.H)
+    Steady residuals of the density-based JST scheme, see DAResidualRhoJSTFoam.H
 
 \*---------------------------------------------------------------------------*/
 
@@ -45,7 +45,7 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
       fvSourceEnergy_(mesh.lookupObjectRef<volScalarField>("fvSourceEnergy")),
       smallP_("smallP", dimPressure, 1e-16)
 {
-    // the flow is inviscid if mu = 0 everywhere (same as rhoJSTFoam)
+    // the flow is inviscid if mu = 0 everywhere
     inviscid_ = 1;
     if (gMax(thermo_.mu()().primitiveField()) > 0.0)
     {
@@ -58,7 +58,7 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
         hasFvSource_ = 1;
     }
 
-    // JST coefficients (same defaults as rhoJSTFoam)
+    // JST coefficients
     const dictionary& rhoJST = daOption.getAllOptions().subDict("rhoJST");
     const dictionary& coeffs = rhoJST.subDict("jst_coeffs");
     const word sensor = rhoJST.getOrDefault<word>("shockSensor", "pressure");
@@ -111,8 +111,7 @@ void DAResidualRhoJSTFoam::calcResiduals(const dictionary& options)
     /*
     Description:
         Compute the steady residuals of the conservative equations,
-        R(W) = div(F_conv) - viscous terms (rhoJSTFoam's calcResiduals.H,
-        steps 3 and 4). The primitive and conservative variables and their
+        R(W) = div(F_conv) - viscous terms. The primitive and conservative variables and their
         BCs must be up to date, i.e., call correctBoundaryConditions and
         updateIntermediateVariables (adjoint), or
         updatePrimitiveFromConservative (DANewtonKrylov) first. For the
@@ -286,8 +285,7 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
         Compute the JST fluxes phi_, phiUp_, phiEp_ from the current
         conservative variables (rho, rhoU, rhoE) and primitive variables
         (U, p), and the wave speed amaxSf_ used for the local time step of
-        DANewtonKrylov (not in the AD modes, which do not use it). Same as
-        rhoJSTFoam's JSTFluxes.H:
+        DANewtonKrylov (not in the AD modes, which do not use it):
         - central flux with the interpolation weights blended toward 0.5 by
           jst_zeta
         - 2nd/4th order scalar dissipation with the selected shock sensor and
@@ -870,7 +868,7 @@ void DAResidualRhoJSTFoam::advanceRK4(const volScalarField& rDeltaT)
         U_.ref() = rhoU_() / rho_();
         U_.correctBoundaryConditions();
 
-        // The split viscous solves use the full pseudo-step, as in rhoJSTFoam-RK4.
+        // The split viscous solves use the full pseudo-step.
         const volScalarField rhoRDeltaT(rho_ * rDeltaT);
         if (!inviscid_)
         {
@@ -913,8 +911,7 @@ void DAResidualRhoJSTFoam::updateIntermediateVariables()
         states p, U, T (adjoint path):
         1, psi, rho, he and their BCs (updateThermoVars)
         2, the conservative variables rhoU = rho*U and
-           rhoE = rho*(e + 0.5*|U|^2), cell and boundary values. Same as
-           rhoJSTFoam, e includes OpenFOAM's energy offset
+           rhoE = rho*(e + 0.5*|U|^2), cell and boundary values. e includes OpenFOAM's energy offset
     */
 
     this->updateThermoVars();
@@ -941,7 +938,7 @@ void DAResidualRhoJSTFoam::updatePrimitiveFromConservative()
         Compute the primitive variables U, e, T, p and their BCs from the
         interior conservative variables rho, rhoU, rhoE, then reset the
         boundary values of rho, rhoU, rhoE from the primitive boundary
-        values (rhoJSTFoam's calcResiduals.H, steps 1 and 2). Used by
+        values. Used by
         DANewtonKrylov, which solves for the conservative variables.
 
         This is done twice, so that the residual depends only on the
