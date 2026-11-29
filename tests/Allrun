@@ -1,5 +1,22 @@
 #!/usr/bin/env bash
 
+# With no arguments, discover the full suite in its usual order.
+shopt -s nullglob
+if (( $# == 0 )); then
+  set -- runRegTests_*.py runSerialRegTests_*.py runUnitTests_*.py runSerialUnitTests_*.py
+fi
+
+# Accept exact test names with or without .py. Validate the whole selection before setup.
+tests=()
+for arg in "$@"; do
+  test_name="${arg%.py}"
+  if [[ ! "$test_name" =~ ^(runRegTests|runSerialRegTests|runUnitTests|runSerialUnitTests)_[^/]+$ || ! -f "${test_name}.py" ]]; then
+    echo "Unknown test: $arg" >&2
+    exit 1
+  fi
+  tests+=("$test_name")
+done
+
 if [ -z "$WM_PROJECT" ]; then
   echo "OpenFOAM environment not found, forgot to source the OpenFOAM bashrc?"
   exit 1
@@ -101,56 +118,9 @@ function runSerialUnitTests()
   fi
 }
 
-# Find all files matching the regression test script pattern
-for file in runRegTests_*.py; do
-  # Check if the file exists to avoid wildcard issues
-  if [[ -f "$file" ]]; then
-    # Extract the part between "runRegTests_" and ".py"
-    extracted_name="${file#runRegTests_}"
-    extracted_name="${extracted_name%.py}"
-    
-    # run the regression tests
-    runRegTests "$extracted_name"
-  fi
-done
-
-# Find all files matching the regression test script pattern
-for file in runSerialRegTests_*.py; do
-  # Check if the file exists to avoid wildcard issues
-  if [[ -f "$file" ]]; then
-    # Extract the part between "runSerialRegTests_" and ".py"
-    extracted_name="${file#runSerialRegTests_}"
-    extracted_name="${extracted_name%.py}"
-    
-    # run the regression tests
-    runSerialRegTests "$extracted_name"
-  fi
-done
-
-# Find all files matching the unit test script pattern
-for file in runUnitTests_*.py; do
-  # Check if the file exists to avoid wildcard issues
-  if [[ -f "$file" ]]; then
-    # Extract the part between "runUnitTests_" and ".py"
-    extracted_name="${file#runUnitTests_}"
-    extracted_name="${extracted_name%.py}"
-    
-    # run the regression tests
-    runUnitTests "$extracted_name"
-  fi
-done
-
-# Find all files matching the unit test script pattern
-for file in runSerialUnitTests_*.py; do
-  # Check if the file exists to avoid wildcard issues
-  if [[ -f "$file" ]]; then
-    # Extract the part between "runSerialUnitTests_" and ".py"
-    extracted_name="${file#runSerialUnitTests_}"
-    extracted_name="${extracted_name%.py}"
-    
-    # run the regression tests
-    runSerialUnitTests "$extracted_name"
-  fi
+# The prefix selects the existing runner, which handles execution and reference checks.
+for test_name in "${tests[@]}"; do
+  "${test_name%%_*}" "${test_name#*_}"
 done
 
 echo " "
