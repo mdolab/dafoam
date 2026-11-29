@@ -1010,6 +1010,26 @@ class PYDAFOAM(object):
         NOTE: we should add all possible checks here!
         """
 
+        if self.getOption("solverName") == "DARhoJSTFoam":
+            # Read the case dictionary once and report the same error on every rank.
+            error = None
+            if self.comm.rank == 0:
+                command = ["foamDictionary", "constant/turbulenceProperties", "-value", "-entry"]
+                try:
+                    model = subprocess.check_output(command + ["simulationType"], text=True).strip()
+                    if model == "RAS":
+                        model = subprocess.check_output(command + ["RAS.RASModel"], text=True).strip()
+                        supported = model in ("SpalartAllmaras", "kOmegaSST")
+                    else:
+                        supported = False
+                    if not supported:
+                        error = f"DARhoJSTFoam requires RAS with SpalartAllmaras or kOmegaSST. Selected: {model}."
+                except (OSError, subprocess.CalledProcessError) as exc:
+                    error = f"DARhoJSTFoam could not read the turbulence model from constant/turbulenceProperties: {exc}"
+            error = self.comm.bcast(error, root=0)
+            if error:
+                raise Error(error)
+
         if not self.getOption("useAD")["mode"] in ["reverse", "forward", "none"]:
             raise Error("useAD->mode only supports reverse, forward, or none!")
 
