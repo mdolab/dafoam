@@ -34,6 +34,7 @@
 #define DASpalartAllmaras_H
 
 #include "DATurbulenceModel.H"
+#include "DALocalJacobian.H"
 #include "addToRunTimeSelectionTable.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -78,6 +79,12 @@ protected:
         const volScalarField& fv1) const;
 
     tmp<volScalarField> fw(const volScalarField& Stilda) const;
+
+    /// compute Stilda and fw of the cells from grad(U), with one local Jacobian per cell in reverse AD
+    void calcStildaFw(
+        const volTensorField& gradU,
+        volScalarField::Internal& Stilda,
+        volScalarField::Internal& fw) const;
 
     //@}
 

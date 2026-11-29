@@ -7,6 +7,7 @@
 
 #include "DAUtility.H"
 #include "fvMesh.H"
+#include "fvcGrad.H"
 
 #ifdef CODI_ADR
 #include "basicFvGeometryScheme.H"
@@ -126,6 +127,57 @@ void DAUtility::movePoints(
     }
 #endif
     mesh.movePoints(points);
+}
+
+const volTensorField& DAUtility::cachedGrad(const volVectorField& U)
+{
+    /*
+    Description:
+        Return fvc::grad(U) (the fvSchemes entry grad(U)), stored in the mesh
+        registry and reused by later calls until U changes. This avoids
+        computing (and, in reverse AD, recording) the same gradient in
+        several places, e.g., the viscous stress of the flow residual and the
+        vorticity of the turbulence model. Same as OpenFOAM's gradient
+        caching: the stored gradient is recomputed if U has changed since,
+        i.e., U's event number is newer (e.g., after U.correctBoundaryConditions(),
+        which DAFoam calls before every residual evaluation and AD recording)
+
+    Input:
+        U: the vector field
+
+    Output:
+        The gradient of U, valid until U changes
+    */
+
+    const fvMesh& mesh = U.mesh();
+    const word gradName("cachedGrad(" + U.name() + ")");
+
+    volTensorField* gradPtr = mesh.getObjectPtr<volTensorField>(gradName);
+    if (gradPtr && gradPtr->upToDate(U))
+    {
+        return *gradPtr;
+    }
+
+    // replace the outdated gradient (constructing it from the tmp moves its
+    // values; assigning would copy them, which adds statements to the AD tape)
+    if (gradPtr)
+    {
+        gradPtr->checkOut();
+    }
+    gradPtr = new volTensorField(
+        IOobject(
+            gradName,
+            mesh.time().timeName(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE,
+            IOobject::REGISTER),
+        fvc::grad(U));
+    gradPtr->store();
+    // mark the gradient as newer than U
+    gradPtr->setUpToDate();
+
+    return *gradPtr;
 }
 
 void DAUtility::pyDict2OFDict(

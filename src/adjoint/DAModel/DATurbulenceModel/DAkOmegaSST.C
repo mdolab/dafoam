@@ -375,9 +375,9 @@ void DAkOmegaSST::correctNut()
         Also update alphat if is present
     */
 
-    const volVectorField U = mesh_.thisDb().lookupObject<volVectorField>("U");
-    tmp<volTensorField> tgradU = fvc::grad(U);
-    volScalarField S2(2 * magSqr(symm(tgradU())));
+    // grad(U) is shared with the flow residual and calcResiduals
+    const volTensorField& gradU = DAUtility::cachedGrad(U_);
+    volScalarField S2(2 * magSqr(symm(gradU)));
 
     nut_ = a1_ * k_ / max(a1_ * omega_, b1_ * F23() * sqrt(S2));
 
@@ -753,9 +753,11 @@ void DAkOmegaSST::calcResiduals(const dictionary& options)
     // see src/TurbulenceModels/compressible/compressibleTurbulenceModel.C line 62 to 73
     volScalarField::Internal divU(fvc::div(fvc::absolute(phi_ / fvc::interpolate(rho), U_)));
 
-    tmp<volTensorField> tgradU = fvc::grad(U_);
-    volScalarField S2(2 * magSqr(symm(tgradU())));
-    volScalarField::Internal GbyNu0((tgradU() && dev(twoSymm(tgradU()))));
+    // grad(U) is shared with the flow residual and correctNut. Only the cell
+    // values of S2 are used
+    const volTensorField& gradU = DAUtility::cachedGrad(U_);
+    const volScalarField::Internal S2(2 * magSqr(symm(gradU())));
+    volScalarField::Internal GbyNu0((gradU() && dev(twoSymm(gradU()))));
     volScalarField::Internal& G = const_cast<volScalarField::Internal&>(GPtr_());
     G = nut_() * GbyNu0;
 
@@ -787,13 +789,13 @@ void DAkOmegaSST::calcResiduals(const dictionary& options)
             fvm::ddt(phase_, rho, omega_)
                 + fvm::div(phaseRhoPhi_, omega_, divOmegaScheme)
                 - fvm::laplacian(phase_ * rho * DomegaEff(F1), omega_)
-            == phase_() * rho() * gamma * GbyNu(GbyNu0, F23(), S2()) * betaFIOmega_()
+            == phase_() * rho() * gamma * GbyNu(GbyNu0, F23(), S2) * betaFIOmega_()
                 - fvm::SuSp((2.0 / 3.0) * phase_() * rho() * gamma * divU, omega_)
                 - fvm::Sp(phase_() * rho() * beta * omega_(), omega_)
                 - fvm::SuSp(
                     phase_() * rho() * (F1() - scalar(1)) * CDkOmega() / omega_(),
                     omega_)
-                + Qsas(S2(), gamma, beta)
+                + Qsas(S2, gamma, beta)
                 + omegaSource()
 
         );
@@ -837,10 +839,8 @@ void DAkOmegaSST::calcResiduals(const dictionary& options)
             - fvm::laplacian(phase_ * rho * DkEff(F1), k_)
         == phase_() * rho() * Pk(G) * betaFIK_()
             - fvm::SuSp((2.0 / 3.0) * phase_() * rho() * divU, k_)
-            - fvm::Sp(phase_() * rho() * epsilonByk(F1, tgradU()), k_)
+            - fvm::Sp(phase_() * rho() * epsilonByk(F1, gradU), k_)
             + kSource());
-
-    tgradU.clear();
 
     kEqn.ref().relax();
 

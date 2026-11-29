@@ -171,6 +171,56 @@ tmp<volScalarField> DASpalartAllmaras::fw(
     return g * pow((1.0 + pow6(Cw3_)) / (pow6(g) + pow6(Cw3_)), 1.0 / 6.0);
 }
 
+void DASpalartAllmaras::calcStildaFw(
+    const volTensorField& gradU,
+    volScalarField::Internal& Stilda,
+    volScalarField::Internal& fw) const
+{
+    /*
+    Description:
+        Compute Stilda and fw of the cells, same as the field functions chi,
+        fv1, fv2, Stilda, and fw above (keep them consistent), but cell by
+        cell, so that the reverse AD tape stores only one local Jacobian per
+        cell instead of every intermediate field (DALocalJacobian).
+        This significantly saves tape memory.
+
+    Input:
+        gradU: velocity gradient, e.g., DAUtility::cachedGrad(U_)
+
+    Output:
+        Stilda, fw: the cell values
+    */
+
+    const volScalarField nu(this->nu());
+    const scalar Cv1 = Cv1_.value();
+    const scalar Cw2 = Cw2_.value();
+    const scalar Cw3 = Cw3_.value();
+    const scalar Cs = Cs_.value();
+    const scalar kappa = kappa_.value();
+
+    DALocalJacobian localJac;
+    forAll(Stilda, cellI)
+    {
+        const scalar& nuTilda = nuTilda_[cellI];
+        const scalar& y = y_[cellI];
+        localJac.start(nuTilda, nu[cellI], gradU[cellI], y);
+
+        const scalar chi = nuTilda / nu[cellI];
+        const scalar chi3 = pow3(chi);
+        const scalar fv1 = chi3 / (chi3 + pow3(Cv1));
+        const scalar fv2 = 1.0 - chi / (1.0 + chi * fv1);
+        const scalar Omega = ::sqrt(2.0) * mag(skew(gradU[cellI]));
+        const scalar kappaY2 = sqr(kappa * y);
+        Stilda[cellI] = max(Omega + fv2 * nuTilda / kappaY2, Cs * Omega);
+
+        const scalar r = min(nuTilda / (max(Stilda[cellI], scalar(SMALL)) * kappaY2), scalar(10.0));
+        const scalar g = r + Cw2 * (pow6(r) - r);
+        fw[cellI] = g * pow((1.0 + pow6(Cw3)) / (pow6(g) + pow6(Cw3)), 1.0 / 6.0);
+
+        localJac.finish(Stilda[cellI], fw[cellI]);
+    }
+}
+
 tmp<volScalarField> DASpalartAllmaras::DnuTildaEff() const
 {
     return tmp<volScalarField>(
@@ -442,10 +492,18 @@ void DASpalartAllmaras::calcResiduals(const dictionary& options)
         }
     }
 
-    const volScalarField chi(this->chi());
-    const volScalarField fv1(this->fv1(chi));
-
-    const volScalarField Stilda(this->Stilda(chi, fv1));
+    // Stilda and fw of the cells (the sources only use the cell values).
+    // grad(U) is shared with the flow residual
+    volScalarField::Internal Stilda(
+        IOobject("Stilda", mesh_.time().timeName(), mesh_, IOobject::NO_READ, IOobject::NO_WRITE, false),
+        mesh_,
+        dimensionedScalar(dimless / dimTime, 0.0));
+    volScalarField::Internal fw(
+        IOobject("fw", mesh_.time().timeName(), mesh_, IOobject::NO_READ, IOobject::NO_WRITE, false),
+        mesh_,
+        dimensionedScalar(dimless, 0.0));
+    const volTensorField& gradU = DAUtility::cachedGrad(U_);
+    this->calcStildaFw(gradU, Stilda, fw);
 
     volScalarField rho = this->rho();
 
@@ -454,8 +512,8 @@ void DASpalartAllmaras::calcResiduals(const dictionary& options)
             + fvm::div(phaseRhoPhi_, nuTilda_, divNuTildaScheme)
             - fvm::laplacian(phase_ * rho * DnuTildaEff(), nuTilda_)
             - Cb2_ / sigmaNut_ * phase_ * rho * magSqr(fvc::grad(nuTilda_))
-        == Cb1_ * phase_ * rho * Stilda * nuTilda_ * betaFINuTilda_
-            - fvm::Sp(Cw1_ * phase_ * rho * fw(Stilda) * nuTilda_ / sqr(y_), nuTilda_));
+        == Cb1_ * phase_() * rho() * Stilda * nuTilda_() * betaFINuTilda_()
+            - fvm::Sp(Cw1_ * phase_() * rho() * fw * nuTilda_() / sqr(y_()), nuTilda_));
 
     nuTildaEqn.ref().relax();
 

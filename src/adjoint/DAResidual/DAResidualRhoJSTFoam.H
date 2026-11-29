@@ -36,6 +36,7 @@
 #include "addToRunTimeSelectionTable.H"
 #include "fluidThermo.H"
 #include "turbulentFluidThermoModel.H"
+#include "DALocalJacobian.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -69,6 +70,7 @@ protected:
     volScalarField& rhoE_;
 
     /// JST face fluxes of mass, momentum, energy and the wave speed*|S|
+    /// (after calcResiduals, phiUp_ and phiEp_ also include the viscous fluxes)
     surfaceScalarField& phi_;
     surfaceVectorField& phiUp_;
     surfaceScalarField& phiEp_;
@@ -121,8 +123,105 @@ protected:
     /// frozen shock sensor for the approximate (R1) ANK residual, nullptr for the exact residual
     const surfaceScalarField* frozenSensorPtr_ = nullptr;
 
+    /// compact reverse-AD recording of the face fluxes (their local Jacobians)
+    DALocalJacobian localJacobian_;
+
+    /// references to the cell (or processor neighbour) values on one side of a face for the JST flux
+    struct JSTSide
+    {
+        const scalar& rho;
+        const vector& rhoU;
+        const vector& U;
+        const scalar& p;
+        const scalar& rhoH;
+        const scalar& c;
+        const scalar& d2Rho;
+        const vector& d2RhoU;
+        const scalar& d2RhoH;
+
+        void addInputs(DALocalJacobian& localJac) const
+        {
+            localJac.addInputs(rho, rhoU, U, p, rhoH, c, d2Rho, d2RhoU, d2RhoH);
+        }
+    };
+
+    /// references to the face values of the low Mach number (Turkel) dissipation preconditioner
+    struct LowMachFace
+    {
+        const scalar& gamma;
+        const scalar& c2;
+        const scalar& e0;
+    };
+
+    /// references to the cell (or processor neighbour or boundary) values on one side of a face for the viscous flux
+    struct ViscousSide
+    {
+        const scalar& muEff;
+        const scalar& alphaEff;
+        const vector& U;
+        const scalar& he;
+        const tensor& gradU;
+        const vector& gradHe;
+
+        void addInputs(DALocalJacobian& localJac) const
+        {
+            localJac.addInputs(muEff, alphaEff, U, he, gradU, gradHe);
+        }
+    };
+
     /// compute the JST fluxes phi_, phiUp_, phiEp_ and amaxSf_ from the current fields
     void calcJSTFluxes();
+
+    /// JST fluxes of an internal or coupled face from its owner (P) and neighbour (N) sides
+    void calcJSTFaceFlux(
+        const scalar& w,
+        const scalar& wC,
+        const vector& Sf,
+        const scalar& magSf,
+        const JSTSide& P,
+        const JSTSide& N,
+        const scalar& sensor,
+        const scalar& epsW,
+        const LowMachFace& lowMachF,
+        scalar& phi,
+        vector& phiUp,
+        scalar& phiEp);
+
+    /// central fluxes of a non-coupled boundary face from the boundary values (no dissipation)
+    void calcJSTBoundaryFlux(
+        const vector& Sf,
+        const vector& rhoU,
+        const vector& U,
+        const scalar& p,
+        const scalar& rhoH,
+        scalar& phi,
+        vector& phiUp,
+        scalar& phiEp);
+
+    /// subtract the viscous momentum and energy fluxes from phiUp_ and phiEp_
+    void subtractViscousFluxes();
+
+    /// subtract the viscous fluxes of an internal or coupled face from phiUp and phiEp
+    void subtractViscousFaceFlux(
+        const scalar& w,
+        const vector& Sf,
+        const scalar& magSf,
+        const scalar& deltaCoeff,
+        const vector& corrVec,
+        const ViscousSide& P,
+        const ViscousSide& N,
+        vector& phiUp,
+        scalar& phiEp);
+
+    /// subtract the viscous fluxes of a non-coupled boundary face (boundary values and patch snGrads)
+    void subtractViscousBoundaryFlux(
+        const vector& Sf,
+        const scalar& magSf,
+        const ViscousSide& b,
+        const vector& snGradU,
+        const scalar& snGradHe,
+        vector& phiUp,
+        scalar& phiEp);
 
 public:
     TypeName("DARhoJSTFoam");

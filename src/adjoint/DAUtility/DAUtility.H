@@ -16,6 +16,7 @@
 #include "fvOptions.H"
 #include "globalIndex.H"
 #include "pointField.H"
+#include "volFields.H"
 #include "IOMRFZoneListDF.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -53,6 +54,9 @@ public:
     static void movePoints(
         fvMesh& mesh,
         const pointField& points);
+
+    /// Return fvc::grad(U), computed once and shared by later calls until U changes.
+    static const volTensorField& cachedGrad(const volVectorField& U);
 
     /// convert a python dictionary object to OpenFoam dictionary
     static void pyDict2OFDict(
