@@ -430,11 +430,11 @@ class DAOPTION(object):
         self.useAD = {"mode": "reverse", "dvName": "None", "seedIndex": -9999}
 
         ## Number of reverse AD passes for mesh-coordinate (Xv) inputs. -1 disables
-        ## batching (default), and 1 also uses a single pass. With 4, for example,
+        ## batching, and 1 also uses a single pass. With the default of 4 passes,
         ## each rank activates about a quarter of its mesh points per pass. Reusing
         ## tape storage across passes can reduce peak memory at the cost of repeated
         ## evaluations at the same linearization point.
-        self.nXvADBatches = -1
+        self.nXvADBatches = 4
 
         ## whether to use the constrainHbyA in the pEqn. The DASolvers are similar to OpenFOAM's native
         ## solvers except that we directly compute the HbyA term without any constraints. In other words,
