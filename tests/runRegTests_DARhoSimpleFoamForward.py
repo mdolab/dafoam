@@ -5,6 +5,7 @@ Run Python tests for optimization integration
 
 from mpi4py import MPI
 import os
+import subprocess
 import numpy as np
 from testFuncs import *
 
@@ -24,7 +25,13 @@ if gcomm.rank == 0:
     os.system("cp -r 0.compressible/* 0/")
     os.system("cp -r system.subsonic/* system/")
     os.system("cp -r constant/turbulenceProperties.safv3 constant/turbulenceProperties")
+    # Restore the case viscosity before solver initialization because primalBC writes its override to disk.
+    subprocess.run(
+        ["foamDictionary", "constant/thermophysicalProperties", "-entry", "mixture.transport.mu", "-set", "1.8e-5"],
+        check=True,
+    )
     # replace_text_in_file("system/fvSchemes", "meshWave;", "meshWaveFrozen;")
+gcomm.Barrier()
 
 # aero setup
 U0 = 50.0
