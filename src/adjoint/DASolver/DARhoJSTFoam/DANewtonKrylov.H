@@ -303,7 +303,7 @@ private:
         const scalar resNormOld,
         const scalar stepSize);
 
-    /// run the ANK iterations, return true if relTol is reached
+    /// run the ANK iterations, return true if the final iterate is suitable for NK
     bool solveANK(const scalar resNormRef, label& iter);
 
     /// run the NK iterations

@@ -1925,7 +1925,7 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter)
     Description:
         Approximate Newton-Krylov solver, Yildirim et al. 2019 Algorithm 3
         and ADflow's ANKStep, with the turbulence fully coupled. Return true
-        if relTol is reached. iter: the last iteration index on output
+        if the final iterate is suitable for NK. iter: the last iteration index on output
     */
 
     Info << nl << "********* Solving the flow using the approximate "
@@ -2117,16 +2117,21 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter)
         iterPC++;
     }
 
+    const scalar relativeNorm = resNorm / resNormRef;
     const bool converged = (resNorm <= ankRelTol_ * resNormRef);
     if (!converged)
     {
-        Info << "ANK: relative tolerance " << resNorm / resNormRef
+        Info << "ANK: relative tolerance " << relativeNorm
              << " > relTol " << ankRelTol_ << " after " << ankMaxIters_
              << " iterations. ANK not converged!" << endl;
     }
 
     useCTS_ = false;
-    return converged;
+    // Only the handoff uses the relaxed tolerance after ANK exhausts its budget.
+    const scalar factor = ankDict_.getOrDefault<scalar>("handoffTolFactor", 10.0);
+    return std::isfinite(relativeNorm)
+        && (converged || relativeNorm <= ankRelTol_ * factor)
+        && this->isPhysical(wVec0_);
 }
 
 void DANewtonKrylov::solveNK(
@@ -2287,7 +2292,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     Description:
         Run the enabled ANK and NK stages from the current conservative and turbulence
         fields. ANK -> NK: NK continues with the last ANK CFL and only starts
-        if ANK reached its relTol.
+        if the final ANK state meets the handoff tolerance.
 
     Input/Output:
         resNormRef: the reference residual norm for relTol. If <= 0, the
@@ -2343,10 +2348,10 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     label iter = 0;
 
     // When ANK is active, preserve its convergence gate and CFL handoff to NK.
-    const bool ankConverged = !ankActive || this->solveANK(resNormRef, iter);
-    if (nkActive && !ankConverged)
+    const bool readyForNK = !ankActive || this->solveANK(resNormRef, iter);
+    if (nkActive && !readyForNK)
     {
-        Info << "NK skipped because ANK did not reach its relTol" << endl;
+        Info << "NK skipped because the ANK state did not meet the handoff criteria" << endl;
     }
     else if (nkActive)
     {

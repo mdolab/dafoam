@@ -558,6 +558,7 @@ class DAOPTION(object):
                 "active": True,
                 "maxIters": 200,
                 "relTol": 1e-5,  # Relative residual at which ANK finishes and hands off to active NK.
+                "handoffTolFactor": 10.0,  # Allow NK within this multiple of relTol after maxIters (1 = strict).
                 "CFL0": 5.0,
                 "CFLMin0": 1.0,
                 "CFLLimit": 1e5,

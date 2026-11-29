@@ -209,7 +209,8 @@ label DARhoJSTFoam::solvePrimal()
     Info << "End\n"
          << endl;
 
-    const label primalFail = this->checkPrimalFailure();
+    // A NaN would pass the residual comparison in checkPrimalFailure().
+    const label primalFail = !std::isfinite(relResNorm) || this->checkPrimalFailure();
     if (primalFail)
     {
         // restore the starting states and their BCs (the intermediate variables, e.g., rho, rhoU,
