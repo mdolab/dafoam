@@ -583,7 +583,7 @@ class DAOPTION(object):
                 "PCUpdateTol": 0.5,
                 "JacobianLag": 10,
                 "linResMax": 0.1,
-                "secondOrdSwitchTol": 0.02,  # Relative residual threshold for the full JST linearization.
+                "secondOrdSwitchTol": 1e-16,  # Relative residual threshold for the full JST linearization (ADflow default: never in ANK).
                 # lowMach enables VLR stepping in ANK. Its optional MachInf override defaults to MachRef.
                 "charTimeStepPhi": 0.1,
                 "GMRESRelTol": 0.01,
