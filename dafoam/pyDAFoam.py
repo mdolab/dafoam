@@ -612,7 +612,6 @@ class DAOPTION(object):
             "ANK": {
                 "maxIters": 200,
                 "relTol": 1e-5,
-
                 "handoffTolFactor": 10.0,
                 "CFL0": 5.0,
                 "CFLMin0": 1.0,
@@ -642,7 +641,6 @@ class DAOPTION(object):
                 "active": False,
                 "maxIters": 100,
                 "relTol": 1e-8,
-
                 "absTol": 1e-16,
                 "CFL0": 10.0,
                 "CFLMax": 1e8,
@@ -1033,7 +1031,9 @@ class PYDAFOAM(object):
                     if not supported:
                         error = f"DARhoJSTFoam requires RAS with SpalartAllmaras or kOmegaSST. Selected: {model}."
                 except (OSError, subprocess.CalledProcessError) as exc:
-                    error = f"DARhoJSTFoam could not read the turbulence model from constant/turbulenceProperties: {exc}"
+                    error = (
+                        f"DARhoJSTFoam could not read the turbulence model from constant/turbulenceProperties: {exc}"
+                    )
             error = self.comm.bcast(error, root=0)
             if error:
                 raise Error(error)

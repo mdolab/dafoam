@@ -1661,8 +1661,7 @@ void DANewtonKrylov::readStateBounds()
     {
         FatalIOErrorInFunction(bounds) << "Expected rho, U and T ranges" << exit(FatalIOError);
     }
-    const auto range = [&](const word& name)
-    {
+    const auto range = [&](const word& name) {
         const auto limits = bounds.get<FixedList<scalar, 2>>(name);
         if (!std::isfinite(limits[0]) || !std::isfinite(limits[1]) || limits[0] >= limits[1]
             || (name != "U" && limits[0] <= 0))
