@@ -128,6 +128,23 @@ void DAResidualRhoJSTFoam::calcResiduals(const dictionary& options)
         momentum and energy fluxes phiUp_, phiEp_
     */
 
+    // Clear updated() so every BC (e.g., omegaWallFunction) is recomputed from the current states,
+    // whichever path calls the residual (ANK/NK, getResiduals, calcdRdWT, AD)
+    for (const word& name : mesh_.thisDb().sortedNames<volScalarField>())
+    {
+        for (auto& pf : mesh_.thisDb().lookupObjectRef<volScalarField>(name).boundaryFieldRef(false))
+        {
+            pf.setUpdated(false);
+        }
+    }
+    for (const word& name : mesh_.thisDb().sortedNames<volVectorField>())
+    {
+        for (auto& pf : mesh_.thisDb().lookupObjectRef<volVectorField>(name).boundaryFieldRef(false))
+        {
+            pf.setUpdated(false);
+        }
+    }
+
     // JST fluxes from the current W and BCs
     this->calcJSTFluxes();
 
