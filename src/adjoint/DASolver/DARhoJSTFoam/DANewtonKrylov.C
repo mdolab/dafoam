@@ -750,8 +750,18 @@ void DANewtonKrylov::calcResidualVec(Vec wVec, Vec rVec)
     /*
     Description:
         Given the scaled states wVec, compute the scaled residuals rVec. The
-        solver variables are left at the wVec state
+        solver variables are left at the wVec state. A non-finite wVec (e.g.,
+        from a failed preconditioner) gives a NaN residual and leaves the
+        solver variables unchanged, because T and the wall functions start
+        from their previous values and would stay NaN
     */
+    PetscReal wNorm = 0.0;
+    VecNorm(wVec, NORM_2, &wNorm);
+    if (!std::isfinite(wNorm))
+    {
+        VecSet(rVec, std::numeric_limits<PetscReal>::quiet_NaN());
+        return;
+    }
     this->setStateVec(wVec, "Vec2Var");
     this->calcResiduals();
     this->getResidualVec(rVec);
