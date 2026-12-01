@@ -1981,10 +1981,10 @@ void DANewtonKrylov::printConvergenceInfo(
     column("Iter", std::to_string(iterI));
     column("Type", solverType);
     column("REval", std::to_string(nFuncEvals_));
-    column("CFL", sci(CFL_, 0));
-    column("Step", sci(stepSize, 0));
+    column("CFL", sci(CFL_, 1));
+    column("Step", sci(stepSize, 1));
     // Mark missed linear tolerances before rounding and reserve the same width on success.
-    column("LinRes", (linRes <= linRelTol ? "  " : "!!") + sci(linRes, 0));
+    column("LinRes", (linRes <= linRelTol ? "  " : "!!") + sci(linRes, 1));
     column("Res-rho", sci(Foam::sqrt(sumSqr[0]), 3));
     column("Res-rhoU", sci(Foam::sqrt(sumSqr[1]), 3));
     column("Res-rhoE", sci(Foam::sqrt(sumSqr[2]), 3));
@@ -2056,7 +2056,7 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
     const label iterStart = iter;
     if (iterStart == 0)
     {
-        this->printConvergenceInfo("ANK", iter, 0.0, 0.0, ankKSP_.GMRESRelTol, resNorm);
+        this->printConvergenceInfo("Init", iter, 0.0, 0.0, ankKSP_.GMRESRelTol, resNorm);
     }
 
     for (label iterI = iterStart + 1; iterI <= iterStart + ankMaxIters_; iterI++)
@@ -2316,7 +2316,7 @@ void DANewtonKrylov::solveNK(
     const label iterStart = iter;
     if (iterStart == 0)
     {
-        this->printConvergenceInfo("NK", iter, 0.0, 0.0, nkKSP_.GMRESRelTol, resNorm);
+        this->printConvergenceInfo("Init", iter, 0.0, 0.0, nkKSP_.GMRESRelTol, resNorm);
     }
 
     for (label iterI = iterStart + 1; iterI <= iterStart + nkMaxIters_; iterI++)
