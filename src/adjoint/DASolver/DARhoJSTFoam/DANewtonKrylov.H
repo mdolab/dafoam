@@ -8,9 +8,19 @@
         for the density-based JST residuals of DARhoJSTFoam.
 
         The nonlinear variables are W = (rho, rhoU, rhoE) plus the turbulence
-        variables of DAModel (e.g., nuTilda for SA), fully coupled. The
-        residuals are computed by DAResidualRhoJSTFoam (flow) and DAModel
-        (turbulence), i.e., exactly the residuals used by the adjoint.
+        variables of DAModel (e.g., nuTilda for SA). The residuals are
+        computed by DAResidualRhoJSTFoam (flow) and DAModel (turbulence),
+        i.e., exactly the residuals used by the adjoint.
+
+        ANK is fully coupled by default. With ANK.turbDecoupledIters > 0, ANK
+        starts turbulence decoupled (Yildirim et al. 2019, ADflow's decoupled
+        ANK): each iteration updates the flow variables with the turbulence
+        frozen (ANK step with its physicality check and line search), then the
+        turbulence variables with the flow frozen (the turbulence model's own
+        under-relaxed implicit solve, as in DARhoSimpleFoam). It switches to
+        the coupled ANK, one way, after turbDecoupledIters iterations or once
+        the relative residual is <= turbDecoupledTol. NK is always fully
+        coupled.
 
         Both ANK and NK solve pseudo-transient Newton updates
 
@@ -165,6 +175,14 @@ private:
     scalar ankMachInf_;
     scalar ankCharTimeStepPhi_;
     KSPOptions ankKSP_;
+    /// max number of turbulence decoupled ANK iterations (flow then turbulence updates) before the coupled ANK;
+    /// <= 0: coupled only
+    label ankTurbDecoupledIters_;
+    /// switch to the coupled ANK once the relative (total) residual is <= this
+    scalar ankTurbDecoupledTol_;
+
+    /// if true (decoupled ANK flow update), getResidualVec sets the turbulence entries to zero
+    bool turbFrozen_;
 
     /// number of turbulence variables
     const label nTurb_;
@@ -302,6 +320,11 @@ private:
 
     /// ANK physicality check: the max step so that rho and the total energy change by less than physicalLSTol
     scalar physicalityCheck();
+
+    /// decoupled ANK turbulence update at the state wVec1_ with the flow frozen: one implicit solve of the
+    /// turbulence model equations (DATurbulenceModel::correct, under-relaxed). On return, wVec1_ and rVec1_
+    /// are at the updated state
+    void solveTurbStep();
 
     /// NK backtracking line search, returns the step
     scalar lineSearch();

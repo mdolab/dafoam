@@ -552,6 +552,12 @@ class DAOPTION(object):
         #   ANK.relTol: Lower for a tighter ANK solve. With NK enabled, raise it to hand off earlier.
         #   NK.active: Enable to refine the ANK solution with Newton iterations.
         #   NK.relTol: Lower for a tighter final solve. Both stages measure relTol against the first cold-start residual.
+        #   ANK.turbDecoupledIters: Set > 0 if the coupled ANK stalls at the start (e.g., the turbulence variables limit
+        #     the step). ANK then starts turbulence decoupled: each iteration updates the flow variables, then the
+        #     turbulence variables with the turbulence model's own solve (needs solvers and relaxationFactors entries for
+        #     the turbulence variables in system/fvSolution). -1 runs the coupled ANK only.
+        #   ANK.turbDecoupledTol: The decoupled ANK switches to the coupled ANK (one way) after turbDecoupledIters
+        #     iterations or once the relative residual is <= turbDecoupledTol. Warm starts below it run coupled at once.
         #
         # Advanced ANK controls
         #   handoffTolFactor: After maxIters, NK may start within this multiple of relTol. Set to 1 for a strict handoff.
@@ -612,6 +618,8 @@ class DAOPTION(object):
             "ANK": {
                 "maxIters": 200,
                 "relTol": 1e-5,
+                "turbDecoupledIters": -1,
+                "turbDecoupledTol": 1e-2,
                 "handoffTolFactor": 10.0,
                 "CFL0": 5.0,
                 "CFLMin0": 1.0,

@@ -131,6 +131,7 @@ DANewtonKrylov::DANewtonKrylov(
       turbResPerVol_(turbNames.size(), 0),
       nkDict_(daOption.getAllOptions().subDict("rhoJST").subDict("NK")),
       ankDict_(daOption.getAllOptions().subDict("rhoJST").subDict("ANK")),
+      turbFrozen_(false),
       nTurb_(turbNames.size()),
       nVars_(5 + turbNames.size()),
       nCells_(mesh.nCells()),
@@ -357,6 +358,12 @@ void DANewtonKrylov::readOptions()
     ankCharTimeStepPhi_ = ankDict_.getOrDefault<scalar>("charTimeStepPhi", 0.1);
     ankMachInf_ = ankDict_.getOrDefault<scalar>("MachInf", daResidual_.machRef());
     ankKSP_ = this->readKSPOptions(ankDict_, 40, 2);
+    // turbulence decoupled ANK (Yildirim et al. 2019 Algorithm 3, ADflow's
+    // decoupled ANK) until turbDecoupledIters iterations or the relative
+    // residual turbDecoupledTol, then coupled. The default -1 runs the
+    // coupled ANK from the first iteration
+    ankTurbDecoupledIters_ = ankDict_.getOrDefault<label>("turbDecoupledIters", -1);
+    ankTurbDecoupledTol_ = ankDict_.getOrDefault<scalar>("turbDecoupledTol", 1e-3);
 
     auto printKSP = [](const KSPOptions& opt) {
         Info << "    GMRESRelTol " << opt.GMRESRelTol
@@ -371,6 +378,8 @@ void DANewtonKrylov::readOptions()
 
     Info << "ANK convergence controls:" << nl
          << "    maxIters " << ankMaxIters_ << ", relTol " << ankRelTol_ << nl
+         << "    turbDecoupledIters " << ankTurbDecoupledIters_
+         << ", turbDecoupledTol " << ankTurbDecoupledTol_ << nl
          << "Advanced ANK controls:" << nl
          << "    handoffTolFactor " << ankDict_.getOrDefault<scalar>("handoffTolFactor", 10.0) << nl
          << "    CFL0 " << ankCFL0_ << ", CFLMin0 " << ankCFLMin0_
@@ -705,7 +714,10 @@ void DANewtonKrylov::getResidualVec(Vec rVec)
         step per unit CFL (resScale_ = 1/sum(amaxSf)), scaled by WRef_, so
         that every cell has a similar weight in GMRES and the line searches.
         The turbulence residuals (rho*d(var)/dt + R = 0) are divided by rho
-        so that their pseudo-time term is the same as the flow variables'
+        so that their pseudo-time term is the same as the flow variables'.
+        If turbFrozen_ (decoupled ANK flow update), the turbulence entries are
+        zero, so the matrix-free products and the line search norms exclude
+        the turbulence and the turbulence variables are not updated
     */
     const scalarField& V = mesh_.V();
     PetscScalar* rArray;
@@ -727,7 +739,7 @@ void DANewtonKrylov::getResidualVec(Vec rVec)
         for (label t = 0; t < nTurb_; t++)
         {
             const scalar vt = turbResPerVol_[t] ? V[cellI] : 1.0;
-            rArray[i0 + 5 + t] = turbRes_[t][cellI] * vt / rho_[cellI] * s / WRef_[5 + t];
+            rArray[i0 + 5 + t] = turbFrozen_ ? 0.0 : turbRes_[t][cellI] * vt / rho_[cellI] * s / WRef_[5 + t];
         }
     }
     VecRestoreArray(rVec, &rArray);
@@ -1799,6 +1811,33 @@ scalar DANewtonKrylov::physicalityCheck()
     return returnReduce(omega, minOp<scalar>());
 }
 
+void DANewtonKrylov::solveTurbStep()
+{
+    /*
+    Description:
+        Decoupled ANK turbulence update (Yildirim et al. 2019 Algorithm 3,
+        nonlinear block Gauss-Seidel): after the flow update, solve the
+        turbulence model equations once with the flow variables frozen, using
+        the turbulence model's own implicit solve (DATurbulenceModel::correct,
+        the same update as DARhoSimpleFoam): the fvMatrix of each turbulence
+        variable, under-relaxed and solved with the solver and relaxation
+        factor of fvSolution, then bounded. It drives the same residuals as
+        ANK, NK, and the adjoint to zero. The solver variables must be at the
+        state wVec1_ (calcResidualVec(wVec1_, rVec1_) was called)
+
+    Output:
+        wVec1_, rVec1_: the state and steady residuals after the update
+    */
+
+    DATurbulenceModel& daTurb = const_cast<DATurbulenceModel&>(daModel_.getDATurbulenceModel());
+    daTurb.correct(0);
+
+    // copy the updated turbulence variables to the state vector, and compute
+    // the steady residuals at the new state
+    this->setStateVec(wVec1_, "Var2Vec");
+    this->calcResidualVec(wVec1_, rVec1_);
+}
+
 scalar DANewtonKrylov::lineSearch()
 {
     /*
@@ -1972,8 +2011,13 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
     /*
     Description:
         Approximate Newton-Krylov solver, Yildirim et al. 2019 Algorithm 3
-        and ADflow's ANKStep, with the turbulence fully coupled. Return true
-        if the final iterate is suitable for NK.
+        and ADflow's ANKStep. If turbDecoupledIters > 0, the iterations are
+        turbulence decoupled at first: the flow variables are updated with
+        the turbulence frozen, then the turbulence variables with the flow
+        frozen (solveTurbStep). After turbDecoupledIters iterations, or once
+        the relative residual is <= turbDecoupledTol (e.g., at once for a warm
+        start near convergence), the turbulence is fully coupled for the rest
+        of the solve. Return true if the final iterate is suitable for NK.
     */
 
     Info << nl << "********* Solving the flow using the approximate "
@@ -2005,6 +2049,9 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
 
     // GMRES residual history
     List<PetscReal> linResHist(ankKSP_.GMRESMaxIters + 1, 0.0);
+
+    // turbulence decoupled until the one-way switch to the coupled update below
+    bool decoupled = nTurb_ > 0 && ankTurbDecoupledIters_ > 0;
 
     const label iterStart = iter;
     if (iterStart == 0)
@@ -2038,6 +2085,15 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
         }
 
         iter = iterI;
+
+        // --- one-way switch to the turbulence coupled update after
+        // turbDecoupledIters iterations or below turbDecoupledTol (total residual)
+        if (decoupled && (iterI - iterStart > ankTurbDecoupledIters_ || resNorm <= ankTurbDecoupledTol_ * resNormRef))
+        {
+            decoupled = false;
+            Info << "ANK: switching to the turbulence coupled update at relative residual "
+                 << resNorm / resNormRef << endl;
+        }
 
         // --- adaptive PC lagging
         const bool updatePC =
@@ -2088,11 +2144,40 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
         {
             frozenSensor_.reset(new surfaceScalarField(daResidual_.calcJSTShockSensor()));
         }
+        // decoupled: update the flow variables only. With turbFrozen_, the
+        // residual vectors have zero turbulence entries, so the matrix-free
+        // products and the line search norms exclude the turbulence. The
+        // right-hand side is R_0 without its turbulence entries
+        turbFrozen_ = decoupled;
         FormFunction(this, wVec0_, rVecBase_);
         MatMFFDSetBase(dRdW_, wVec0_, rVecBase_);
 
+        Vec rhs = rVec0_;
+        if (decoupled)
+        {
+            VecDuplicate(rVec0_, &rhs);
+            VecCopy(rVec0_, rhs);
+            PetscScalar* rhsArray;
+            VecGetArray(rhs, &rhsArray);
+            for (label cellI = 0; cellI < nCells_; cellI++)
+            {
+                for (label t = 0; t < nTurb_; t++)
+                {
+                    rhsArray[nVars_ * cellI + 5 + t] = 0.0;
+                }
+            }
+            VecRestoreArray(rhs, &rhsArray);
+        }
+        // residual norm of the updated variables for the line search
+        scalar resNormLS = 0.0;
+        VecNorm(rhs, NORM_2, &resNormLS);
+
         KSPSetResidualHistory(ksp_, linResHist.begin(), linResHist.size(), PETSC_TRUE);
-        KSPSolve(ksp_, rVec0_, dWVec_);
+        KSPSolve(ksp_, rhs, dWVec_);
+        if (decoupled)
+        {
+            VecDestroy(&rhs);
+        }
         useApproxRes_ = false;
 
         PetscInt linIters = 0;
@@ -2104,6 +2189,7 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
         }
 
         // --- physicality check
+        // the decoupled flow update has no turbulence entries, so only rho and E limit its step
         lambda = this->physicalityCheck();
         if (CFL_ > CFLMin && lambda < ankStepMin_)
         {
@@ -2121,7 +2207,7 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
                 FormFunction(this, wVec1_, rVec1_);
                 scalar unsteadyNorm = 0.0;
                 VecNorm(rVec1_, NORM_2, &unsteadyNorm);
-                if (std::isfinite(unsteadyNorm) && unsteadyNorm <= ankUnsteadyLSTol_ * resNorm)
+                if (std::isfinite(unsteadyNorm) && unsteadyNorm <= ankUnsteadyLSTol_ * resNormLS)
                 {
                     LSFailed = false;
                     break;
@@ -2146,12 +2232,22 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
         {
             VecCopy(wVec0_, wVec1_);
         }
+        turbFrozen_ = false;
         this->calcResidualVec(wVec1_, rVec1_);
+
+        // decoupled: then update the turbulence with the new flow frozen
+        word solverType = "ANK";
+        if (decoupled)
+        {
+            this->solveTurbStep();
+            solverType = "DANK";
+        }
+
         VecCopy(wVec1_, wVec0_);
         VecCopy(rVec1_, rVec0_);
         VecNorm(rVec0_, NORM_2, &resNorm);
 
-        this->printConvergenceInfo(updatePC ? "*ANK" : "ANK", iterI, lambda, linRes, ankKSP_.GMRESRelTol, resNorm);
+        this->printConvergenceInfo(updatePC ? "*" + solverType : solverType, iterI, lambda, linRes, ankKSP_.GMRESRelTol, resNorm);
 
         // --- update the PC in the next iteration if the linear solve failed
         // with a lagged PC or the step was rejected
