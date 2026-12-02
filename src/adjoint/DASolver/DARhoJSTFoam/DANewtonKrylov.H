@@ -29,10 +29,10 @@
         with PETSc GMRES and a matrix-free (finite difference) Jacobian.
         R_m is the approximate residual R_1 (frozen sensor, lumped
         dissipation) in ANK and the exact residual R_0 in NK. The
-        preconditioner is an approximate Jacobian: the central Euler flux
-        Jacobian plus the lumped JST scalar dissipation, the thin layer
-        viscous Jacobian, the boundary Jacobian through the BC coefficients,
-        and the fvMatrix coefficients of the turbulence model
+        preconditioner is an approximate Jacobian: the flow blocks from
+        DAResidualRhoJSTFoam::calcApproxJacobian (next to the residual, so
+        an equation change only touches DAResidualRhoJSTFoam) and the
+        fvMatrix coefficients of the turbulence model
         (DATurbulenceModel::getFvMatrixFields).
 
         The same approximate Jacobian, transformed to the primitive adjoint

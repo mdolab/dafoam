@@ -9,6 +9,8 @@
 
 #include "DAResidualRhoJSTFoam.H"
 #include "orthogonalSnGrad.H"
+#include "emptyFvPatch.H"
+#include "cyclicFvPatch.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -191,6 +193,18 @@ void DAResidualRhoJSTFoam::calcResiduals(const dictionary& options)
 
 tmp<surfaceScalarField> DAResidualRhoJSTFoam::calcJSTShockSensor() const
 {
+    /*
+    Description:
+        JST shock sensor at the faces, nu_f = |s_N - s_P|/(s_P + s_N),
+        bounded to [0, 1]. The switch variable s is the pressure p, or the
+        entropy proxy p/rho^gamma if rhoJST.shockSensor = entropy. It scales
+        the 2nd order dissipation jst_k2*nu_f in the JST fluxes and in the
+        approximate Jacobian
+
+    Output:
+        the face sensor field (zero dimension, not oriented)
+    */
+
     // Keep the original two-cell face stencil for both sensors. ADflow's
     // viscous JST switch uses p/rho^gamma to detect entropy variations.
     tmp<volScalarField> switchField(p_);
@@ -214,6 +228,33 @@ tmp<surfaceScalarField> DAResidualRhoJSTFoam::calcJSTShockSensor() const
 
 tmp<surfaceScalarField> DAResidualRhoJSTFoam::calcJSTWeightDissipation() const
 {
+    /*
+    Description:
+        Extra 2nd order dissipation coefficient for the cells with asymmetric
+        face interpolation weights.
+
+        Why it is needed: the classic JST central flux uses the arithmetic
+        face average (w = 0.5), but OpenFOAM's linear interpolation uses the
+        distance weights w != 0.5 where the neighbour cells have different
+        sizes. The weighted central flux then adds A_P*sum_f (w_f - 0.5)*S_f
+        to the cell Jacobian (A_P: Euler flux Jacobian of the cell). This
+        term has eigenvalues of both signs, so it is unstable and gives
+        cell-to-cell oscillations where the mesh changes size quickly (e.g.,
+        snappyHexMesh tets, fine-to-coarse transitions), unless extra
+        dissipation is added there. On good meshes epsW = 0.
+
+        The weight asymmetry of a cell is a = |sum_f (w_f - 0.5)*S_f| /
+        sum_f |S_f| (zero for w = 0.5), and the face coefficient is
+        epsW = max(max(a_P, a_N) - jst_w0, 0): only the cells with a > jst_w0
+        get the extra dissipation (jst_w0 = 1 switches it off). It is added to
+        the 2nd order JST coefficient jst_k2*sensor + epsW in the fluxes and
+        in the approximate Jacobian
+
+    Output:
+        the face coefficient field epsW (zero on non-coupled boundaries,
+        which have no dissipation flux)
+    */
+
     const surfaceScalarField& w = mesh_.weights();
     const surfaceVectorField& Sf = mesh_.Sf();
     const surfaceScalarField& magSf = mesh_.magSf();
@@ -591,7 +632,12 @@ void DAResidualRhoJSTFoam::calcJSTFaceFlux(
         In the rotating zones (MRF), the central fluxes use the relative
         normal velocity Un - Vf and keep the absolute pressure work:
         rho*(Un - Vf), rhoU*(Un - Vf) + p*Sf, rhoH*(Un - Vf) + p*Vf.
-        In reverse AD, only the local Jacobian of the face fluxes is stored
+
+        The fluxes are computed face by face, instead of with OpenFOAM field
+        operations, to reduce the reverse AD tape: the field operations store
+        every intermediate field in the tape, while here the face computation
+        is wrapped in DALocalJacobian, so only the local Jacobian of the face
+        fluxes wrt the face inputs is stored.
 
     Input:
         w, wC: linear and central interpolation weights of P
@@ -678,8 +724,13 @@ void DAResidualRhoJSTFoam::calcJSTBoundaryFlux(
         Central fluxes of a non-coupled boundary face from the boundary
         values, no dissipation flux. In the MRF zones, the relative normal
         velocity Un - Vf is used as in calcJSTFaceFlux (zero on rotating
-        walls). In reverse AD, only the local Jacobian of the face fluxes is
-        stored
+        walls).
+
+        The fluxes are computed face by face, instead of with OpenFOAM field
+        operations, to reduce the reverse AD tape: the field operations store
+        every intermediate field in the tape, while here the face computation
+        is wrapped in DALocalJacobian, so only the local Jacobian of the face
+        fluxes wrt the face inputs is stored.
     */
 
     localJacobian_.start(Sf, Vf, rho, rhoU, U, p, rhoH);
@@ -930,6 +981,527 @@ void DAResidualRhoJSTFoam::updatePrimitiveFromConservative()
         rhoE_.boundaryFieldRef() == rho_.boundaryField() * (he_.boundaryField() + 0.5 * magSqr(U_.boundaryField()));
     }
 }
+
+// The approximate Jacobian is only used by DANewtonKrylov (PETSc doubles),
+// so it is only compiled in the original (non-AD) mode
+#if !defined(CODI_ADF) && !defined(CODI_ADR)
+
+void DAResidualRhoJSTFoam::eulerFluxJacobian(
+    const scalar rho,
+    const vector& m,
+    const scalar E,
+    const scalar gamma,
+    const scalar e0,
+    const vector& S,
+    JacBlock& A) const
+{
+    /*
+    Description:
+        Euler flux Jacobian A = d(F.S)/dW for the inviscid flux through the
+        face area vector S, evaluated at the cell state W = (rho, m = rhoU,
+        E = rhoE). The pressure includes the energy offset e0 = e - Cv*T
+        used by OpenFOAM's thermo:
+            p = (gamma-1)*(E - 0.5*|m|^2/rho - rho*e0)
+
+        Used by calcApproxJacobian for the inviscid part of the
+        preconditioner (DANewtonKrylov and the adjoint). The JST central flux
+        of a face is wC*F(W_P) + (1 - wC)*F(W_N), where F is the inviscid
+        (Euler) flux of the conservative equations: (m.S, m*Un + p*S,
+        (E + p)*Un). So its derivatives wrt the owner and neighbour states
+        are wC*A(W_P) and (1 - wC)*A(W_N). The dissipation and viscous terms
+        are added separately in calcApproxJacobian.
+
+    Input:
+        rho, m, E: the conservative variables of the cell
+
+        gamma, e0: the heat capacity ratio and energy offset of the cell
+
+        S: the face area vector
+
+    Output:
+        A: the 5x5 flux Jacobian
+    */
+
+    const vector u = m / rho;
+    const scalar Un = u & S;
+    const scalar q2 = magSqr(u);
+    const scalar gm1 = gamma - 1.0;
+    // pressure and its derivative wrt rho at constant m and E
+    const scalar p = gm1 * (E - 0.5 * rho * q2 - rho * e0);
+    const scalar dpdRho = gm1 * (0.5 * q2 - e0);
+    // total enthalpy
+    const scalar H = (E + p) / rho;
+
+    // continuity flux m.S
+    A[0][0] = 0.0;
+    for (label j = 0; j < 3; j++)
+    {
+        A[0][1 + j] = S[j];
+    }
+    A[0][4] = 0.0;
+
+    // momentum flux m*Un + p*S
+    for (label i = 0; i < 3; i++)
+    {
+        A[1 + i][0] = -u[i] * Un + S[i] * dpdRho;
+        for (label j = 0; j < 3; j++)
+        {
+            A[1 + i][1 + j] = u[i] * S[j] - gm1 * S[i] * u[j];
+        }
+        A[1 + i][1 + i] += Un;
+        A[1 + i][4] = gm1 * S[i];
+    }
+
+    // energy flux (E + p)*Un
+    A[4][0] = Un * (dpdRho - H);
+    for (label j = 0; j < 3; j++)
+    {
+        A[4][1 + j] = H * S[j] - gm1 * Un * u[j];
+    }
+    A[4][4] = gamma * Un;
+}
+
+void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock)
+{
+    /*
+    Description:
+        Approximate Jacobian d(R*V)/dW of the flow residuals wrt the
+        conservative variables W = (rho, rhoU, rhoE). It is the
+        preconditioner of DANewtonKrylov and the adjoint, so update it
+        together with calcResiduals when the flow equations change:
+        - inviscid: central Euler flux Jacobian with the JST scalar
+          dissipation lumped to 2nd order, eps = jst_k2*sensor + epsW +
+          jst_sigma*jst_k4 (the R_2 approximation of Yildirim et al. 2019),
+          plus the low Mach number preconditioned dissipation if jst_zeta < 1
+        - viscous: thin layer Jacobian of laplacian(muEff, U) and
+          laplacian(alphaEff, e)
+        - boundaries: chained through the BC valueInternalCoeffs (inviscid)
+          and gradientInternalCoeffs (viscous)
+        - MRF: the momentum source V*(Omega x rhoU)
+        The fields must be at the base state, and the residuals computed
+        there (BC coefficients and JST fluxes up to date).
+
+    Input:
+        addBlock(row, col, patchI, faceI, colS, blk, sign): adds sign*blk,
+        the 5x5 derivative of the residual of the local row cell wrt the
+        conservative variables of the column cell (state colS). col is a
+        local cell, or -1 for the neighbour cell across face faceI of the
+        coupled patch patchI. The caller handles the matrix indices and
+        scaling
+    */
+
+    // cell quantities
+    const volScalarField gamma(thermo_.gamma());
+    const volScalarField Cv(thermo_.Cv());
+    const volScalarField& T = thermo_.T();
+    // speed of sound, same as in the JST fluxes (without zeta)
+    const volScalarField c(sqrt(gamma / psi_));
+    // energy offset e0 = e - Cv*T of OpenFOAM's thermo
+    const volScalarField e0(he_ - Cv * T);
+    // JST shock sensor at faces for the dissipation coefficient
+    const surfaceScalarField sensor(this->calcJSTShockSensor());
+
+    const label inviscid = inviscid_;
+    const scalar jst_k2 = jst_k2_;
+    const scalar jst_k4 = jst_k4_;
+    const scalar jst_sigma = jst_sigma_;
+    const scalar jst_zeta = jst_zeta_;
+
+    // effective viscosity and thermal diffusivity (zero for inviscid flows)
+    const volScalarField muEff(
+        inviscid
+            ? volScalarField(
+                IOobject("muEffPC", mesh_.time().timeName(), mesh_),
+                mesh_,
+                dimensionedScalar("muEffPC", dimDynamicViscosity, 0.0))
+            : turbulence_.muEff()());
+    const volScalarField alphaEff(
+        inviscid
+            ? volScalarField(
+                IOobject("alphaEffPC", mesh_.time().timeName(), mesh_),
+                mesh_,
+                dimensionedScalar("alphaEffPC", dimDynamicViscosity, 0.0))
+            : turbulence_.alphaEff()());
+
+    const surfaceScalarField& w = mesh_.weights();
+    // central flux weights wC = 0.5 + zeta*(w - 0.5), as in the JST fluxes
+    const surfaceScalarField wC(jst_zeta < 1.0 ? (0.5 + jst_zeta * (w - 0.5))() : w);
+    const surfaceVectorField& Sf = mesh_.Sf();
+    const surfaceScalarField& magSf = mesh_.magSf();
+    const surfaceScalarField& deltaCoeffs = mesh_.deltaCoeffs();
+    const scalarField& V = mesh_.V();
+
+    // MRF: frame volume flux (Omega x r) & Sf, zero outside the rotating zones
+    const MRFZoneListDF& MRF = MRF_;
+    const surfaceScalarField Vf(MRF.frameFlux());
+
+    auto cellState = [&](label cellI) {
+        return CellState {
+            rho_[cellI], rhoE_[cellI], gamma[cellI], e0[cellI], c[cellI], muEff[cellI], alphaEff[cellI], p_[cellI], T[cellI], Cv[cellI], rhoU_[cellI], U_[cellI]};
+    };
+
+    // viscous flux Jacobian of one cell:
+    // D = d(cMu*U, cAlpha*e)/dW
+    auto viscousBlock = [this](const CellState& s, scalar cMu, scalar cAlpha, JacBlock& D) {
+        zeroBlock(D);
+        for (label i = 0; i < 3; i++)
+        {
+            D[1 + i][0] = -cMu * s.U[i] / s.rho;
+            D[1 + i][1 + i] = cMu / s.rho;
+            D[4][1 + i] = -cAlpha * s.U[i] / s.rho;
+        }
+        D[4][0] = cAlpha * (-s.E / sqr(s.rho) + magSqr(s.U) / s.rho);
+        D[4][4] = cAlpha / s.rho;
+    };
+
+    // derivatives of the face flux F_f (out of the owner cell) wrt the owner
+    // (P) and neighbour (N) states. vf is the MRF frame volume flux: the
+    // relative flux F - vf*W subtracts vf from the diagonal
+    auto faceJacobian = [&](
+                            scalar wf, const vector& S, scalar magS, scalar vf, scalar dCoeff, scalar eps, const CellState& sP, const CellState& sN, JacBlock& dFdWP, JacBlock& dFdWN) {
+        JacBlock AP, AN;
+        eulerFluxJacobian(sP.rho, sP.m, sP.E, sP.gamma, sP.e0, S, AP);
+        eulerFluxJacobian(sN.rho, sN.m, sN.E, sN.gamma, sN.e0, S, AN);
+
+        // scalar dissipation with the face spectral radius
+        const vector Uf = wf * sP.U + (1.0 - wf) * sN.U;
+        const scalar cf = jst_zeta * (wf * sP.c + (1.0 - wf) * sN.c);
+        const scalar diss = eps * (cf + mag((Uf & S) - vf) / magS) * magS;
+
+        // The energy difference in the JST flux is delta(rhoE + p).
+        // Differentiate pressure in the conservative variables on each side.
+        auto pressureGradient = [](const CellState& s, scalar(&dp)[5]) {
+            const scalar gm1 = s.gamma - 1.0;
+            dp[0] = gm1 * (0.5 * magSqr(s.U) - s.e0);
+            for (label j = 0; j < 3; j++)
+            {
+                dp[1 + j] = -gm1 * s.U[j];
+            }
+            dp[4] = gm1;
+        };
+        scalar dpP[5], dpN[5];
+        pressureGradient(sP, dpP);
+        pressureGradient(sN, dpN);
+        for (label k = 0; k < 5; k++)
+        {
+            for (label l = 0; l < 5; l++)
+            {
+                dFdWP[k][l] = wf * AP[k][l];
+                dFdWN[k][l] = (1.0 - wf) * AN[k][l];
+            }
+            dFdWP[k][k] += diss - wf * vf;
+            dFdWN[k][k] -= diss + (1.0 - wf) * vf;
+        }
+        for (label l = 0; l < 5; l++)
+        {
+            dFdWP[4][l] += diss * dpP[l];
+            dFdWN[4][l] -= diss * dpN[l];
+        }
+
+        // low Mach number preconditioned dissipation
+        if (jst_zeta < 1.0)
+        {
+            const scalar c2 = sqr(cf / jst_zeta);
+            const scalar gm1 = wf * sP.gamma + (1.0 - wf) * sN.gamma - 1.0;
+            const scalar e0f = wf * sP.e0 + (1.0 - wf) * sN.e0;
+            const scalar q2 = magSqr(Uf);
+            const scalar fMr = 1.0 / min(max(q2 / c2, sqr(jst_zeta)), 1.0) - 1.0;
+            const scalar r[5] = {gm1 * (0.5 * q2 - e0f), -gm1 * Uf.x(), -gm1 * Uf.y(), -gm1 * Uf.z(), gm1};
+            const scalar sv[5] = {
+                1.0 / c2, Uf.x() / c2, Uf.y() / c2, Uf.z() / c2, (e0f + 0.5 * q2) / c2 + 1.0 / gm1};
+            for (label k = 0; k < 5; k++)
+            {
+                for (label l = 0; l < 5; l++)
+                {
+                    // Chain the face pressure projection through each cell's rhoH jump.
+                    const scalar scale = diss * fMr * sv[k] / (1.0 + gm1);
+                    dFdWP[k][l] += scale * (r[l] + gm1 * dpP[l]);
+                    dFdWN[k][l] -= scale * (r[l] + gm1 * dpN[l]);
+                }
+            }
+        }
+
+        if (!inviscid)
+        {
+            const scalar cMu = (wf * sP.mu + (1.0 - wf) * sN.mu) * magS * dCoeff;
+            const scalar cAlpha = (wf * sP.alpha + (1.0 - wf) * sN.alpha) * magS * dCoeff;
+            JacBlock DP, DN;
+            viscousBlock(sP, cMu, cAlpha, DP);
+            viscousBlock(sN, cMu, cAlpha, DN);
+            for (label k = 0; k < 5; k++)
+            {
+                for (label l = 0; l < 5; l++)
+                {
+                    dFdWP[k][l] += DP[k][l];
+                    dFdWN[k][l] -= DN[k][l];
+                }
+            }
+        }
+    };
+
+    // JST dissipation coefficient with the lumped 4th order term, plus the
+    // weight dissipation of the residual
+    const surfaceScalarField epsW(this->calcJSTWeightDissipation());
+    auto dissCoeff = [&](scalar sensorf, scalar epsWf) {
+        return jst_k2 * sensorf + epsWf + jst_sigma * jst_k4;
+    };
+
+    // --- interior faces
+    const labelUList& owner = mesh_.owner();
+    const labelUList& neighbour = mesh_.neighbour();
+    forAll(owner, faceI)
+    {
+        const label P = owner[faceI];
+        const label N = neighbour[faceI];
+        const CellState sP = cellState(P);
+        const CellState sN = cellState(N);
+
+        JacBlock dFdWP, dFdWN;
+        faceJacobian(
+            wC[faceI], Sf[faceI], magSf[faceI], Vf[faceI], deltaCoeffs[faceI], dissCoeff(sensor[faceI], epsW[faceI]), sP, sN, dFdWP, dFdWN);
+
+        // F_f leaves P and enters N
+        addBlock(P, P, -1, -1, sP, dFdWP, 1.0);
+        addBlock(P, N, -1, -1, sN, dFdWN, 1.0);
+        addBlock(N, P, -1, -1, sP, dFdWP, -1.0);
+        addBlock(N, N, -1, -1, sN, dFdWN, -1.0);
+    }
+
+    // --- boundary faces
+    forAll(mesh_.boundary(), patchI)
+    {
+        const fvPatch& patch = mesh_.boundary()[patchI];
+        const labelUList& faceCells = patch.faceCells();
+
+        if (isA<emptyFvPatch>(patch) || patch.size() == 0)
+        {
+            continue;
+        }
+
+        const scalarField& wP = w.boundaryField()[patchI];
+        const vectorField& SfP = Sf.boundaryField()[patchI];
+        const scalarField& magSfP = magSf.boundaryField()[patchI];
+
+        if (patch.coupled())
+        {
+            // coupled faces (processor, cyclic) are treated as interior
+            // faces. Only the row of the local cell is added here
+            const scalarField rhoN(rho_.boundaryField()[patchI].patchNeighbourField());
+            const vectorField mN(rhoU_.boundaryField()[patchI].patchNeighbourField());
+            const scalarField EN(rhoE_.boundaryField()[patchI].patchNeighbourField());
+            const scalarField gN(gamma.boundaryField()[patchI].patchNeighbourField());
+            const scalarField e0N(e0.boundaryField()[patchI].patchNeighbourField());
+            const vectorField UN(U_.boundaryField()[patchI].patchNeighbourField());
+            const scalarField cN(c.boundaryField()[patchI].patchNeighbourField());
+            const scalarField muN(muEff.boundaryField()[patchI].patchNeighbourField());
+            const scalarField alphaN(alphaEff.boundaryField()[patchI].patchNeighbourField());
+            const scalarField pN(p_.boundaryField()[patchI].patchNeighbourField());
+            const scalarField TN(T.boundaryField()[patchI].patchNeighbourField());
+            const scalarField CvN(Cv.boundaryField()[patchI].patchNeighbourField());
+            const scalarField& dCoeffP = deltaCoeffs.boundaryField()[patchI];
+            const scalarField& sensorP = sensor.boundaryField()[patchI];
+            const scalarField& epsWP = epsW.boundaryField()[patchI];
+
+            // rotational cyclic: patchNeighbourField rotates the neighbour
+            // vectors by Tc (forwardT), so the momentum columns of the
+            // neighbour block are chained with d(Tc & m_N)/dm_N = Tc
+            tensor Tc = tensor::I;
+            if (isA<cyclicFvPatch>(patch) && !refCast<const cyclicFvPatch>(patch).parallel())
+            {
+                Tc = refCast<const cyclicFvPatch>(patch).forwardT()[0];
+            }
+
+            forAll(faceCells, faceI)
+            {
+                const label P = faceCells[faceI];
+                const CellState sP = cellState(P);
+                const CellState sN {
+                    rhoN[faceI], EN[faceI], gN[faceI], e0N[faceI], cN[faceI], muN[faceI], alphaN[faceI], pN[faceI], TN[faceI], CvN[faceI], mN[faceI], UN[faceI]};
+
+                JacBlock dFdWP, dFdWN;
+                faceJacobian(
+                    wC.boundaryField()[patchI][faceI], SfP[faceI], magSfP[faceI], Vf.boundaryField()[patchI][faceI], dCoeffP[faceI], dissCoeff(sensorP[faceI], epsWP[faceI]), sP, sN, dFdWP, dFdWN);
+
+                // neighbour block wrt the unrotated neighbour states, and the
+                // unrotated neighbour state for the adjoint dW/dW_prim
+                JacBlock dFdWNRaw;
+                for (label k = 0; k < 5; k++)
+                {
+                    dFdWNRaw[k][0] = dFdWN[k][0];
+                    dFdWNRaw[k][4] = dFdWN[k][4];
+                    for (label j = 0; j < 3; j++)
+                    {
+                        dFdWNRaw[k][1 + j] = 0.0;
+                        for (label i = 0; i < 3; i++)
+                        {
+                            dFdWNRaw[k][1 + j] += dFdWN[k][1 + i] * Tc[3 * i + j];
+                        }
+                    }
+                }
+                CellState sNRaw = sN;
+                sNRaw.m = Tc.T() & sN.m;
+                sNRaw.U = Tc.T() & sN.U;
+
+                addBlock(P, P, -1, -1, sP, dFdWP, 1.0);
+                addBlock(P, -1, patchI, faceI, sNRaw, dFdWNRaw, 1.0);
+            }
+        }
+        else
+        {
+            // physical boundaries: the boundary flux depends on the
+            // cell state through the BCs, d(p,U,T)_b/d(p,U,T)_P =
+            // valueInternalCoeffs (inviscid) and gradientInternalCoeffs
+            // (viscous). The BC coefficients were updated by the last
+            // residual evaluation at the base state. The JST residual has no
+            // dissipation through physical boundaries
+            const scalarField& rhoB = rho_.boundaryField()[patchI];
+            const vectorField& UB = U_.boundaryField()[patchI];
+            const scalarField& pB = p_.boundaryField()[patchI];
+            const scalarField& TB = T.boundaryField()[patchI];
+            const scalarField& rhoEB = rhoE_.boundaryField()[patchI];
+            const scalarField& cvB = Cv.boundaryField()[patchI];
+            const scalarField& muB = muEff.boundaryField()[patchI];
+            const scalarField& alphaB = alphaEff.boundaryField()[patchI];
+
+            const scalarField vicP(p_.boundaryField()[patchI].valueInternalCoeffs(wP));
+            const vectorField vicU(U_.boundaryField()[patchI].valueInternalCoeffs(wP));
+            const scalarField vicT(T.boundaryField()[patchI].valueInternalCoeffs(wP));
+            const vectorField gicU(U_.boundaryField()[patchI].gradientInternalCoeffs());
+            const scalarField gicT(T.boundaryField()[patchI].gradientInternalCoeffs());
+
+            forAll(faceCells, faceI)
+            {
+                const label P = faceCells[faceI];
+                const vector& S = SfP[faceI];
+                const scalar Un = UB[faceI] & S;
+                // relative normal velocity in the MRF zones (zero on rotating walls)
+                const scalar UnR = Un - Vf.boundaryField()[patchI][faceI];
+
+                // dF/d(p, Ux, Uy, Uz, T) at the boundary face (perfect gas)
+                JacBlock dFdPrim;
+                zeroBlock(dFdPrim);
+                const scalar rb = rhoB[faceI];
+                const vector& ub = UB[faceI];
+                const scalar pb = pB[faceI];
+                const scalar tb = TB[faceI];
+                const scalar Eb = rhoEB[faceI];
+                // continuity
+                dFdPrim[0][0] = rb / pb * UnR;
+                for (label j = 0; j < 3; j++)
+                {
+                    dFdPrim[0][1 + j] = rb * S[j];
+                }
+                dFdPrim[0][4] = -rb / tb * UnR;
+                // momentum
+                for (label i = 0; i < 3; i++)
+                {
+                    dFdPrim[1 + i][0] = rb / pb * ub[i] * UnR + S[i];
+                    for (label j = 0; j < 3; j++)
+                    {
+                        dFdPrim[1 + i][1 + j] = rb * ub[i] * S[j];
+                    }
+                    dFdPrim[1 + i][1 + i] += rb * UnR;
+                    dFdPrim[1 + i][4] = -rb / tb * ub[i] * UnR;
+                }
+                // energy, rhoE*UnR + p*Un
+                dFdPrim[4][0] = Eb / pb * UnR + Un;
+                for (label j = 0; j < 3; j++)
+                {
+                    dFdPrim[4][1 + j] = S[j] * (Eb + pb) + rb * UnR * ub[j];
+                }
+                dFdPrim[4][4] = UnR * (rb * cvB[faceI] - Eb / tb);
+
+                // chain rule through the BCs
+                const scalar vic[5] = {
+                    vicP[faceI],
+                    vicU[faceI].x(),
+                    vicU[faceI].y(),
+                    vicU[faceI].z(),
+                    vicT[faceI]};
+                JacBlock dFdPrimInt;
+                for (label k = 0; k < 5; k++)
+                {
+                    for (label m = 0; m < 5; m++)
+                    {
+                        dFdPrimInt[k][m] = dFdPrim[k][m] * vic[m];
+                    }
+                }
+                if (!inviscid)
+                {
+                    for (label i = 0; i < 3; i++)
+                    {
+                        dFdPrimInt[1 + i][1 + i] -= muB[faceI] * magSfP[faceI] * gicU[faceI][i];
+                    }
+                    dFdPrimInt[4][4] -= alphaB[faceI] * cvB[faceI] * magSfP[faceI] * gicT[faceI];
+                }
+
+                // d(p, U, T)_P/dW_P at the cell
+                const scalar rI = rho_[P];
+                const vector uI = rhoU_[P] / rI;
+                const scalar EI = rhoE_[P];
+                const scalar gm1 = gamma[P] - 1.0;
+                const scalar cvI = Cv[P];
+                const scalar q2 = magSqr(uI);
+                JacBlock dPrimdW;
+                zeroBlock(dPrimdW);
+                dPrimdW[0][0] = gm1 * (0.5 * q2 - e0[P]);
+                for (label j = 0; j < 3; j++)
+                {
+                    dPrimdW[0][1 + j] = -gm1 * uI[j];
+                    dPrimdW[1 + j][0] = -uI[j] / rI;
+                    dPrimdW[1 + j][1 + j] = 1.0 / rI;
+                    dPrimdW[4][1 + j] = -uI[j] / (cvI * rI);
+                }
+                dPrimdW[0][4] = gm1;
+                dPrimdW[4][0] = -(EI / rI - q2) / (cvI * rI);
+                dPrimdW[4][4] = 1.0 / (cvI * rI);
+
+                // dF/dW_P = dF/dPrim_P*dPrim/dW
+                JacBlock dFdWP;
+                for (label k = 0; k < 5; k++)
+                {
+                    for (label l = 0; l < 5; l++)
+                    {
+                        scalar val = 0.0;
+                        for (label m = 0; m < 5; m++)
+                        {
+                            val += dFdPrimInt[k][m] * dPrimdW[m][l];
+                        }
+                        dFdWP[k][l] = val;
+                    }
+                }
+
+                addBlock(P, P, -1, -1, cellState(P), dFdWP, 1.0);
+            }
+        }
+    }
+
+    // --- MRF: the momentum source V*(Omega x rhoU) of the rotating zones
+    forAll(MRF, zoneI)
+    {
+        const MRFZoneDF& zone = MRF[zoneI];
+        if (zone.cellZoneID() < 0)
+        {
+            continue;
+        }
+        // d(Omega x rhoU)/d(rhoU)
+        const vector omega = zone.Omega();
+        JacBlock rotation;
+        zeroBlock(rotation);
+        rotation[1][2] = -omega.z();
+        rotation[1][3] = omega.y();
+        rotation[2][1] = omega.z();
+        rotation[2][3] = -omega.x();
+        rotation[3][1] = -omega.y();
+        rotation[3][2] = omega.x();
+        for (const label P : mesh_.cellZones()[zone.cellZoneID()])
+        {
+            addBlock(P, P, -1, -1, cellState(P), rotation, V[P]);
+        }
+    }
+}
+
+#endif
 
 } // End namespace Foam
 

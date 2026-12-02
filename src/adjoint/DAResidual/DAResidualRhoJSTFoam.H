@@ -46,6 +46,7 @@
 #include "fluidThermo.H"
 #include "turbulentFluidThermoModel.H"
 #include "DALocalJacobian.H"
+#include <functional>
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -240,6 +241,31 @@ protected:
 
 public:
     TypeName("DARhoJSTFoam");
+
+    /// 5x5 Jacobian block, ordering: rho, rhoUx, rhoUy, rhoUz, rhoE
+    typedef scalar JacBlock[5][5];
+
+    /// set all the entries of blk to zero
+    void zeroBlock(JacBlock& blk) const
+    {
+        for (label i = 0; i < 5; i++)
+        {
+            for (label j = 0; j < 5; j++)
+            {
+                blk[i][j] = 0.0;
+            }
+        }
+    }
+
+    /// state of the cell on one side of a face, for the approximate Jacobian
+    struct CellState
+    {
+        scalar rho, E, gamma, e0, c, mu, alpha, p, T, Cv;
+        vector m, U;
+    };
+
+    /// adds sign*blk to the Jacobian, see calcApproxJacobian: (row, col, patchI, faceI, colS, blk, sign)
+    typedef std::function<void(label, label, label, label, const CellState&, const JacBlock&, scalar)> AddJacBlockFunc;
     // Constructors
 
     //- Construct from components
@@ -284,33 +310,25 @@ public:
         frozenSensorPtr_ = sensorPtr;
     }
 
-    /// \name access the JST settings (used by DANewtonKrylov for its preconditioner)
-    //@{
-    label inviscid() const
-    {
-        return inviscid_;
-    }
-    scalar jstK2() const
-    {
-        return jst_k2_;
-    }
-    scalar jstK4() const
-    {
-        return jst_k4_;
-    }
-    scalar jstSigma() const
-    {
-        return jst_sigma_;
-    }
+    /// approximate Jacobian of the flow residuals (preconditioner of DANewtonKrylov and the adjoint),
+    /// update it together with calcResiduals when the flow equations change. Non-AD mode only
+    void calcApproxJacobian(const AddJacBlockFunc& addBlock);
+
+    /// Euler flux Jacobian d(F.S)/dW at the cell state (rho, m, E), used by calcApproxJacobian
+    void eulerFluxJacobian(
+        const scalar rho,
+        const vector& m,
+        const scalar E,
+        const scalar gamma,
+        const scalar e0,
+        const vector& S,
+        JacBlock& A) const;
+
+    /// low-Mach reference (used by the ANK pseudo-time preconditioner of DANewtonKrylov)
     scalar machRef() const
     {
         return machRef_;
     }
-    scalar jstZeta() const
-    {
-        return jst_zeta_;
-    }
-    //@}
 };
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
