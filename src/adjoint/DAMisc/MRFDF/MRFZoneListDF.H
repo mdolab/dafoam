@@ -93,6 +93,10 @@ public:
         const volScalarField& rho,
         const volVectorField& U) const;
 
+    //- Return the frame volume flux (Omega x r) & Sf of all MRF zones (zero
+    //  outside the zones)
+    tmp<surfaceScalarField> frameFlux() const;
+
     //- Make the given absolute velocity relative within the MRF region
     void makeRelative(volVectorField& U) const;
 

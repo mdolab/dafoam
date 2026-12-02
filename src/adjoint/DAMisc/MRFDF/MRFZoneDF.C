@@ -286,6 +286,56 @@ void Foam::MRFZoneDF::addCoriolis(
     }
 }
 
+void Foam::MRFZoneDF::addFrameFlux(surfaceScalarField& Vf) const
+{
+    /*
+    Description:
+        Add the frame volume flux Vf = (Omega x (Cf - origin)) & Sf on the
+        internal, included (rotating wall) and excluded/coupled faces of the
+        MRF region. The relative volume flux of a face is (U_f & Sf) - Vf, so
+        the relative flux of a rotating wall with U = Omega x r is zero.
+        Used by DARhoJSTFoam, whose fluxes need Vf on every face (unlike
+        makeRelative, which sets the included faces to zero)
+
+    Example:
+        surfaceScalarField Vf(..., dimensionedScalar(dimVolume / dimTime, 0));
+        MRFZone.addFrameFlux(Vf);
+    */
+
+    if (!active_)
+    {
+        return;
+    }
+
+    const surfaceVectorField& Cf = mesh_.Cf();
+    const surfaceVectorField& Sf = mesh_.Sf();
+    const vector Omega = this->Omega();
+
+    // internal faces
+    forAll(internalFaces_, i)
+    {
+        const label facei = internalFaces_[i];
+        Vf[facei] += (Omega ^ (Cf[facei] - origin_)) & Sf[facei];
+    }
+
+    // included and excluded boundary faces
+    auto addPatchFaces = [&](const labelListList& faces) {
+        forAll(faces, patchi)
+        {
+            scalarField& VfP = Vf.boundaryFieldRef()[patchi];
+            const vectorField& CfP = Cf.boundaryField()[patchi];
+            const vectorField& SfP = Sf.boundaryField()[patchi];
+            forAll(faces[patchi], i)
+            {
+                const label patchFacei = faces[patchi][i];
+                VfP[patchFacei] += (Omega ^ (CfP[patchFacei] - origin_)) & SfP[patchFacei];
+            }
+        }
+    };
+    addPatchFaces(includedFaces_);
+    addPatchFaces(excludedFaces_);
+}
+
 void Foam::MRFZoneDF::makeRelative(volVectorField& U) const
 {
     if (cellZoneID_ == -1)

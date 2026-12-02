@@ -181,6 +181,16 @@ public:
         const volVectorField& U,
         volVectorField& ddtU) const;
 
+    //- Return the local cell zone index (-1 if the zone is inactive)
+    label cellZoneID() const
+    {
+        return cellZoneID_;
+    }
+
+    //- Add the frame volume flux (Omega x (Cf - origin)) & Sf to Vf on the
+    //  faces of the MRF region (the faces that makeRelative changes)
+    void addFrameFlux(surfaceScalarField& Vf) const;
+
     //- Make the given absolute velocity relative within the MRF region
     void makeRelative(volVectorField& U) const;
 

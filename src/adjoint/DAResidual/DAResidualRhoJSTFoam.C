@@ -41,6 +41,7 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
       he_(thermo_.he()),
       psi_(thermo_.psi()),
       turbulence_(mesh.thisDb().lookupObjectRef<compressible::turbulenceModel>("turbulenceProperties")),
+      MRF_(mesh.thisDb().lookupObject<IOMRFZoneListDF>("MRFProperties")),
       fvSource_(mesh.lookupObjectRef<volVectorField>("fvSource")),
       fvSourceEnergy_(mesh.lookupObjectRef<volScalarField>("fvSourceEnergy")),
       smallP_("smallP", dimPressure, 1e-16)
@@ -161,17 +162,26 @@ void DAResidualRhoJSTFoam::calcResiduals(const dictionary& options)
     URes_ = fvc::div(phiUp_);
     TRes_ = fvc::div(phiEp_);
 
-    // fvSource (e.g., actuator disk): momentum source and its work in the
-    // energy equation, same as DARhoSimpleFoam
+    // MRF: frame acceleration Omega x (rho*U) of the absolute momentum in
+    // the rotating zones (no energy source, it does no work)
+    if (MRF_.active())
+    {
+        URes_ += MRF_.DDt(rho_, U_);
+    }
+
+    // fvSource: momentum source and its work in the energy equation, same as
+    // DARhoSimpleFoam. It is computed by DAFvSource (e.g., actuator disk) if
+    // the fvSource dict is set; otherwise the fvSource field is used as is
+    // (zero by default, or set as a field input, e.g., for field inversion)
     if (hasFvSource_)
     {
         DAFvSource& daFvSource(const_cast<DAFvSource&>(
             mesh_.thisDb().lookupObject<DAFvSource>("DAFvSource")));
         daFvSource.calcFvSource(fvSource_);
-        fvSourceEnergy_ = fvSource_ & U_;
-        URes_ -= fvSource_;
-        TRes_ -= fvSourceEnergy_;
     }
+    fvSourceEnergy_ = fvSource_ & U_;
+    URes_ -= fvSource_;
+    TRes_ -= fvSourceEnergy_;
 
     // multiply the residuals by the cell volume unless they are listed in normalizeResiduals
     normalizeResiduals(pRes);
@@ -329,11 +339,15 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     volScalarField c("c", jst_zeta_ * sqrt(thermo_.Cp() / thermo_.Cv() * rPsi));
     const volScalarField rhoH(rhoE_ + p_);
 
+    // MRF frame volume flux (Omega x r) & Sf, zero outside the rotating zones
+    const surfaceScalarField Vf(MRF_.frameFlux());
+
 #if !defined(CODI_ADF) && !defined(CODI_ADR)
-    // local spectral radius at faces: |U_f & n| + zeta*c_f
+    // local spectral radius at faces: |U_f & n - Vf/|S|| + zeta*c_f, with the
+    // relative velocity in the rotating zones
     surfaceScalarField specR(
         "specR",
-        linearInterpolate(c) + mag(linearInterpolate(U_) & Sf) / magSf);
+        linearInterpolate(c) + mag((linearInterpolate(U_) & Sf) - Vf) / magSf);
     // specR should have no signs
     specR.setOriented(false);
 
@@ -363,7 +377,7 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
             }
         }
 
-        // amaxSf_b = |U_b & S_f| + r*c_b*|S_f|
+        // amaxSf_b = |U_b & S_f - Vf| + r*c_b*|S_f|
         forAll(mesh.boundary(), patchI)
         {
             const fvPatch& patch = mesh.boundary()[patchI];
@@ -375,12 +389,13 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
             const vectorField& SfP = Sf.boundaryField()[patchI];
             const vectorField& UP = U_.boundaryField()[patchI];
             const scalarField& cP = c.boundaryField()[patchI];
+            const scalarField& VfP = Vf.boundaryField()[patchI];
             scalarField& amaxSfP = amaxSf_.boundaryFieldRef()[patchI];
             forAll(faceCells, faceI)
             {
                 const label cellI = faceCells[faceI];
                 const scalar r = mag(bSf[cellI]) / max(bMagSf[cellI], scalar(VSMALL));
-                amaxSfP[faceI] = mag(UP[faceI] & SfP[faceI]) + r * cP[faceI] * mag(SfP[faceI]);
+                amaxSfP[faceI] = mag((UP[faceI] & SfP[faceI]) - VfP[faceI]) + r * cP[faceI] * mag(SfP[faceI]);
             }
         }
     }
@@ -491,7 +506,7 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     forAll(owner, faceI)
     {
         calcJSTFaceFlux(
-            w[faceI], wC[faceI], Sf[faceI], magSf[faceI], cellSide(owner[faceI]), cellSide(neighbour[faceI]), sensor[faceI], epsW[faceI], lowMachFace(-1, faceI), phi_[faceI], phiUp_[faceI], phiEp_[faceI]);
+            w[faceI], wC[faceI], Sf[faceI], magSf[faceI], Vf[faceI], cellSide(owner[faceI]), cellSide(neighbour[faceI]), sensor[faceI], epsW[faceI], lowMachFace(-1, faceI), phi_[faceI], phiUp_[faceI], phiEp_[faceI]);
     }
 
     // boundary faces
@@ -500,6 +515,7 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
         const fvPatch& patch = mesh.boundary()[patchI];
         const labelUList& faceCells = patch.faceCells();
         const vectorField& SfP = Sf.boundaryField()[patchI];
+        const scalarField& VfP = Vf.boundaryField()[patchI];
         scalarField& phiP = phi_.boundaryFieldRef()[patchI];
         vectorField& phiUpP = phiUp_.boundaryFieldRef()[patchI];
         scalarField& phiEpP = phiEp_.boundaryFieldRef()[patchI];
@@ -522,7 +538,7 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
                 const JSTSide N {
                     rhoN[faceI], rhoUN[faceI], UN[faceI], pN[faceI], rhoHN[faceI], cN[faceI], d2RhoN[faceI], d2RhoUN[faceI], d2RhoHN[faceI]};
                 calcJSTFaceFlux(
-                    w.boundaryField()[patchI][faceI], wC.boundaryField()[patchI][faceI], SfP[faceI], magSf.boundaryField()[patchI][faceI], cellSide(faceCells[faceI]), N, sensor.boundaryField()[patchI][faceI], epsW.boundaryField()[patchI][faceI], lowMachFace(patchI, faceI), phiP[faceI], phiUpP[faceI], phiEpP[faceI]);
+                    w.boundaryField()[patchI][faceI], wC.boundaryField()[patchI][faceI], SfP[faceI], magSf.boundaryField()[patchI][faceI], VfP[faceI], cellSide(faceCells[faceI]), N, sensor.boundaryField()[patchI][faceI], epsW.boundaryField()[patchI][faceI], lowMachFace(patchI, faceI), phiP[faceI], phiUpP[faceI], phiEpP[faceI]);
             }
         }
         else
@@ -533,6 +549,8 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
             {
                 calcJSTBoundaryFlux(
                     SfP[faceI],
+                    VfP[faceI],
+                    rho_.boundaryField()[patchI][faceI],
                     rhoU_.boundaryField()[patchI][faceI],
                     U_.boundaryField()[patchI][faceI],
                     p_.boundaryField()[patchI][faceI],
@@ -555,6 +573,7 @@ void DAResidualRhoJSTFoam::calcJSTFaceFlux(
     const scalar& wC,
     const vector& Sf,
     const scalar& magSf,
+    const scalar& Vf,
     const JSTSide& P,
     const JSTSide& N,
     const scalar& sensor,
@@ -569,11 +588,15 @@ void DAResidualRhoJSTFoam::calcJSTFaceFlux(
         JST fluxes of an internal or coupled face: the central fluxes
         F_f = wC*F_P + (1 - wC)*F_N minus the dissipation fluxes
         specR*|S|*P^-1*D, with D = eps2*(W_N - W_P) - eps4*(d2W_N - d2W_P).
+        In the rotating zones (MRF), the central fluxes use the relative
+        normal velocity Un - Vf and keep the absolute pressure work:
+        rho*(Un - Vf), rhoU*(Un - Vf) + p*Sf, rhoH*(Un - Vf) + p*Vf.
         In reverse AD, only the local Jacobian of the face fluxes is stored
 
     Input:
         w, wC: linear and central interpolation weights of P
         Sf, magSf: face area vector and its magnitude
+        Vf: MRF frame volume flux (Omega x r) & Sf, zero outside the zones
         P, N: owner and neighbour side values
         sensor, epsW: shock sensor and weight dissipation of the face
         lowMachF: face values of the low Mach number preconditioner
@@ -582,7 +605,7 @@ void DAResidualRhoJSTFoam::calcJSTFaceFlux(
         phi, phiUp, phiEp: mass, momentum, and energy fluxes of the face
     */
 
-    localJacobian_.start(w, wC, Sf, magSf, sensor, epsW, lowMachF.gamma, lowMachF.c2, lowMachF.e0);
+    localJacobian_.start(w, wC, Sf, magSf, Vf, sensor, epsW, lowMachF.gamma, lowMachF.c2, lowMachF.e0);
     P.addInputs(localJacobian_);
     N.addInputs(localJacobian_);
 
@@ -590,7 +613,7 @@ void DAResidualRhoJSTFoam::calcJSTFaceFlux(
     // specR = |U_f & n| + zeta*c_f, times |S|
     const scalar wN = 1.0 - w;
     const vector UF = w * P.U + wN * N.U;
-    const scalar specRMagSf = (w * P.c + wN * N.c) * magSf + mag(UF & Sf);
+    const scalar specRMagSf = (w * P.c + wN * N.c) * magSf + mag((UF & Sf) - Vf);
 
     // JST dissipation coefficients plus the weight dissipation. R1 lumps
     // the 4th order dissipation into the 2nd order one
@@ -626,19 +649,22 @@ void DAResidualRhoJSTFoam::calcJSTFaceFlux(
         DRhoH += fDp * (e0F + 0.5 * magSqrUF + c2F / (gammaF - 1.0));
     }
 
-    // central fluxes minus the dissipation fluxes
+    // central fluxes minus the dissipation fluxes, with the relative normal
+    // velocities UnP and UnN (Vf = 0 outside the MRF zones)
     const scalar wCN = 1.0 - wC;
-    const scalar UnP = P.U & Sf;
-    const scalar UnN = N.U & Sf;
-    phi = wC * (P.rhoU & Sf) + wCN * (N.rhoU & Sf) - specRMagSf * DRho;
+    const scalar UnP = (P.U & Sf) - Vf;
+    const scalar UnN = (N.U & Sf) - Vf;
+    phi = wC * ((P.rhoU & Sf) - P.rho * Vf) + wCN * ((N.rhoU & Sf) - N.rho * Vf) - specRMagSf * DRho;
     phiUp = wC * (P.rhoU * UnP + P.p * Sf) + wCN * (N.rhoU * UnN + N.p * Sf) - specRMagSf * DRhoU;
-    phiEp = wC * P.rhoH * UnP + wCN * N.rhoH * UnN - specRMagSf * DRhoH;
+    phiEp = wC * (P.rhoH * UnP + P.p * Vf) + wCN * (N.rhoH * UnN + N.p * Vf) - specRMagSf * DRhoH;
 
     localJacobian_.finish(phi, phiUp, phiEp);
 }
 
 void DAResidualRhoJSTFoam::calcJSTBoundaryFlux(
     const vector& Sf,
+    const scalar& Vf,
+    const scalar& rho,
     const vector& rhoU,
     const vector& U,
     const scalar& p,
@@ -650,16 +676,18 @@ void DAResidualRhoJSTFoam::calcJSTBoundaryFlux(
     /*
     Description:
         Central fluxes of a non-coupled boundary face from the boundary
-        values, no dissipation flux. In reverse AD, only the local Jacobian
-        of the face fluxes is stored
+        values, no dissipation flux. In the MRF zones, the relative normal
+        velocity Un - Vf is used as in calcJSTFaceFlux (zero on rotating
+        walls). In reverse AD, only the local Jacobian of the face fluxes is
+        stored
     */
 
-    localJacobian_.start(Sf, rhoU, U, p, rhoH);
+    localJacobian_.start(Sf, Vf, rho, rhoU, U, p, rhoH);
 
-    const scalar Un = U & Sf;
-    phi = rhoU & Sf;
-    phiUp = rhoU * Un + p * Sf;
-    phiEp = rhoH * Un;
+    const scalar UnRel = (U & Sf) - Vf;
+    phi = (rhoU & Sf) - rho * Vf;
+    phiUp = rhoU * UnRel + p * Sf;
+    phiEp = rhoH * UnRel + p * Vf;
 
     localJacobian_.finish(phi, phiUp, phiEp);
 }
@@ -859,6 +887,8 @@ void DAResidualRhoJSTFoam::correctBoundaryConditions()
         Update the boundary condition for all the states in the selected solver
     */
     U_.correctBoundaryConditions();
+    // rotating walls of the MRF zones: U = Omega x r
+    MRF_.correctBoundaryVelocity(U_);
     p_.correctBoundaryConditions();
     T_.correctBoundaryConditions();
 }
@@ -884,6 +914,7 @@ void DAResidualRhoJSTFoam::updatePrimitiveFromConservative()
         // primitive variables and their BCs from the interior W
         U_.ref() = rhoU_() / rho_();
         U_.correctBoundaryConditions();
+        MRF_.correctBoundaryVelocity(U_);
 
         he_ = rhoE_ / rho_ - 0.5 * magSqr(U_);
         he_.correctBoundaryConditions();

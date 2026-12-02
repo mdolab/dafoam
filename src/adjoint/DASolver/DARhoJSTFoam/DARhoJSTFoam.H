@@ -71,6 +71,9 @@ protected:
     /// wave speed times face area pointer
     autoPtr<surfaceScalarField> amaxSfPtr_;
 
+    /// MRF (rotating zones) pointer
+    autoPtr<IOMRFZoneListDF> MRFPtr_;
+
     /// fvSource term
     autoPtr<volVectorField> fvSourcePtr_;
 

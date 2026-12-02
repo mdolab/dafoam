@@ -16,6 +16,7 @@
 #if !defined(CODI_ADF) && !defined(CODI_ADR)
 
 #include "emptyFvPatch.H"
+#include "cyclicFvPatch.H"
 #include "IOmanip.H"
 #include <algorithm>
 #include <sstream>
@@ -1025,6 +1026,10 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
     const surfaceScalarField& deltaCoeffs = mesh_.deltaCoeffs();
     const scalarField& V = mesh_.V();
 
+    // MRF: frame volume flux (Omega x r) & Sf, zero outside the rotating zones
+    const MRFZoneListDF& MRF = mesh_.lookupObject<IOMRFZoneListDF>("MRFProperties");
+    const surfaceScalarField Vf(MRF.frameFlux());
+
     // adjoint mode: the state normalization (normalizeStates) of the
     // adjoint variables p, U, T, turbulence (NK variable order)
     scalarList sState(nVars_, 1.0);
@@ -1158,9 +1163,10 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
     };
 
     // derivatives of the face flux F_f (out of the owner cell) wrt the owner
-    // (P) and neighbour (N) states
+    // (P) and neighbour (N) states. vf is the MRF frame volume flux: the
+    // relative flux F - vf*W subtracts vf from the diagonal
     auto faceJacobian = [&](
-                            scalar wf, const vector& S, scalar magS, scalar dCoeff, scalar eps, const CellState& sP, const CellState& sN, JacBlock& dFdWP, JacBlock& dFdWN) {
+                            scalar wf, const vector& S, scalar magS, scalar vf, scalar dCoeff, scalar eps, const CellState& sP, const CellState& sN, JacBlock& dFdWP, JacBlock& dFdWN) {
         JacBlock AP, AN;
         eulerFluxJacobian(sP.rho, sP.m, sP.E, sP.gamma, sP.e0, S, AP);
         eulerFluxJacobian(sN.rho, sN.m, sN.E, sN.gamma, sN.e0, S, AN);
@@ -1168,7 +1174,7 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
         // scalar dissipation with the face spectral radius
         const vector Uf = wf * sP.U + (1.0 - wf) * sN.U;
         const scalar cf = jst_zeta * (wf * sP.c + (1.0 - wf) * sN.c);
-        const scalar diss = eps * (cf + mag(Uf & S) / magS) * magS;
+        const scalar diss = eps * (cf + mag((Uf & S) - vf) / magS) * magS;
 
         // The energy difference in the JST flux is delta(rhoE + p).
         // Differentiate pressure in the conservative variables on each side.
@@ -1191,8 +1197,8 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
                 dFdWP[k][l] = wf * AP[k][l];
                 dFdWN[k][l] = (1.0 - wf) * AN[k][l];
             }
-            dFdWP[k][k] += diss;
-            dFdWN[k][k] -= diss;
+            dFdWP[k][k] += diss - wf * vf;
+            dFdWN[k][k] -= diss + (1.0 - wf) * vf;
         }
         for (label l = 0; l < 5; l++)
         {
@@ -1260,7 +1266,7 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
 
         JacBlock dFdWP, dFdWN;
         faceJacobian(
-            wC[faceI], Sf[faceI], magSf[faceI], deltaCoeffs[faceI], dissCoeff(sensor[faceI], epsW[faceI]), sP, sN, dFdWP, dFdWN);
+            wC[faceI], Sf[faceI], magSf[faceI], Vf[faceI], deltaCoeffs[faceI], dissCoeff(sensor[faceI], epsW[faceI]), sP, sN, dFdWP, dFdWN);
 
         // F_f leaves P and enters N
         const label gP = globalCells_.toGlobal(P);
@@ -1308,6 +1314,15 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
             const scalarField& sensorP = sensor.boundaryField()[patchI];
             const scalarField& epsWP = epsW.boundaryField()[patchI];
 
+            // rotational cyclic: patchNeighbourField rotates the neighbour
+            // vectors by Tc (forwardT), so the momentum columns of the
+            // neighbour block are chained with d(Tc & m_N)/dm_N = Tc
+            tensor Tc = tensor::I;
+            if (isA<cyclicFvPatch>(patch) && !refCast<const cyclicFvPatch>(patch).parallel())
+            {
+                Tc = refCast<const cyclicFvPatch>(patch).forwardT()[0];
+            }
+
             forAll(faceCells, faceI)
             {
                 const label P = faceCells[faceI];
@@ -1317,12 +1332,32 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
 
                 JacBlock dFdWP, dFdWN;
                 faceJacobian(
-                    wC.boundaryField()[patchI][faceI], SfP[faceI], magSfP[faceI], dCoeffP[faceI], dissCoeff(sensorP[faceI], epsWP[faceI]), sP, sN, dFdWP, dFdWN);
+                    wC.boundaryField()[patchI][faceI], SfP[faceI], magSfP[faceI], Vf.boundaryField()[patchI][faceI], dCoeffP[faceI], dissCoeff(sensorP[faceI], epsWP[faceI]), sP, sN, dFdWP, dFdWN);
+
+                // neighbour block wrt the unrotated neighbour states, and the
+                // unrotated neighbour state for the adjoint dW/dW_prim
+                JacBlock dFdWNRaw;
+                for (label k = 0; k < 5; k++)
+                {
+                    dFdWNRaw[k][0] = dFdWN[k][0];
+                    dFdWNRaw[k][4] = dFdWN[k][4];
+                    for (label j = 0; j < 3; j++)
+                    {
+                        dFdWNRaw[k][1 + j] = 0.0;
+                        for (label i = 0; i < 3; i++)
+                        {
+                            dFdWNRaw[k][1 + j] += dFdWN[k][1 + i] * Tc[3 * i + j];
+                        }
+                    }
+                }
+                CellState sNRaw = sN;
+                sNRaw.m = Tc.T() & sN.m;
+                sNRaw.U = Tc.T() & sN.U;
 
                 const label gP = globalCells_.toGlobal(P);
                 addBlock(P, gP, gP, &adjIdx_[nVars_ * P], sP, dFdWP, 1.0);
                 addBlock(
-                    P, gP, nbrGlobalCells_[patchI][faceI], &nbrAdjIdx_[patchI][nVars_ * faceI], sN, dFdWN, 1.0);
+                    P, gP, nbrGlobalCells_[patchI][faceI], &nbrAdjIdx_[patchI][nVars_ * faceI], sNRaw, dFdWNRaw, 1.0);
             }
         }
         else
@@ -1354,6 +1389,8 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
                 const label P = faceCells[faceI];
                 const vector& S = SfP[faceI];
                 const scalar Un = UB[faceI] & S;
+                // relative normal velocity in the MRF zones (zero on rotating walls)
+                const scalar UnR = Un - Vf.boundaryField()[patchI][faceI];
 
                 // dF/d(p, Ux, Uy, Uz, T) at the boundary face (perfect gas)
                 JacBlock dFdPrim;
@@ -1364,30 +1401,30 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
                 const scalar tb = TB[faceI];
                 const scalar Eb = rhoEB[faceI];
                 // continuity
-                dFdPrim[0][0] = rb / pb * Un;
+                dFdPrim[0][0] = rb / pb * UnR;
                 for (label j = 0; j < 3; j++)
                 {
                     dFdPrim[0][1 + j] = rb * S[j];
                 }
-                dFdPrim[0][4] = -rb / tb * Un;
+                dFdPrim[0][4] = -rb / tb * UnR;
                 // momentum
                 for (label i = 0; i < 3; i++)
                 {
-                    dFdPrim[1 + i][0] = rb / pb * ub[i] * Un + S[i];
+                    dFdPrim[1 + i][0] = rb / pb * ub[i] * UnR + S[i];
                     for (label j = 0; j < 3; j++)
                     {
                         dFdPrim[1 + i][1 + j] = rb * ub[i] * S[j];
                     }
-                    dFdPrim[1 + i][1 + i] += rb * Un;
-                    dFdPrim[1 + i][4] = -rb / tb * ub[i] * Un;
+                    dFdPrim[1 + i][1 + i] += rb * UnR;
+                    dFdPrim[1 + i][4] = -rb / tb * ub[i] * UnR;
                 }
-                // energy
-                dFdPrim[4][0] = Eb / pb * Un + Un;
+                // energy, rhoE*UnR + p*Un
+                dFdPrim[4][0] = Eb / pb * UnR + Un;
                 for (label j = 0; j < 3; j++)
                 {
-                    dFdPrim[4][1 + j] = S[j] * (Eb + pb) + rb * Un * ub[j];
+                    dFdPrim[4][1 + j] = S[j] * (Eb + pb) + rb * UnR * ub[j];
                 }
-                dFdPrim[4][4] = Un * (rb * cvB[faceI] - Eb / tb);
+                dFdPrim[4][4] = UnR * (rb * cvB[faceI] - Eb / tb);
 
                 // chain rule through the BCs
                 const scalar vic[5] = {
@@ -1452,6 +1489,31 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
                 const label gP = globalCells_.toGlobal(P);
                 addBlock(P, gP, gP, &adjIdx_[nVars_ * P], cellState(P), dFdWP, 1.0);
             }
+        }
+    }
+
+    // --- MRF: the momentum source V*(Omega x rhoU) of the rotating zones
+    forAll(MRF, zoneI)
+    {
+        const MRFZoneDF& zone = MRF[zoneI];
+        if (zone.cellZoneID() < 0)
+        {
+            continue;
+        }
+        // d(Omega x rhoU)/d(rhoU)
+        const vector omega = zone.Omega();
+        JacBlock rotation;
+        zeroBlock(rotation);
+        rotation[1][2] = -omega.z();
+        rotation[1][3] = omega.y();
+        rotation[2][1] = omega.z();
+        rotation[2][3] = -omega.x();
+        rotation[3][1] = -omega.y();
+        rotation[3][2] = omega.x();
+        for (const label P : mesh_.cellZones()[zone.cellZoneID()])
+        {
+            const label gP = globalCells_.toGlobal(P);
+            addBlock(P, gP, gP, &adjIdx_[nVars_ * P], cellState(P), rotation, V[P]);
         }
     }
 

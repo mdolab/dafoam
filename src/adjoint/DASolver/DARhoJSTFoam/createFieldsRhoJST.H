@@ -36,6 +36,11 @@ UPtr_.reset(
         mesh));
 volVectorField& U = UPtr_();
 
+// rotating zones (MRF) from constant/MRFProperties (inactive if absent). Set
+// the rotating wall velocities before computing the conservative variables
+MRFPtr_.reset(new IOMRFZoneListDF(mesh));
+MRFPtr_->correctBoundaryVelocity(U);
+
 // conservative variables
 rhoPtr_.reset(
     new volScalarField(

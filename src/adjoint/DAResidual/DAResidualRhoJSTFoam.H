@@ -18,6 +18,13 @@
         R(W) = div(F_conv) - viscous terms, per unit volume (multiplied by
         the cell volume unless listed in the normalizeResiduals option).
 
+        Rotating zones (MRF, constant/MRFProperties) use the absolute velocity
+        formulation of DARhoSimpleFoam and DATurboFoam: the conservative
+        variables are transported by the relative face flux (U_f & Sf) - Vf,
+        with the frame volume flux Vf = (Omega x r) & Sf, the energy flux
+        keeps the absolute pressure work p*(U_f & Sf), and the momentum
+        equation has the source Omega x (rho*U).
+
         The same residual is used by:
         - the reverse-mode AD adjoint (calcResiduals after
           correctBoundaryConditions and updateIntermediateVariables, which
@@ -89,6 +96,9 @@ protected:
 
     /// OpenFOAM turbulence model for muEff and alphaEff
     compressible::turbulenceModel& turbulence_;
+
+    /// rotating zones (MRF) from constant/MRFProperties
+    const IOMRFZoneListDF& MRF_;
 
     /// fvSource term (momentum source per unit volume, from DAFvSource)
     volVectorField& fvSource_;
@@ -180,6 +190,7 @@ protected:
         const scalar& wC,
         const vector& Sf,
         const scalar& magSf,
+        const scalar& Vf,
         const JSTSide& P,
         const JSTSide& N,
         const scalar& sensor,
@@ -192,6 +203,8 @@ protected:
     /// central fluxes of a non-coupled boundary face from the boundary values (no dissipation)
     void calcJSTBoundaryFlux(
         const vector& Sf,
+        const scalar& Vf,
+        const scalar& rho,
         const vector& rhoU,
         const vector& U,
         const scalar& p,
