@@ -44,6 +44,16 @@
         Options are read from the rhoJST DAOption: the ANK and NK
         dicts, see readOptions for all options and their defaults.
 
+        Unsteady (rhoJST.unsteady): dual time stepping. advanceTime stores the
+        conservative states of the old time levels, and getResidualVec adds the
+        physical time term V*(c0*W + c1*W^n + c2*W^(n-1))/dt (BDF1 for the
+        first step, then BDF2) to the residuals, so ANK and NK converge the
+        unsteady residuals in pseudo time. Its diagonal c0*V/dt is added to the
+        preconditioner. The turbulence variables use rho*var.
+        Restart: writeOldTime writes W^(n-1) as rho_0, rhoU_0, rhoE_0, <turb>_0
+        next to the fields; if the start folder has them, the first step reads
+        them and uses BDF2, otherwise BDF1. The time step must be the same.
+
         NOTE: this class is only compiled in the original (non-AD) mode. The
         primal solution is always computed by the non-AD solver.
 
@@ -184,6 +194,18 @@ private:
     /// if true (decoupled ANK flow update), getResidualVec sets the turbulence entries to zero
     bool turbFrozen_;
 
+    /// \name unsteady (dual time stepping, rhoJST.unsteady): the physical time term
+    /// V*(c0*W + c1*W^n + c2*W^(n-1))/dt is added to the residuals, BDF1 for the first step, then BDF2
+    //@{
+    bool unsteady_;
+    scalar dtPhys_;
+    FixedList<scalar, 3> bdfCoeffs_;
+    /// number of physical time steps taken (advanceTime calls)
+    label nTimeSteps_;
+    /// unscaled conservative states (rho, rhoU, rhoE, rho*turbulence) at time n and n-1, nVars_ per cell
+    scalarField wOld_, wOldOld_;
+    //@}
+
     /// number of turbulence variables
     const label nTurb_;
 
@@ -291,7 +313,14 @@ private:
     /// copy between the solver variables and a scaled PETSc vec: "Var2Vec" or "Vec2Var"
     void setStateVec(Vec wVec, const word option);
 
-    /// copy the scaled residuals R*V*resScale_/WRef to rVec
+    /// unscaled conservative state k (rho, rhoU, rhoE, rho*turbulence) of a cell from the current fields
+    scalar cellConsState(const label cellI, const label k) const;
+
+    /// unsteady restart: read the old time level W^(n-1) (rho_0, rhoU_0, rhoE_0, <turb>_0) of the current time
+    /// folder into wOld_. Return false (nothing read) if any of these files is missing
+    bool readOldTime();
+
+    /// copy the scaled residuals R*V*resScale_/WRef to rVec (plus the physical time term if unsteady)
     void getResidualVec(Vec rVec);
 
     /// given the scaled states wVec, compute the scaled residuals rVec
@@ -379,6 +408,15 @@ public:
     /// relResNorm: the final residual norm relative to resNormRef
     /// Return the number of nonlinear iterations
     label solve(scalar& resNormRef, scalar& relResNorm);
+
+    /// unsteady: start a new physical time step of size deltaT from the current fields. The current conservative
+    /// states become time level n (the old n becomes n-1). The first step uses BDF1, later steps BDF2
+    /// firstStep: true for the first step of a time integration (BDF1, no old time levels from a previous run)
+    void advanceTime(const scalar deltaT, const bool firstStep);
+
+    /// unsteady: write the old time level W^(n-1) to the current time folder as rho_0, rhoU_0, rhoE_0, <turb>_0
+    /// so that a restart from this folder uses BDF2 from its first step. Call after the step converged
+    void writeOldTime() const;
 
     /// assemble the adjoint preconditioner [dR/dW]^T (DAFoam states and residuals) at the current fields.
     /// The residuals must be computed at the current state first. adjPCMat must be created (MatCreate) but not sized

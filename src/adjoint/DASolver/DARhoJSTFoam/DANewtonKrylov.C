@@ -62,6 +62,12 @@ DANewtonKrylov::DANewtonKrylov(
       nkDict_(daOption.getAllOptions().subDict("rhoJST").subDict("NK")),
       ankDict_(daOption.getAllOptions().subDict("rhoJST").subDict("ANK")),
       turbFrozen_(false),
+      unsteady_(daOption.getAllOptions().subDict("rhoJST").subDict("unsteady").getOrDefault<label>("active", 0)),
+      dtPhys_(1.0),
+      bdfCoeffs_(0.0),
+      nTimeSteps_(0),
+      wOld_(),
+      wOldOld_(),
       nTurb_(turbNames.size()),
       nVars_(5 + turbNames.size()),
       nCells_(mesh.nCells()),
@@ -474,6 +480,11 @@ void DANewtonKrylov::calcWRef()
             nkDict_.getOrDefault<scalar>(name + "Ref", defaultRef));
     }
 
+    // unsteady: not printed at every time step to keep the log compact
+    if (unsteady_)
+    {
+        return;
+    }
     Info << "NK state scaling (rho, rhoU, rhoE";
     forAll(turbNames_, idxI)
     {
@@ -636,6 +647,29 @@ void DANewtonKrylov::setStateVec(Vec wVec, const word option)
     }
 }
 
+scalar DANewtonKrylov::cellConsState(const label cellI, const label k) const
+{
+    /*
+    Description:
+        Unsteady: the unscaled conservative state k of a cell from the current fields, in the NK variable order:
+        rho, rhoU (3), rhoE, rho*turbulence. The turbulence variables are multiplied by rho because the
+        turbulence residuals are in the conservative form d(rho*var)/dt + div(rho*phi*var) + ...
+    */
+    if (k == 0)
+    {
+        return rho_[cellI];
+    }
+    else if (k < 4)
+    {
+        return rhoU_[cellI][k - 1];
+    }
+    else if (k == 4)
+    {
+        return rhoE_[cellI];
+    }
+    return rho_[cellI] * turbVars_[k - 5][cellI];
+}
+
 void DANewtonKrylov::getResidualVec(Vec rVec)
 {
     /*
@@ -670,6 +704,25 @@ void DANewtonKrylov::getResidualVec(Vec rVec)
         {
             const scalar vt = turbResPerVol_[t] ? V[cellI] : 1.0;
             rArray[i0 + 5 + t] = turbFrozen_ ? 0.0 : turbRes_[t][cellI] * vt / rho_[cellI] * s / WRef_[5 + t];
+        }
+
+        // unsteady: add the physical time term V*(c0*W + c1*W^n + c2*W^(n-1))/dt (BDF1 or BDF2) with the same
+        // scaling as the residuals. The turbulence rows are divided by rho as above
+        if (unsteady_ && nTimeSteps_ > 0)
+        {
+            for (label k = 0; k < nVars_; k++)
+            {
+                if (k >= 5 && turbFrozen_)
+                {
+                    continue;
+                }
+                const scalar dWdt =
+                    (bdfCoeffs_[0] * this->cellConsState(cellI, k) + bdfCoeffs_[1] * wOld_[i0 + k]
+                     + bdfCoeffs_[2] * wOldOld_[i0 + k])
+                    / dtPhys_;
+                const scalar rhoDiv = k >= 5 ? rho_[cellI] : 1.0;
+                rArray[i0 + k] += V[cellI] * dWdt / rhoDiv * s / WRef_[k];
+            }
         }
     }
     VecRestoreArray(rVec, &rArray);
@@ -1154,6 +1207,27 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
     {
         MatDiagonalSet(dRdWPC_, dTInv_, ADD_VALUES);
     }
+
+    // unsteady: the diagonal of the physical time term, d(scaled residual)/d(scaled state) = c0*V*resScale_/dt
+    // for all variables (the WRef_ scaling and the 1/rho of the turbulence rows cancel)
+    if (unsteady_ && nTimeSteps_ > 0)
+    {
+        Vec dtPhysDiag;
+        VecDuplicate(dTInv_, &dtPhysDiag);
+        PetscScalar* diagArray;
+        VecGetArray(dtPhysDiag, &diagArray);
+        forAll(rho_, cellI)
+        {
+            const scalar val = bdfCoeffs_[0] * V[cellI] * resScale_[cellI] / dtPhys_;
+            for (label k = 0; k < nVars_; k++)
+            {
+                diagArray[nVars_ * cellI + k] = val;
+            }
+        }
+        VecRestoreArray(dtPhysDiag, &diagArray);
+        MatDiagonalSet(dRdWPC_, dtPhysDiag, ADD_VALUES);
+        VecDestroy(&dtPhysDiag);
+    }
 }
 
 void DANewtonKrylov::createKSP(const KSPOptions& opt)
@@ -1578,14 +1652,22 @@ void DANewtonKrylov::printConvergenceInfo(
     }
     column("Res-All", sci(totalResNorm, 3));
     column("ExecTime", sci(mesh_.time().elapsedCpuTime(), 3));
-    Info << headings.str().c_str() << nl << values.str().c_str() << endl;
+    // unsteady (compact log): the headings only with the Init row of each time step
+    if (!unsteady_ || iterI == 0)
+    {
+        Info << headings.str().c_str() << endl;
+    }
+    Info << values.str().c_str() << endl;
 
     if (iterCallback_)
     {
         iterCallback_(iterI);
     }
 
-    Info << endl;
+    if (!unsteady_)
+    {
+        Info << endl;
+    }
 }
 
 bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool warmStart)
@@ -1602,8 +1684,11 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
         of the solve. Return true if the final iterate is suitable for NK.
     */
 
-    Info << nl << "********* Solving the flow using the approximate "
-         << "Newton-Krylov (ANK) solver *********" << nl << endl;
+    if (!unsteady_)
+    {
+        Info << nl << "********* Solving the flow using the approximate "
+             << "Newton-Krylov (ANK) solver *********" << nl << endl;
+    }
 
     // characteristic time stepping in ANK only
     useCTS_ = daResidual_.machRef() > 0;
@@ -1618,7 +1703,7 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
     // Resume the pseudo-time scale learned by ANK together with the converged flow.
     // Resetting only the CFL restarts a low-CFL transient after each design change.
     CFL_ = warmStart ? min(lastConvergedANKCFL_, ankCFLLimit_) : ankCFL0_;
-    if (warmStart)
+    if (warmStart && !unsteady_)
     {
         Info << "Resuming ANK at the last converged CFL " << CFL_ << endl;
     }
@@ -1633,7 +1718,8 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
     List<PetscReal> linResHist(ankKSP_.GMRESMaxIters + 1, 0.0);
 
     // turbulence decoupled until the one-way switch to the coupled update below
-    bool decoupled = nTurb_ > 0 && ankTurbDecoupledIters_ > 0;
+    // unsteady: always coupled, because the decoupled turbulence update (solveTurbStep) has no physical time term
+    bool decoupled = nTurb_ > 0 && ankTurbDecoupledIters_ > 0 && !unsteady_;
 
     const label iterStart = iter;
     if (iterStart == 0)
@@ -1661,8 +1747,11 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
             {
                 CFL_ = max(CFL_, min(ankCFLLimit_, CFLMinBase * Foam::pow(resNormRef / max(resNorm, VSMALL), ankCFLExponent_)));
             }
-            Info << "ANK: relative tolerance " << resNorm / resNormRef
-                 << " <= relTol " << ankRelTol_ << ". ANK completed!" << endl;
+            if (!unsteady_)
+            {
+                Info << "ANK: relative tolerance " << resNorm / resNormRef
+                     << " <= relTol " << ankRelTol_ << ". ANK completed!" << endl;
+            }
             break;
         }
 
@@ -1875,8 +1964,11 @@ void DANewtonKrylov::solveNK(
         PCLag iterations and the CFL ramped up to CFLMax
     */
 
-    Info << nl << "********* Solving the flow using the Newton-Krylov (NK) "
-         << "solver *********" << nl << endl;
+    if (!unsteady_)
+    {
+        Info << nl << "********* Solving the flow using the Newton-Krylov (NK) "
+             << "solver *********" << nl << endl;
+    }
 
     // base states and residuals, then freeze the BC flux at the NK
     // starting state for all the NK iterations. Updating it at every
@@ -1910,14 +2002,20 @@ void DANewtonKrylov::solveNK(
 
         if (resNorm < nkAbsTol_)
         {
-            Info << "NK: absolute tolerance " << resNorm << " < absTol "
-                 << nkAbsTol_ << ". NK completed!" << endl;
+            if (!unsteady_)
+            {
+                Info << "NK: absolute tolerance " << resNorm << " < absTol "
+                     << nkAbsTol_ << ". NK completed!" << endl;
+            }
             break;
         }
         if (resNorm / resNormRef < nkRelTol_)
         {
-            Info << "NK: relative tolerance " << resNorm / resNormRef
-                 << " < relTol " << nkRelTol_ << ". NK completed!" << endl;
+            if (!unsteady_)
+            {
+                Info << "NK: relative tolerance " << resNorm / resNormRef
+                     << " < relTol " << nkRelTol_ << ". NK completed!" << endl;
+            }
             break;
         }
 
@@ -2070,16 +2168,24 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     if (firstPrimal)
     {
         resNormRef = max(resNormInit, VSMALL);
-        lastConvergedANKCFL_ = 0.0;
-        Info << "A double exclamation mark before LinRes indicates a missed GMRES relative tolerance." << endl;
+        // unsteady: each time step uses its own initial residual as the reference, but the ANK CFL carries over
+        // from the previous time step (except for the first step)
+        if (!unsteady_ || nTimeSteps_ <= 1)
+        {
+            lastConvergedANKCFL_ = 0.0;
+            Info << "A double exclamation mark before LinRes indicates a missed GMRES relative tolerance." << endl;
+        }
     }
-    Info << "DANewtonKrylov: initial residual norm " << resNormInit
-         << ", reference residual norm " << resNormRef << endl;
+    if (!unsteady_)
+    {
+        Info << "DANewtonKrylov: initial residual norm " << resNormInit
+             << ", reference residual norm " << resNormRef << endl;
+    }
 
     label iter = 0;
 
     // NK inherits the final ANK state and CFL when the handoff criteria are met.
-    const bool resumeANK = !firstPrimal && !nkActive && lastConvergedANKCFL_ > 0;
+    const bool resumeANK = (!firstPrimal || unsteady_) && !nkActive && lastConvergedANKCFL_ > 0;
     const bool readyForNK = this->solveANK(resNormRef, iter, resumeANK);
     if (nkActive && !readyForNK)
     {
@@ -2108,6 +2214,197 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     this->destroyPETScObjects();
 
     return iter;
+}
+
+void DANewtonKrylov::advanceTime(const scalar deltaT, const bool firstStep)
+{
+    /*
+    Description:
+        Unsteady (dual time stepping): start a new physical time step. The current conservative states become
+        time level n and the old level n becomes n-1. The first step uses BDF1 (backward Euler), unless the
+        start folder has the old time level (readOldTime, restart), the later steps the second order backward
+        scheme (BDF2, constant deltaT):
+            BDF1: dW/dt = (W - W^n)/dt
+            BDF2: dW/dt = (1.5*W - 2*W^n + 0.5*W^(n-1))/dt
+        The fields must be at the converged state of the previous step (or the initial state).
+
+    Input:
+        deltaT: the physical time step
+        firstStep: true for the first step of a time integration
+
+    Example:
+        for each time step: advanceTime(dt, step == 1); then solve(resNormRef, relResNorm)
+    */
+
+    const label nStates = nVars_ * nCells_;
+    if (wOld_.size() != nStates)
+    {
+        wOld_.setSize(nStates, 0.0);
+        wOldOld_.setSize(nStates, 0.0);
+    }
+    if (firstStep)
+    {
+        nTimeSteps_ = 0;
+        // restart: if the start folder has the old time level (written by writeOldTime), load W^(n-1) into wOld_;
+        // the shift below moves it to wOldOld_ and nTimeSteps_ = 2 gives BDF2 from the first step
+        if (this->readOldTime())
+        {
+            nTimeSteps_ = 1;
+            Info << "Unsteady restart: old time level read, BDF2 from the first step" << endl;
+        }
+        else
+        {
+            Info << "Unsteady: no old time level found, BDF1 for the first step" << endl;
+        }
+    }
+
+    // shift the time levels: n -> n-1, current -> n
+    wOldOld_ = wOld_;
+    forAll(rho_, cellI)
+    {
+        for (label k = 0; k < nVars_; k++)
+        {
+            wOld_[nVars_ * cellI + k] = this->cellConsState(cellI, k);
+        }
+    }
+
+    nTimeSteps_++;
+    dtPhys_ = deltaT;
+    if (nTimeSteps_ == 1)
+    {
+        bdfCoeffs_[0] = 1.0;
+        bdfCoeffs_[1] = -1.0;
+        bdfCoeffs_[2] = 0.0;
+    }
+    else
+    {
+        bdfCoeffs_[0] = 1.5;
+        bdfCoeffs_[1] = -2.0;
+        bdfCoeffs_[2] = 0.5;
+    }
+}
+
+void DANewtonKrylov::writeOldTime() const
+{
+    /*
+    Description:
+        Unsteady restart: write the old time level W^(n-1) (wOld_ after step n converged) to the current time
+        folder, as OpenFOAM's _0 fields: rho_0, rhoU_0, rhoE_0 (conservative) and <turb>_0 (the turbulence
+        variable itself, i.e., (rho*var)/rho). readOldTime reads them back when a run starts from this folder.
+        The fields have calculated patches (only the cell values are used).
+
+    Example:
+        after the step converged, at the write steps: writeOldTime(); runTime.writeNow();
+    */
+
+    const word timeName = mesh_.time().timeName();
+
+    // temporary (unregistered) fields filled with the cell values of wOld_
+    volScalarField rho0(
+        IOobject("rho_0", timeName, mesh_, IOobject::NO_READ, IOobject::NO_WRITE, false),
+        mesh_,
+        dimensionedScalar(rho_.dimensions(), Zero),
+        calculatedFvPatchScalarField::typeName);
+    volVectorField rhoU0(
+        IOobject("rhoU_0", timeName, mesh_, IOobject::NO_READ, IOobject::NO_WRITE, false),
+        mesh_,
+        dimensionedVector(rhoU_.dimensions(), Zero),
+        calculatedFvPatchVectorField::typeName);
+    volScalarField rhoE0(
+        IOobject("rhoE_0", timeName, mesh_, IOobject::NO_READ, IOobject::NO_WRITE, false),
+        mesh_,
+        dimensionedScalar(rhoE_.dimensions(), Zero),
+        calculatedFvPatchScalarField::typeName);
+    forAll(rho0, cellI)
+    {
+        const label i0 = nVars_ * cellI;
+        rho0[cellI] = wOld_[i0];
+        for (label d = 0; d < 3; d++)
+        {
+            rhoU0[cellI][d] = wOld_[i0 + 1 + d];
+        }
+        rhoE0[cellI] = wOld_[i0 + 4];
+    }
+    rho0.write();
+    rhoU0.write();
+    rhoE0.write();
+
+    // turbulence variables: wOld_ stores rho*var
+    forAll(turbVars_, t)
+    {
+        volScalarField turb0(
+            IOobject(turbNames_[t] + "_0", timeName, mesh_, IOobject::NO_READ, IOobject::NO_WRITE, false),
+            mesh_,
+            dimensionedScalar(turbVars_[t].dimensions(), Zero),
+            calculatedFvPatchScalarField::typeName);
+        forAll(turb0, cellI)
+        {
+            turb0[cellI] = wOld_[nVars_ * cellI + 5 + t] / rho0[cellI];
+        }
+        turb0.write();
+    }
+}
+
+bool DANewtonKrylov::readOldTime()
+{
+    /*
+    Description:
+        Unsteady restart: read the old time level W^(n-1) written by writeOldTime (rho_0, rhoU_0, rhoE_0,
+        <turb>_0) from the current time folder (the start time) into wOld_ (turbulence: rho_0*<turb>_0).
+        The time step must be the same as in the run that wrote them.
+
+    Output:
+        Return true if all the files exist (checked on all processors) and were read, false otherwise
+        (wOld_ unchanged, the first step then uses BDF1)
+
+    Example:
+        in advanceTime for the first step: if (readOldTime()) nTimeSteps_ = 1;
+    */
+
+    // all the old time fields must exist on all processors
+    label found = DAUtility::isFieldReadable(mesh_, "rho_0", "volScalarField")
+        * DAUtility::isFieldReadable(mesh_, "rhoU_0", "volVectorField")
+        * DAUtility::isFieldReadable(mesh_, "rhoE_0", "volScalarField");
+    forAll(turbNames_, t)
+    {
+        found *= DAUtility::isFieldReadable(mesh_, turbNames_[t] + "_0", "volScalarField");
+    }
+    reduce(found, minOp<label>());
+    if (!found)
+    {
+        return false;
+    }
+
+    const word timeName = mesh_.time().timeName();
+    const volScalarField rho0(
+        IOobject("rho_0", timeName, mesh_, IOobject::MUST_READ, IOobject::NO_WRITE, false), mesh_);
+    const volVectorField rhoU0(
+        IOobject("rhoU_0", timeName, mesh_, IOobject::MUST_READ, IOobject::NO_WRITE, false), mesh_);
+    const volScalarField rhoE0(
+        IOobject("rhoE_0", timeName, mesh_, IOobject::MUST_READ, IOobject::NO_WRITE, false), mesh_);
+    forAll(rho0, cellI)
+    {
+        const label i0 = nVars_ * cellI;
+        wOld_[i0] = rho0[cellI];
+        for (label d = 0; d < 3; d++)
+        {
+            wOld_[i0 + 1 + d] = rhoU0[cellI][d];
+        }
+        wOld_[i0 + 4] = rhoE0[cellI];
+    }
+
+    // turbulence variables: the conservative state is rho*var
+    forAll(turbNames_, t)
+    {
+        const volScalarField turb0(
+            IOobject(turbNames_[t] + "_0", timeName, mesh_, IOobject::MUST_READ, IOobject::NO_WRITE, false), mesh_);
+        forAll(turb0, cellI)
+        {
+            wOld_[nVars_ * cellI + 5 + t] = rho0[cellI] * turb0[cellI];
+        }
+    }
+
+    return true;
 }
 
 void DANewtonKrylov::calcAdjointPCMat(Mat adjPCMat)

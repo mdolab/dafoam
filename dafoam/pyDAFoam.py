@@ -537,6 +537,13 @@ class DAOPTION(object):
         # DARhoJSTFoam runs ANK first, followed by NK when enabled.
         #
         # Flow and JST settings
+        #   unsteady: Time-accurate primal with dual time stepping and the second order backward time derivative
+        #     (backward Euler for the first step). Each time step runs ANK (and NK if active) until their relTol,
+        #     relative to the initial residual of that step (e.g., ANK.relTol 1e-4). Keep ddtSchemes steadyState.
+        #     The time controls below are used instead of system/controlDict. The unsteady adjoint is not supported.
+        #     active: Set True to run unsteady.
+        #     deltaT, endTime: The physical time step and end time in seconds (required when active).
+        #     writeInterval: Write the fields every writeInterval time steps (and at the last step).
         #   lowMach: Enable for low-Mach flows (e.g., Ma < 0.3) when standard JST dissipation is too strong.
         #   MachRef: Required with lowMach=True. Set it to the inlet or freestream Mach number.
         #   shockSensor: Use "pressure" for pressure jumps or "entropy" for variations in p/rho^gamma.
@@ -598,6 +605,12 @@ class DAOPTION(object):
         #     if it is poorly scaled. Defaults are 1000 * mean(mu/rho), 0.01 * (mean(|rhoU|)/mean(rho))**2,
         #     and max(omega), respectively. If specified in both stages, the ANK value takes precedence.
         self.rhoJST = {
+            "unsteady": {
+                "active": False,
+                "deltaT": -1.0,
+                "endTime": -1.0,
+                "writeInterval": 100,
+            },
             "lowMach": False,
             "MachRef": -1.0,
             "shockSensor": "pressure",
@@ -2283,7 +2296,7 @@ class PYDAFOAM(object):
             if isinstance(value, dict):
                 for subKey in value:
                     # no need to set self.options[name][0] since it has the right type
-                    if name == "rhoJST" and subKey in ("jst_coeffs", "ANK", "NK", "stateBounds"):
+                    if name == "rhoJST" and subKey in ("unsteady", "jst_coeffs", "ANK", "NK", "stateBounds"):
                         # Keep defaults when a case overrides individual coefficients or solver controls.
                         self.options[name][1][subKey].update(value[subKey])
                     else:

@@ -18,6 +18,15 @@
         jst_sigma, jst_w0), stage options in rhoJST.ANK
         and rhoJST.NK. NK is disabled by default.
 
+        Unsteady (rhoJST.unsteady.active = True, primal only): dual time
+        stepping. All time controls are in rhoJST.unsteady (deltaT, endTime,
+        writeInterval in time steps), not in system/controlDict. Each time step
+        converges the unsteady residuals (the steady residuals plus the second
+        order backward time derivative, BDF1 at the first step) with ANK/NK,
+        with the ANK/NK relTol relative to the initial residual of that step.
+        ddtSchemes must stay steadyState because DANewtonKrylov adds the time
+        derivative itself.
+
 \*---------------------------------------------------------------------------*/
 
 #ifndef DARhoJSTFoam_H
@@ -94,6 +103,15 @@ protected:
 
     /// the reference residual norm of DANewtonKrylov, set by the first (cold start) primal solution
     scalar nkResNormRef_ = -1.0;
+
+    /// unsteady (rhoJST.unsteady.active): dual time stepping with BDF2, see solveUnsteady
+    label unsteady_ = 0;
+
+    /// unsteady: write the fields every writeInterval time steps (rhoJST.unsteady.writeInterval)
+    label writeInterval_ = 1;
+
+    /// run the unsteady primal: one ANK/NK solve of the unsteady residuals per physical time step
+    label solveUnsteady();
 
 public:
     TypeName("DARhoJSTFoam");
