@@ -27,6 +27,8 @@ daOptions = {
     "primalMinResTol": 1e-10,
     "primalMinResTolDiff": 1e10,
     "maxCorrectBCCalls": 20,
+    # The reference shape sensitivities use a single mesh-coordinate adjoint pass.
+    "nXvADBatches": 1,
     "function": {
         "VMS": {
             "type": "vonMisesStressKS",

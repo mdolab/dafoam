@@ -34,6 +34,7 @@
 #define DASpalartAllmaras_H
 
 #include "DATurbulenceModel.H"
+#include "DALocalJacobian.H"
 #include "addToRunTimeSelectionTable.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -78,6 +79,12 @@ protected:
         const volScalarField& fv1) const;
 
     tmp<volScalarField> fw(const volScalarField& Stilda) const;
+
+    /// compute Stilda and fw of the cells from grad(U), with one local Jacobian per cell in reverse AD
+    void calcStildaFw(
+        const volTensorField& gradU,
+        volScalarField::Internal& Stilda,
+        volScalarField::Internal& fw) const;
 
     //@}
 
@@ -144,12 +151,25 @@ public:
     /// solve the residual equations and update the state
     virtual void correct(label printToScreen);
 
+    /// return the (relaxed) fvMatrix of nuTilda with the div(pc) scheme for the preconditioner
+    tmp<fvScalarMatrix> nuTildaPCEqn(const word varName);
+
     /// return the diag(), upper(), and lower() scalarFields from the turbulence model's fvMatrix
     virtual void getFvMatrixFields(
         const word varName,
         scalarField& diag,
         scalarField& upper,
         scalarField& lower);
+
+    /// return the boundaryCoeffs of the coupled patches of the same fvMatrix as getFvMatrixFields
+    virtual void getFvMatrixCoupledCoeffs(
+        const word varName,
+        List<scalarField>& coupledCoeffs);
+
+    /// return the approximate derivative of the net source term wrt nuTilda
+    virtual void getTurbSourceJacobian(
+        const word varName,
+        scalarField& dSdVar) const;
 
     /// return the value of the destruction term from the turbulence model
     virtual void getTurbProdOverDestruct(volScalarField& PoD) const;

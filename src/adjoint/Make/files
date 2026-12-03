@@ -53,6 +53,7 @@ DAFvSource/DAFvSourceUniformPressureGradient.C
 
 DAInput/DAInput.C
 DAInput/DAInputVolCoord.C
+DAInput/DAInputBatch.C
 DAInput/DAInputStateVar.C
 DAInput/DAInputPatchVelocity.C
 DAInput/DAInputPatchVar.C
@@ -96,6 +97,7 @@ DAStateInfo/DAStateInfoSolidDisplacementFoam.C
 DAStateInfo/DAStateInfoInterFoam.C
 DAStateInfo/DAStateInfoTopoChtFoam.C
 DAStateInfo/DAStateInfoHisaFoam.C
+DAStateInfo/DAStateInfoRhoJSTFoam.C
 
 DAResidual/DAResidual.C
 DAResidual/DAResidualScalarTransportFoam.C
@@ -111,6 +113,7 @@ DAResidual/DAResidualSolidDisplacementFoam.C
 DAResidual/DAResidualInterFoam.C
 DAResidual/DAResidualTopoChtFoam.C
 DAResidual/DAResidualHisaFoam.C
+DAResidual/DAResidualRhoJSTFoam.C
 
 DASolver/DASolver.C
 DASolver/DAScalarTransportFoam/DAScalarTransportFoam.C
@@ -127,6 +130,8 @@ DASolver/DASolidDisplacementFoam/DASolidDisplacementFoam.C
 DASolver/DAInterFoam/DAInterFoam.C
 DASolver/DATopoChtFoam/DATopoChtFoam.C
 DASolver/DAHisaFoam/DAHisaFoam.C
+DASolver/DARhoJSTFoam/DARhoJSTFoam.C
+DASolver/DARhoJSTFoam/DANewtonKrylov.C
 
 DAMisc/MRFDF/MRFZoneDF.C
 DAMisc/MRFDF/MRFZoneListDF.C
@@ -138,5 +143,7 @@ DAMisc/alphatWallFunctionIncomp/alphatWallFunctionIncompFvPatchScalarField.C
 DAMisc/fixedWallHeatFlux/fixedWallHeatFluxFvPatchScalarField.C
 DAMisc/MULESDF/CMULESDF.C
 DAMisc/wallHeatFluxTransfer/wallHeatFluxTransferFvPatchScalarField.C
+DAMisc/totalTemperatureDF/totalTemperatureDFFvPatchScalarField.C
+DAMisc/totalPressureDF/totalPressureDFFvPatchScalarField.C
 
 LIB = $(DAFOAM_ROOT_PATH)/OpenFOAM/sharedLibs/libDASolver$(WM_AD_MODE)

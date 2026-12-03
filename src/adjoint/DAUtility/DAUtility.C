@@ -6,11 +6,95 @@
 \*---------------------------------------------------------------------------*/
 
 #include "DAUtility.H"
+#include "fvMesh.H"
+#include "fvcGrad.H"
+
+#ifdef CODI_ADR
+#include "basicFvGeometryScheme.H"
+#include "surfaceFields.H"
+#include <algorithm>
+#include <typeinfo>
+#endif
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 namespace Foam
 {
+
+#ifdef CODI_ADR
+namespace
+{
+
+// Mesh flux and geometry update order follow OpenFOAM v2506's fvGeometryScheme
+// and basicFvGeometryScheme (OpenCFD Ltd., GPLv3+).
+class compactMotionGeometry
+    : public basicFvGeometryScheme
+{
+public:
+    using basicFvGeometryScheme::basicFvGeometryScheme;
+
+    void movePoints() override
+    {
+        if (!mesh_.moving() || !scalar::getTape().isActive())
+        {
+            basicFvGeometryScheme::movePoints();
+            return;
+        }
+
+        fvMesh& mesh = const_cast<fvMesh&>(mesh_);
+        auto flux = mesh.setPhi();
+        if (flux)
+        {
+            const pointField& oldPoints = mesh.oldPoints();
+            const pointField& points = mesh.points();
+            const scalar rdt = 1.0 / mesh.time().deltaTValue();
+            codi::PreaccumulationHelper<scalar> faceTape;
+
+            // Different coordinates can share an AD identifier, e.g. under rigid motion.
+            // Register each independent identifier once in the local face Jacobian.
+            const auto sweptFlux = [&](const face& f) {
+                faceTape.start();
+                for (const label pointI : f)
+                {
+                    for (direction cmpt = 0; cmpt < 3; ++cmpt)
+                    {
+                        faceTape.addInput(oldPoints[pointI][cmpt], points[pointI][cmpt]);
+                    }
+                }
+                auto& ids = faceTape.inputData;
+                std::sort(ids.begin(), ids.end());
+                ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+                scalar volume = f.sweptVol(oldPoints, points);
+                if (!ids.empty())
+                {
+                    // Other users of the active tape may already have seeded these inputs.
+                    faceTape.finish(true, volume);
+                }
+                return scalar(volume * rdt);
+            };
+
+            // Match the native meshPhi layout, including zero-sized empty patches.
+            auto& internal = flux.ref().primitiveFieldRef();
+            forAll(internal, faceI)
+            {
+                internal[faceI] = sweptFlux(mesh.faces()[faceI]);
+            }
+            for (auto& patchFlux : flux.ref().boundaryFieldRef())
+            {
+                const polyPatch& patch = patchFlux.patch().patch();
+                forAll(patchFlux, faceI)
+                {
+                    patchFlux[faceI] = sweptFlux(patch[faceI]);
+                }
+            }
+        }
+        mesh.primitiveMesh::clearGeom();
+        mesh.primitiveMesh::updateGeom();
+    }
+};
+
+} // End anonymous namespace
+#endif
 
 // Constructors
 DAUtility::DAUtility()
@@ -19,6 +103,81 @@ DAUtility::DAUtility()
 
 DAUtility::~DAUtility()
 {
+}
+
+void DAUtility::movePoints(
+    fvMesh& mesh,
+    const pointField& points)
+{
+    /*
+    Description:
+        Moving mesh points while recording an Xv product normally puts the
+        intermediate swept-volume calculations for every face on the AD tape.
+        Store each face's derivatives with respect to its old and new points
+        in one local Jacobian to reduce tape memory while preserving mesh flux
+        and its coordinate derivatives for moving-mesh residuals.
+    */
+
+#ifdef CODI_ADR
+    // Upgrade only the stock basic scheme. The mesh owns the scheme thereafter.
+    if (scalar::getTape().isActive() && typeid(mesh.geometry()) == typeid(basicFvGeometryScheme))
+    {
+        tmp<fvGeometryScheme> scheme(new compactMotionGeometry(mesh, mesh.schemesDict().subOrEmptyDict("geometry")));
+        mesh.geometry(scheme);
+    }
+#endif
+    mesh.movePoints(points);
+}
+
+const volTensorField& DAUtility::cachedGrad(const volVectorField& U)
+{
+    /*
+    Description:
+        Return fvc::grad(U) (the fvSchemes entry grad(U)), stored in the mesh
+        registry and reused by later calls until U changes. This avoids
+        computing (and, in reverse AD, recording) the same gradient in
+        several places, e.g., the viscous stress of the flow residual and the
+        vorticity of the turbulence model. Same as OpenFOAM's gradient
+        caching: the stored gradient is recomputed if U has changed since,
+        i.e., U's event number is newer (e.g., after U.correctBoundaryConditions(),
+        which DAFoam calls before every residual evaluation and AD recording)
+
+    Input:
+        U: the vector field
+
+    Output:
+        The gradient of U, valid until U changes
+    */
+
+    const fvMesh& mesh = U.mesh();
+    const word gradName("cachedGrad(" + U.name() + ")");
+
+    volTensorField* gradPtr = mesh.getObjectPtr<volTensorField>(gradName);
+    if (gradPtr && gradPtr->upToDate(U))
+    {
+        return *gradPtr;
+    }
+
+    // replace the outdated gradient (constructing it from the tmp moves its
+    // values; assigning would copy them, which adds statements to the AD tape)
+    if (gradPtr)
+    {
+        gradPtr->checkOut();
+    }
+    gradPtr = new volTensorField(
+        IOobject(
+            gradName,
+            mesh.time().timeName(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE,
+            IOobject::REGISTER),
+        fvc::grad(U));
+    gradPtr->store();
+    // mark the gradient as newer than U
+    gradPtr->setUpToDate();
+
+    return *gradPtr;
 }
 
 void DAUtility::pyDict2OFDict(
@@ -702,6 +861,39 @@ globalIndex DAUtility::genGlobalIndex(const label localIndexSize)
     */
     globalIndex result(localIndexSize);
     return result;
+}
+
+label DAUtility::isMixedRefValueBC(const word& bcType)
+{
+    /*
+    Description:
+        Return 1 if bcType is a mixed BC (derived from mixedFvPatchField) whose
+        prescribed boundary value is stored in refValue(), so that it can be
+        set by refCast<mixedFvPatchField<Type>>(patchField).refValue() = value.
+        These are:
+        - inletOutlet: refValue is inletValue
+        - outletInlet: refValue is outletValue
+        - freestream, freestreamVelocity, freestreamPressure: refValue is
+          freestreamValue
+
+    Input:
+        bcType: the BC type name, e.g., U.boundaryField()[patchI].type()
+
+    Example:
+        if (DAUtility::isMixedRefValueBC(U.boundaryField()[patchI].type()))
+        {
+            refCast<mixedFvPatchField<vector>>(U.boundaryFieldRef()[patchI]).refValue() = U0;
+        }
+    */
+    if (bcType == "inletOutlet"
+        || bcType == "outletInlet"
+        || bcType == "freestream"
+        || bcType == "freestreamVelocity"
+        || bcType == "freestreamPressure")
+    {
+        return 1;
+    }
+    return 0;
 }
 
 label DAUtility::isValueCloseToRef(

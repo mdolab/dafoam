@@ -624,6 +624,31 @@ void DATurbulenceModel::getFvMatrixFields(
         << abort(FatalError);
 }
 
+void DATurbulenceModel::getFvMatrixCoupledCoeffs(
+    const word varName,
+    List<scalarField>& coupledCoeffs)
+{
+    FatalErrorIn("DATurbulenceModel::getFvMatrixCoupledCoeffs")
+        << "Child class not implemented!"
+        << abort(FatalError);
+}
+
+void DATurbulenceModel::getTurbSourceJacobian(
+    const word varName,
+    scalarField& dSdVar) const
+{
+    /*
+    Description:
+        Return the approximate derivative of the net source term
+        (production - destruction) per unit volume wrt the turbulence
+        variable varName, cell by cell. DANewtonKrylov (ANK) adds its
+        positive part to the pseudo-time term of varName. The default is
+        zero, i.e., no source term limit
+    */
+
+    dSdVar = 0.0;
+}
+
 /// solve the fvMatrixT field with given rhs and solution
 void DATurbulenceModel::solveAdjointFP(
     const word varName,

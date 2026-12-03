@@ -145,6 +145,39 @@ Foam::tmp<Foam::volVectorField> Foam::MRFZoneListDF::DDt(
     return rho * DDt(U);
 }
 
+Foam::tmp<Foam::surfaceScalarField> Foam::MRFZoneListDF::frameFlux() const
+{
+    /*
+    Description:
+        Return the frame volume flux Vf = (Omega x r) & Sf of all MRF zones,
+        zero outside the zones. The relative volume flux is (U_f & Sf) - Vf
+
+    Example:
+        const surfaceScalarField Vf(MRF.frameFlux());
+    */
+
+    tmp<surfaceScalarField> tVf(
+        new surfaceScalarField(
+            IOobject(
+                "MRFZoneListDF:frameFlux",
+                mesh_.time().timeName(),
+                mesh_,
+                IOobject::NO_READ,
+                IOobject::NO_WRITE,
+                false),
+            mesh_,
+            dimensionedScalar(dimVolume / dimTime, Zero)));
+    // a flux through the faces, with the sign of Sf
+    tVf.ref().setOriented();
+
+    forAll(*this, i)
+    {
+        operator[](i).addFrameFlux(tVf.ref());
+    }
+
+    return tVf;
+}
+
 void Foam::MRFZoneListDF::makeRelative(volVectorField& U) const
 {
     forAll(*this, i)

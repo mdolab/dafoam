@@ -1,0 +1,435 @@
+/*---------------------------------------------------------------------------*\
+
+    DAFoam  : Discrete Adjoint with OpenFOAM
+    Version : v5
+
+    A density-based JST solver with the ANK/NK primal solvers, see
+    DARhoJSTFoam.H
+
+\*---------------------------------------------------------------------------*/
+
+#include "DARhoJSTFoam.H"
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+namespace Foam
+{
+
+defineTypeNameAndDebug(DARhoJSTFoam, 0);
+addToRunTimeSelectionTable(DASolver, DARhoJSTFoam, dictionary);
+// * * * * * * * * * * * * * * * * Constructors  * * * * * * * * * * * * * * //
+
+DARhoJSTFoam::DARhoJSTFoam(
+    char* argsAll,
+    PyObject* pyOptions)
+    : DASolver(argsAll, pyOptions),
+      pThermoPtr_(nullptr),
+      UPtr_(nullptr),
+      rhoPtr_(nullptr),
+      rhoUPtr_(nullptr),
+      rhoEPtr_(nullptr),
+      phiPtr_(nullptr),
+      phiUpPtr_(nullptr),
+      phiEpPtr_(nullptr),
+      amaxSfPtr_(nullptr),
+      MRFPtr_(nullptr),
+      fvSourcePtr_(nullptr),
+      fvSourceEnergyPtr_(nullptr),
+      daFvSourcePtr_(nullptr),
+      turbulencePtr_(nullptr),
+      daTurbulenceModelPtr_(nullptr),
+      daNewtonKrylovPtr_(nullptr)
+{
+}
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+void DARhoJSTFoam::initSolver()
+{
+    /*
+    Description:
+        Initialize variables for DASolver: the thermo, the primitive and
+        conservative variables, the JST fluxes, the turbulence models, the
+        DAFoam adjoint objects, fvSource, and the ANK/NK solver
+    */
+
+    Info << "Initializing fields for DARhoJSTFoam" << endl;
+    Time& runTime = runTimePtr_();
+    fvMesh& mesh = meshPtr_();
+
+    // the primal convergence tolerance is the one of the last nonlinear solver: NK relTol if NK is active, otherwise
+    // ANK relTol (not primalMinResTol). checkPrimalFailure compares the final relative residual with it
+    const dictionary& rhoJST = daOptionPtr_->getAllOptions().subDict("rhoJST");
+    primalMinResTol_ = rhoJST.subDict("NK").getOrDefault<label>("active", 0)
+        ? rhoJST.subDict("NK").getOrDefault<scalar>("relTol", 1e-8)
+        : rhoJST.subDict("ANK").getOrDefault<scalar>("relTol", 1e-8);
+
+    // unsteady: all the time controls are from rhoJST.unsteady, not from system/controlDict. Set the time step
+    // and end time in runTime before createAdjoint.H, which sizes the function lists of each time step with them
+    const dictionary& unsteadyDict = rhoJST.subDict("unsteady");
+    unsteady_ = unsteadyDict.getOrDefault<label>("active", 0);
+    if (unsteady_)
+    {
+        const scalar deltaT = unsteadyDict.get<scalar>("deltaT");
+        const scalar endTime = unsteadyDict.get<scalar>("endTime");
+        writeInterval_ = unsteadyDict.get<label>("writeInterval");
+        if (!(deltaT > 0 && endTime >= deltaT && writeInterval_ > 0))
+        {
+            FatalErrorIn("DARhoJSTFoam::initSolver")
+                << "rhoJST.unsteady needs deltaT > 0, endTime >= deltaT, and writeInterval > 0. Got deltaT "
+                << deltaT << ", endTime " << endTime << ", writeInterval " << writeInterval_ << abort(FatalError);
+        }
+        runTime.setDeltaT(deltaT);
+        runTime.setEndTime(endTime);
+    }
+
+#include "createFieldsRhoJST.H"
+
+    // read the RAS model from constant/turbulenceProperties
+    const word turbModelName(
+        IOdictionary(
+            IOobject(
+                "turbulenceProperties",
+                mesh.time().constant(),
+                mesh,
+                IOobject::MUST_READ,
+                IOobject::NO_WRITE,
+                false))
+            .subDict("RAS")
+            .lookup("RASModel"));
+    // the supported RAS models: SA and SST
+    if (turbModelName != "SpalartAllmaras" && turbModelName != "kOmegaSST")
+    {
+        FatalErrorIn("DARhoJSTFoam::initSolver")
+            << "DARhoJSTFoam supports only the SpalartAllmaras and kOmegaSST RAS models, not "
+            << turbModelName << abort(FatalError);
+    }
+    daTurbulenceModelPtr_.reset(DATurbulenceModel::New(turbModelName, mesh, daOptionPtr_()));
+
+#include "createAdjoint.H"
+
+    // initialize fvSource
+    const dictionary& allOptions = daOptionPtr_->getAllOptions();
+    if (allOptions.subDict("fvSource").toc().size() != 0)
+    {
+        Info << "Initializing DASource" << endl;
+        word sourceName = allOptions.subDict("fvSource").toc()[0];
+        word fvSourceType = allOptions.subDict("fvSource").subDict(sourceName).getWord("type");
+        daFvSourcePtr_.reset(DAFvSource::New(
+            fvSourceType, mesh, daOptionPtr_(), daModelPtr_(), daIndexPtr_()));
+    }
+
+#if !defined(CODI_ADF) && !defined(CODI_ADR)
+    // the ANK/NK primal solver. The turbulence variables are the model
+    // states of DAStateInfo (e.g., nuTilda for SA)
+    daNewtonKrylovPtr_.reset(new DANewtonKrylov(
+        mesh,
+        daOptionPtr_(),
+        daModelPtr_(),
+        daIndexPtr_(),
+        daResidualPtr_(),
+        stateInfo_["modelStates"]));
+#endif
+}
+
+label DARhoJSTFoam::solvePrimal()
+{
+    /*
+    Description:
+        Run ANK and optionally NK to get converged state variables, starting
+        from the current fields (the initial fields or the previous primal
+        solution). The functions are printed after each nonlinear
+        iteration, and the solution is written to the time folder of the
+        last iteration
+    */
+
+#if defined(CODI_ADF) || defined(CODI_ADR)
+    FatalErrorIn("DARhoJSTFoam::solvePrimal")
+        << "DARhoJSTFoam does not support the primal solution in the AD modes "
+        << "(e.g., useAD-mode: forward). Use useAD-mode: reverse"
+        << abort(FatalError);
+    return 1;
+#else
+
+    Time& runTime = runTimePtr_();
+    fvMesh& mesh = meshPtr_();
+    // reset time to 0
+    runTime.setTime(0.0, 0);
+
+    // Save the starting states (the last converged solution, or the initial fields). If this solve
+    // fails, they are restored below, so that the next primal solve (e.g., a shorter line-search
+    // step after a failed trial design) does not warm start from the diverged fields.
+    const wordList& vectorStateNames = stateInfo_["volVectorStates"];
+    wordList scalarStateNames(stateInfo_["volScalarStates"]);
+    scalarStateNames.append(stateInfo_["modelStates"]);
+    List<vectorField> vectorStates0(vectorStateNames.size());
+    forAll(vectorStateNames, idxI)
+    {
+        vectorStates0[idxI] = mesh.lookupObject<volVectorField>(vectorStateNames[idxI]).primitiveField();
+    }
+    List<scalarField> scalarStates0(scalarStateNames.size());
+    forAll(scalarStateNames, idxI)
+    {
+        scalarStates0[idxI] = mesh.lookupObject<volScalarField>(scalarStateNames[idxI]).primitiveField();
+    }
+
+    // the number of steps for the function value lists (endTime/deltaT)
+    const label nSteps = round(runTime.endTime().value() / runTime.deltaT().value());
+
+    // update the BCs, and the conservative and turbulence intermediate
+    // variables (rho, rhoU, rhoE, nut, alphat) from p, U, T, nuTilda
+    this->updateStateBoundaryConditions();
+
+    // SST: set the near wall omega to its wall function value (the near wall constraint of the omega residual),
+    // as the primal of the segregated solvers does at its first iteration. Otherwise, the initial near wall
+    // omega (e.g., the freestream value) gives a near wall residual many orders of magnitude larger than the
+    // others, which distorts the reference residual norm and the CFL ramp of ANK
+    if (mesh.foundObject<volScalarField>("omega"))
+    {
+        mesh.lookupObjectRef<volScalarField>("omega").correctBoundaryConditions();
+        daTurbulenceModelPtr_->updateIntermediateVariables();
+    }
+
+    // unsteady: dual time stepping, one ANK/NK solve per physical time step
+    if (unsteady_)
+    {
+        return this->solveUnsteady();
+    }
+
+    // Record and print functions with yPlus at each iteration,
+    // with the time index set to the iteration index
+    daNewtonKrylovPtr_->setIterCallback(
+        [this, &runTime, nSteps](label iterI) {
+            if (iterI >= 1 && iterI <= nSteps)
+            {
+                runTime.setTime(scalar(iterI), iterI);
+                daTurbulenceModelPtr_->printYPlus(true);
+                this->calcAllFunctions(true);
+            }
+        });
+
+    // run ANK first, followed by optional NK. The reference residual norm for relTol is the one
+    // of the first (cold start) primal solution
+    scalar relResNorm = 1.0;
+    label nIters = daNewtonKrylovPtr_->solve(nkResNormRef_, relResNorm);
+
+    // the primal residual for checkPrimalFailure: the final residual norm
+    // relative to the reference residual norm
+    daGlobalVarPtr_->primalMaxRes = relResNorm;
+
+    // final functions and solution at the time of the last iteration (at
+    // least 1, so that the function value list is not empty)
+    const label finalIndex = max(nIters, 1);
+    if (finalIndex > nSteps)
+    {
+        FatalErrorIn("DARhoJSTFoam::solvePrimal")
+            << "The number of nonlinear iterations " << finalIndex
+            << " is larger than endTime/deltaT " << nSteps
+            << " in system/controlDict! Increase endTime." << abort(FatalError);
+    }
+    runTime.setTime(scalar(finalIndex), finalIndex);
+    Info << "Final functions:" << endl;
+    this->calcAllFunctions(1);
+    this->printElapsedTime(runTime, 1);
+
+    runTime.writeNow();
+    prevPrimalSolTime_ = runTime.value();
+    primalFinalTimeIndex_ = finalIndex;
+
+    // write the mesh to files
+    mesh.write();
+
+    Info << "End\n"
+         << endl;
+
+    // A NaN would pass the residual comparison in checkPrimalFailure().
+    const label primalFail = !std::isfinite(relResNorm) || this->checkPrimalFailure();
+    if (primalFail)
+    {
+        // Restore all primary fields before rebuilding boundary and conservative fields for the retry.
+        Info << "Restoring the states to their values at the start of this primal solve" << endl;
+        forAll(vectorStateNames, idxI)
+        {
+            volVectorField& state = mesh.lookupObjectRef<volVectorField>(vectorStateNames[idxI]);
+            state.primitiveFieldRef() = vectorStates0[idxI];
+        }
+        forAll(scalarStateNames, idxI)
+        {
+            volScalarField& state = mesh.lookupObjectRef<volScalarField>(scalarStateNames[idxI]);
+            state.primitiveFieldRef() = scalarStates0[idxI];
+        }
+        this->updateStateBoundaryConditions();
+    }
+
+    return primalFail;
+#endif
+}
+
+label DARhoJSTFoam::solveUnsteady()
+{
+    /*
+    Description:
+        Unsteady primal with dual time stepping. For each physical time step (rhoJST.unsteady deltaT, up to
+        endTime), DANewtonKrylov::advanceTime stores the current conservative states as the old time level, then
+        ANK/NK (DANewtonKrylov::solve) converge the unsteady residuals R(W) + V*dW/dt = 0 with the second order
+        backward scheme (BDF1 for the first step). The convergence (ANK/NK relTol) of each step is relative to the
+        initial residual of that step. The functions are computed at every time step, and the fields are written
+        every rhoJST.unsteady writeInterval time steps and at the last step, with the old time level (rho_0,
+        rhoU_0, rhoE_0, <turb>_0). Restart: start from a written time folder copied to 0 (with its _0 files and
+        the same deltaT), the first step then uses BDF2. The fields must be at the initial state when called.
+
+    Output:
+        return 1 if a time step gives a non-finite residual, otherwise 0
+    */
+
+#if defined(CODI_ADF) || defined(CODI_ADR)
+    return 1;
+#else
+    Time& runTime = runTimePtr_();
+    fvMesh& mesh = meshPtr_();
+
+    // deltaT and endTime are set from rhoJST.unsteady in initSolver
+    const scalar deltaT = runTime.deltaT().value();
+    const label nSteps = round(runTime.endTime().value() / deltaT);
+
+    // the functions are computed once per time step below, not after each nonlinear iteration
+    daNewtonKrylovPtr_->setIterCallback(nullptr);
+
+    // the max relative residual and the number of time steps that did not reach ANK/NK relTol (primalMinResTol_)
+    const scalar relTol = primalMinResTol_;
+    scalar maxRelResNorm = 0.0;
+    label nNotConverged = 0;
+
+    for (label step = 1; step <= nSteps; step++)
+    {
+        // the converged fields of the previous step become the old time level. setTime with step*deltaT
+        // avoids the round-off accumulation of ++runTime in the time names
+        daNewtonKrylovPtr_->advanceTime(deltaT, step == 1);
+        runTime.setTime(step * deltaT, step);
+        const bool writeStep = (step % writeInterval_ == 0) || (step == nSteps);
+
+        // Courant number at the start of the step, as OpenFOAM's compressibleCourantNo.H (rhoPimpleFoam), with the
+        // mass flux of the interpolated momentum: Co = 0.5*deltaT*sum_faces(|phi|)/(rho*V), mean volume weighted
+        const scalarField sumPhi(fvc::surfaceSum(mag(linearInterpolate(rhoUPtr_()) & mesh.Sf()))().primitiveField());
+        const scalarField& rhoCells = rhoPtr_().primitiveField();
+        const scalarField Co(0.5 * deltaT * sumPhi / mesh.V().field() / rhoCells);
+        const scalar CoMin = gMin(Co);
+        const scalar CoMax = gMax(Co);
+        const scalar CoMean = 0.5 * (gSum(sumPhi) / gSum(mesh.V().field() * rhoCells)) * deltaT;
+
+        // two empty lines before each time step to separate the steps in the log
+        Info << nl << nl << "Time = " << runTime.timeName() << nl
+             << "Courant Number mean: " << CoMean << " min: " << CoMin << " max: " << CoMax << endl;
+
+        // the reference residual of each step is its initial residual
+        scalar resNormRef = -1.0;
+        scalar relResNorm = 1.0;
+        daNewtonKrylovPtr_->solve(resNormRef, relResNorm);
+
+        if (!std::isfinite(relResNorm))
+        {
+            Info << "Time step " << step << " gave a non-finite residual. Primal solution failed!" << endl;
+            daGlobalVarPtr_->primalMaxRes = relResNorm;
+            runTime.writeNow();
+            mesh.write();
+            return 1;
+        }
+        maxRelResNorm = max(maxRelResNorm, relResNorm);
+        if (relResNorm > relTol)
+        {
+            nNotConverged++;
+        }
+
+        // yPlus and the functions at every step, the elapsed time only at the write steps
+        daTurbulenceModelPtr_->printYPlus(true);
+        this->calcAllFunctions(true);
+        this->printElapsedTime(runTime, writeStep);
+
+        if (writeStep)
+        {
+            // also write the old time level (rho_0, ...) so that a restart from this time uses BDF2
+            daNewtonKrylovPtr_->writeOldTime();
+            runTime.writeNow();
+        }
+    }
+
+    Info << "Unsteady: max relative residual " << maxRelResNorm << " of " << nSteps << " time steps, "
+         << nNotConverged << " time steps did not reach relTol " << relTol << endl;
+    daGlobalVarPtr_->primalMaxRes = maxRelResNorm;
+
+    prevPrimalSolTime_ = runTime.value();
+    primalFinalTimeIndex_ = runTime.timeIndex();
+
+    // write the mesh to files
+    mesh.write();
+
+    Info << "End\n"
+         << endl;
+
+    return 0;
+#endif
+}
+
+void DARhoJSTFoam::calcdRdWT(
+    const label isPC,
+    Mat dRdWT)
+{
+    /*
+    Description:
+        Compute the adjoint preconditioner dRdWTPC from the approximate
+        Jacobian of DANewtonKrylov (the same as the NK preconditioner,
+        transformed to the adjoint states and transposed). The coloring-based
+        dRdWT is not supported.
+
+    Input:
+        isPC: must be 1
+
+    Output:
+        dRdWT: the preconditioner matrix. It must be created (MatCreate)
+        before calling this function
+    */
+
+    if (isPC != 1)
+    {
+        FatalErrorIn("DARhoJSTFoam::calcdRdWT")
+            << "DARhoJSTFoam only supports isPC = 1 (the adjoint "
+            << "preconditioner from DANewtonKrylov)" << abort(FatalError);
+    }
+
+#if defined(CODI_ADF) || defined(CODI_ADR)
+    FatalErrorIn("DARhoJSTFoam::calcdRdWT")
+        << "Call calcdRdWT from the original (non-AD) solver" << abort(FatalError);
+#else
+    Info << "Computing dRdWTPC from DANewtonKrylov " << runTimePtr_->elapsedCpuTime() << " s" << endl;
+
+    // update the BCs, intermediate variables, fluxes, and BC coefficients at
+    // the current states
+    this->updateStateBoundaryConditions();
+    this->calcResiduals();
+
+    daNewtonKrylovPtr_->calcAdjointPCMat(dRdWT);
+
+    Info << "dRdWTPC computed " << runTimePtr_->elapsedCpuTime() << " s" << endl;
+
+    wordList writeJacobians;
+    daOptionPtr_->getAllOptions().readEntry<wordList>("writeJacobians", writeJacobians);
+    if (writeJacobians.found("dRdWT") || writeJacobians.found("all"))
+    {
+        DAUtility::writeMatrixBinary(dRdWT, "dRdWTPC");
+    }
+#endif
+}
+
+void DARhoJSTFoam::runColoring()
+{
+    /*
+    Description:
+        No coloring is needed for DARhoJSTFoam because its adjoint
+        preconditioner is the approximate Jacobian of DANewtonKrylov
+    */
+    Info << "DARhoJSTFoam: no coloring needed, skip runColoring" << endl;
+}
+
+} // End namespace Foam
+
+// ************************************************************************* //

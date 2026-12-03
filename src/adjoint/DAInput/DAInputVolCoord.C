@@ -5,6 +5,7 @@
 
 \*---------------------------------------------------------------------------*/
 
+#include "DAUtility.H"
 #include "DAInputVolCoord.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -56,7 +57,7 @@ void DAInputVolCoord::run(const scalarList& input)
             counterI++;
         }
     }
-    mesh_.movePoints(meshPoints);
+    DAUtility::movePoints(mesh_, meshPoints);
     if (daOption_.getAllOptions().subDict("dynamicMesh").getLabel("active"))
     {
         mesh_.moving(true);

@@ -403,7 +403,7 @@ int main(int argc, char* argv[])
                 scalar mu = subDict.getScalar("mu");
                 forAll(nu, cellI)
                 {
-                    nu[cellI] = mu * rho[cellI];
+                    nu[cellI] = mu / rho[cellI];
                 }
                 nu.correctBoundaryConditions();
             }

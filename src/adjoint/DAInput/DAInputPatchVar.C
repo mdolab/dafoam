@@ -76,7 +76,7 @@ void DAInputPatchVar::run(const scalarList& input)
                         var.boundaryFieldRef()[patchI][faceI] = input[0];
                     }
                 }
-                else if (var.boundaryField()[patchI].type() == "inletOutlet")
+                else if (DAUtility::isMixedRefValueBC(var.boundaryField()[patchI].type()))
                 {
                     mixedFvPatchField<scalar>& inletOutletPatch =
                         refCast<mixedFvPatchField<scalar>>(var.boundaryFieldRef()[patchI]);
@@ -89,7 +89,7 @@ void DAInputPatchVar::run(const scalarList& input)
                 else
                 {
                     FatalErrorIn("DAInputPatchVelocity::run")
-                        << "patch type not valid! only support fixedValue or inletOutlet"
+                        << "patch type not valid! only support fixedValue, inletOutlet, outletInlet, or freestream* BCs"
                         << exit(FatalError);
                 }
             }
@@ -118,7 +118,7 @@ void DAInputPatchVar::run(const scalarList& input)
                         }
                     }
                 }
-                else if (var.boundaryField()[patchI].type() == "inletOutlet")
+                else if (DAUtility::isMixedRefValueBC(var.boundaryField()[patchI].type()))
                 {
                     mixedFvPatchField<vector>& inletOutletPatch =
                         refCast<mixedFvPatchField<vector>>(var.boundaryFieldRef()[patchI]);
@@ -134,7 +134,7 @@ void DAInputPatchVar::run(const scalarList& input)
                 else
                 {
                     FatalErrorIn("DAInputPatchVelocity::run")
-                        << "patch type not valid! only support fixedValue or inletOutlet"
+                        << "patch type not valid! only support fixedValue, inletOutlet, outletInlet, or freestream* BCs"
                         << exit(FatalError);
                 }
             }

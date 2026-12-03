@@ -4,9 +4,7 @@
     Version : v5
 
     Description:
-        DAUtility contains basic functions such as matrix file IO, and
-        it is independent of fvMesh. All the functions in DAUtility are static,
-        so they can be directly called, e.g., DAUtility::boundVar(...)
+        Static utilities for mesh motion, field operations, and matrix file IO.
 
 \*---------------------------------------------------------------------------*/
 
@@ -17,12 +15,16 @@
 #include "Python.h"
 #include "fvOptions.H"
 #include "globalIndex.H"
+#include "pointField.H"
+#include "volFields.H"
 #include "IOMRFZoneListDF.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 namespace Foam
 {
+
+class fvMesh;
 
 typedef void (*pyComputeInterface)(const double*, int, double*, int, void*);
 typedef void (*pyJacVecProdInterface)(const double*, double*, int, const double*, const double*, int, void*);
@@ -47,6 +49,14 @@ public:
 
     /// Destructor
     virtual ~DAUtility();
+
+    /// Move mesh points using a compact swept-volume tape for reverse AD.
+    static void movePoints(
+        fvMesh& mesh,
+        const pointField& points);
+
+    /// Return fvc::grad(U), computed once and shared by later calls until U changes.
+    static const volTensorField& cachedGrad(const volVectorField& U);
 
     /// convert a python dictionary object to OpenFoam dictionary
     static void pyDict2OFDict(
@@ -106,6 +116,9 @@ public:
         const scalar val,
         const scalar refVal,
         const scalar tol = 1.0e-6);
+
+    /// whether a BC type is a mixed BC whose prescribed value is its refValue (inletOutlet, freestream, etc.)
+    static label isMixedRefValueBC(const word& bcType);
 
     /// generate global index numbering for local-global index transferring
     static globalIndex genGlobalIndex(const label localIndexSize);

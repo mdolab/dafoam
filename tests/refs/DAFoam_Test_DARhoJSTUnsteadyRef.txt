@@ -1,0 +1,6 @@
+Dictionary Key: CD
+@value         0.0760685287292789 1e-10 1e-12
+Dictionary Key: CDMean
+@value         0.0769495727611869 1e-10 1e-12
+Dictionary Key: CL
+@value         0.2107503285521815 1e-10 1e-12

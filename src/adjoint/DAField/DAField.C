@@ -5,6 +5,7 @@
 
 \*---------------------------------------------------------------------------*/
 
+#include "DAUtility.H"
 #include "DAField.H"
 #include "characteristicBase.H"
 #include "OFstream.H"
@@ -428,7 +429,7 @@ void DAField::point2OFMesh(const scalar* volCoords) const
 
     // movePoints update the mesh metrics such as volume, surface area and cell centers
     fvMesh& mesh = const_cast<fvMesh&>(mesh_);
-    mesh.movePoints(meshPoints);
+    DAUtility::movePoints(mesh, meshPoints);
     if (daOption_.getAllOptions().subDict("dynamicMesh").getLabel("active"))
     {
         mesh.moving(true);
@@ -990,15 +991,14 @@ void DAField::setPrimalBoundaryConditions(const label printInfo)
                             state.boundaryFieldRef()[patchI][faceI] = value[0];
                         }
                     }
-                    else if (state.boundaryFieldRef()[patchI].type() == "inletOutlet"
-                             || state.boundaryFieldRef()[patchI].type() == "outletInlet")
+                    else if (DAUtility::isMixedRefValueBC(state.boundaryFieldRef()[patchI].type()))
                     {
                         // set value
                         forAll(state.boundaryFieldRef()[patchI], faceI)
                         {
                             state.boundaryFieldRef()[patchI][faceI] = value[0];
                         }
-                        // set inletValue
+                        // set inletValue (inletOutlet), outletValue (outletInlet), or freestreamValue (freestream*)
                         mixedFvPatchField<scalar>& inletOutletPatch =
                             refCast<mixedFvPatchField<scalar>>(state.boundaryFieldRef()[patchI]);
 
@@ -1029,7 +1029,8 @@ void DAField::setPrimalBoundaryConditions(const label printInfo)
                     else
                     {
                         FatalErrorIn("") << "only support fixedValues, inletOutlet, "
-                                         << "outletInlet, fixedGradient"
+                                         << "outletInlet, freestream, freestreamPressure, fixedGradient, "
+                                         << "characteristicFarfieldPressure"
                                          << abort(FatalError);
                     }
                 }
@@ -1068,15 +1069,14 @@ void DAField::setPrimalBoundaryConditions(const label printInfo)
                             state.boundaryFieldRef()[patchI][faceI] = valVec;
                         }
                     }
-                    else if (state.boundaryFieldRef()[patchI].type() == "inletOutlet"
-                             || state.boundaryFieldRef()[patchI].type() == "outletInlet")
+                    else if (DAUtility::isMixedRefValueBC(state.boundaryFieldRef()[patchI].type()))
                     {
                         // set value
                         forAll(state.boundaryFieldRef()[patchI], faceI)
                         {
                             state.boundaryFieldRef()[patchI][faceI] = valVec;
                         }
-                        // set inletValue
+                        // set inletValue (inletOutlet), outletValue (outletInlet), or freestreamValue (freestream*)
                         mixedFvPatchField<vector>& inletOutletPatch =
                             refCast<mixedFvPatchField<vector>>(state.boundaryFieldRef()[patchI]);
                         inletOutletPatch.refValue() = valVec;
@@ -1096,7 +1096,7 @@ void DAField::setPrimalBoundaryConditions(const label printInfo)
                     else
                     {
                         FatalErrorIn("") << "only support fixedValues, inletOutlet, "
-                                         << "fixedGradient, tractionDisplacement"
+                                         << "outletInlet, freestream, freestreamVelocity, fixedGradient"
                                          << abort(FatalError);
                     }
                 }

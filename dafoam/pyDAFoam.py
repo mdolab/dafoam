@@ -11,7 +11,7 @@ solvers and external modules for design optimization
 
 """
 
-__version__ = "5.1.1"
+__version__ = "5.2.0"
 
 import subprocess
 import os
@@ -429,6 +429,13 @@ class DAOPTION(object):
         ## Progress in Aerospace Science, 2019.
         self.useAD = {"mode": "reverse", "dvName": "None", "seedIndex": -9999}
 
+        ## Number of reverse AD passes for mesh-coordinate (Xv) inputs. -1 disables
+        ## batching, and 1 also uses a single pass. With the default of 4 passes,
+        ## each rank activates about a quarter of its mesh points per pass. Reusing
+        ## tape storage across passes can reduce peak memory at the cost of repeated
+        ## evaluations at the same linearization point.
+        self.nXvADBatches = 4
+
         ## whether to use the constrainHbyA in the pEqn. The DASolvers are similar to OpenFOAM's native
         ## solvers except that we directly compute the HbyA term without any constraints. In other words,
         ## we comment out the constrainHbyA line in the pEqn. However, some cases may diverge without
@@ -526,6 +533,148 @@ class DAOPTION(object):
         ## Whether to use graph coloring to accelerate partial derivative computation. Unless you are
         ## debugging the accuracy of partial computation, always set it to True
         self.adjUseColoring = True
+
+        # DARhoJSTFoam runs ANK first, followed by NK when enabled.
+        #
+        # Flow and JST settings
+        #   unsteady: Time-accurate primal with dual time stepping and the second order backward time derivative
+        #     (backward Euler for the first step). Each time step runs ANK (and NK if active) until their relTol,
+        #     relative to the initial residual of that step (e.g., ANK.relTol 1e-4). Keep ddtSchemes steadyState.
+        #     The time controls below are used instead of system/controlDict. The unsteady adjoint is not supported.
+        #     active: Set True to run unsteady.
+        #     deltaT, endTime: The physical time step and end time in seconds (required when active).
+        #     writeInterval: Write the fields every writeInterval time steps (and at the last step).
+        #   lowMach: Enable for low-Mach flows (e.g., Ma < 0.3) when standard JST dissipation is too strong.
+        #   MachRef: Required with lowMach=True. Set it to the inlet or freestream Mach number.
+        #   shockSensor: Use "pressure" for pressure jumps or "entropy" for variations in p/rho^gamma.
+        #     To match ADflow's viscous JST settings, use "entropy" with jst_k2=0.25 and jst_k4=0.0156.
+        #   jst_coeffs:
+        #     jst_k2: Increase to damp oscillations near shocks.
+        #     jst_k4: Increase to damp high-frequency oscillations in smooth regions.
+        #     jst_sigma: Increase for more damping in the approximate linear solves if GMRES struggles.
+        #     jst_w0: Lower to add damping if cell-to-cell oscillations appear where the mesh transitions from fine to coarse.
+        #
+        # Convergence controls
+        #   ANK.maxIters, NK.maxIters: Raise the stage limit if the residual is still falling when the limit is reached.
+        #   ANK.relTol: Lower for a tighter ANK solve. With NK enabled, raise it to hand off earlier.
+        #   NK.active: Enable to refine the ANK solution with Newton iterations.
+        #   NK.relTol: Lower for a tighter final solve. Both stages measure relTol against the first cold-start residual.
+        #   ANK.turbDecoupledIters: Set > 0 if the coupled ANK stalls at the start (e.g., the turbulence variables limit
+        #     the step). ANK then starts turbulence decoupled: each iteration updates the flow variables, then the
+        #     turbulence variables with the turbulence model's own solve (needs solvers and relaxationFactors entries for
+        #     the turbulence variables in system/fvSolution). -1 runs the coupled ANK only.
+        #   ANK.turbDecoupledTol: The decoupled ANK switches to the coupled ANK (one way) after turbDecoupledIters
+        #     iterations or once the relative residual is <= turbDecoupledTol. Warm starts below it run coupled at once.
+        #
+        # Advanced ANK controls
+        #   handoffTolFactor: After maxIters, NK may start within this multiple of relTol. Set to 1 for a strict handoff.
+        #   CFL0: Starting CFL for a cold flow. ANK-only warm solves reuse the last converged CFL.
+        #   CFLMin0: Lower the initial CFL floor if steps are still rejected at minimum CFL.
+        #   CFLLimit: Lower the maximum CFL if instability appears late in the ramp.
+        #   CFLFactor: Reduce toward 1 for slower CFL growth after a residual decrease.
+        #   CFLExponent: Lower if the minimum CFL rises too quickly as the residual falls.
+        #   CFLCutback: Lower for a larger CFL reduction after a small or rejected step.
+        #   stepMin: Raise to reject smaller step fractions and cut CFL sooner above its floor.
+        #   constCFLStep: Raise to require a larger accepted step before ramping CFL.
+        #   physicalLSTol: Lower to limit fractional changes in density and total energy per step.
+        #   physicalLSTolTurb: Lower to limit fractional decreases in turbulence variables per step.
+        #   unsteadyLSTol: Lower below 1 to require more residual decrease in the pseudo-time line search.
+        #   PCUpdateTol: Raise toward 1 to rebuild after a smaller residual drop since the last rebuild.
+        #   JacobianLag: Lower to rebuild more often if GMRES slows between preconditioner updates.
+        #   linResMax: Lower to trigger CFL cutback and a rebuild for smaller linear residual ratios.
+        #   secondOrdSwitchTol: Raise to switch earlier to full JST linearization if late ANK progress stalls.
+        #   MachInf (optional, low-Mach ANK): Defaults to MachRef. Override for a separate time-step reference.
+        #   charTimeStepPhi: Raise to increase the local Mach-number floor (sqrt(charTimeStepPhi) * MachInf) near stagnation.
+        #
+        # Advanced NK controls
+        #   absTol: Raise to stop at a larger absolute residual norm even if relTol is unmet.
+        #   CFL0: Lower if NK needs smaller recovery steps. The cutback floor is 0.001 * CFL0.
+        #   CFLMax: Lower to cap CFL growth if large NK steps are repeatedly rejected.
+        #   PCLag: Raise to reuse the preconditioner for more steps if rebuilds dominate runtime.
+        #
+        # Advanced settings shared by ANK and NK
+        #   GMRESRelTol: Lower for a more accurate linear update at higher cost per nonlinear step.
+        #   GMRESMaxIters: Raise if GMRES hits its limit while the linear residual is still decreasing.
+        #   GMRESRestart (optional): Defaults to GMRESMaxIters. Lower to save memory at the cost of more restarts.
+        #   ASMOverlap: Increase overlap if GMRES slows with more MPI ranks. Larger overlaps cost memory.
+        #   GlobalPCIters: Increase for more Schwarz sweeps per GMRES iteration at higher parallel cost.
+        #   LocalPCIters: Increase for a more accurate subdomain solve at higher local cost.
+        #   PCFillLevel: Increase ILU fill if GMRES stalls and more memory is available.
+        #   JacMatReOrdering: Keep mesh ordering on boundary-layer grids. Try "rcm" or "nd" if ILU is weak.
+        #   nuTildaRef, kRef, omegaRef (optional): Override with a representative magnitude in the variable's units
+        #     if it is poorly scaled. Defaults are 1000 * mean(mu/rho), 0.01 * (mean(|rhoU|)/mean(rho))**2,
+        #     and max(omega), respectively. If specified in both stages, the ANK value takes precedence.
+        self.rhoJST = {
+            "unsteady": {
+                "active": False,
+                "deltaT": -1.0,
+                "endTime": -1.0,
+                "writeInterval": 100,
+            },
+            "lowMach": False,
+            "MachRef": -1.0,
+            "shockSensor": "pressure",
+            # Dimensional [min, max] bounds shared by ANK and NK.
+            # rho: kg/m^3. U: m/s, applied to each signed velocity component.
+            # T: K. Both temperature limits apply to the conservative update.
+            "stateBounds": {
+                "rho": [0.2, 5.0],
+                "U": [-500.0, 500.0],
+                "T": [100.0, 1000.0],
+            },
+            "jst_coeffs": {
+                "jst_k2": 0.5,
+                "jst_k4": 0.02,
+                "jst_sigma": 6.0,
+                "jst_w0": 0.1,
+            },
+            "ANK": {
+                "maxIters": 200,
+                "relTol": 1e-5,
+                "turbDecoupledIters": -1,
+                "turbDecoupledTol": 1e-2,
+                "handoffTolFactor": 10.0,
+                "CFL0": 5.0,
+                "CFLMin0": 1.0,
+                "CFLLimit": 1e5,
+                "CFLFactor": 10.0,
+                "CFLExponent": 0.5,
+                "CFLCutback": 0.5,
+                "stepMin": 0.01,
+                "constCFLStep": 0.4,
+                "physicalLSTol": 0.2,
+                "physicalLSTolTurb": 0.99,
+                "unsteadyLSTol": 1.0,
+                "PCUpdateTol": 0.5,
+                "JacobianLag": 10,
+                "linResMax": 0.1,
+                "secondOrdSwitchTol": 1e-16,
+                "charTimeStepPhi": 0.1,
+                "GMRESRelTol": 0.01,
+                "GMRESMaxIters": 100,
+                "ASMOverlap": 2,
+                "GlobalPCIters": 2,
+                "LocalPCIters": 3,
+                "PCFillLevel": 2,
+                "JacMatReOrdering": "natural",
+            },
+            "NK": {
+                "active": False,
+                "maxIters": 100,
+                "relTol": 1e-8,
+                "absTol": 1e-16,
+                "CFL0": 10.0,
+                "CFLMax": 1e8,
+                "PCLag": 1,
+                "GMRESRelTol": 0.01,
+                "GMRESMaxIters": 100,
+                "ASMOverlap": 2,
+                "GlobalPCIters": 2,
+                "LocalPCIters": 3,
+                "PCFillLevel": 2,
+                "JacMatReOrdering": "natural",
+            },
+        }
 
         ## The Petsc options for solving the adjoint linear equation. These options should work for
         ## most of the case. If the adjoint does not converge, try to increase pcFillLevel to 2, or
@@ -825,7 +974,14 @@ class PYDAFOAM(object):
 
         self.solverRegistry = {
             "Incompressible": ["DASimpleFoam", "DAPimpleFoam", "DAPimpleDyMFoam", "DAInterFoam", "DATopoChtFoam"],
-            "Compressible": ["DARhoSimpleFoam", "DARhoSimpleCFoam", "DATurboFoam", "DARhoPimpleFoam", "DAHisaFoam"],
+            "Compressible": [
+                "DARhoSimpleFoam",
+                "DARhoSimpleCFoam",
+                "DATurboFoam",
+                "DARhoPimpleFoam",
+                "DAHisaFoam",
+                "DARhoJSTFoam",
+            ],
             "Solid": ["DASolidDisplacementFoam", "DAHeatTransferFoam", "DAScalarTransportFoam"],
         }
 
@@ -880,6 +1036,28 @@ class PYDAFOAM(object):
         Check if the combination of options are valid.
         NOTE: we should add all possible checks here!
         """
+
+        if self.getOption("solverName") == "DARhoJSTFoam":
+            # Read the case dictionary once and report the same error on every rank.
+            error = None
+            if self.comm.rank == 0:
+                command = ["foamDictionary", "constant/turbulenceProperties", "-value", "-entry"]
+                try:
+                    model = subprocess.check_output(command + ["simulationType"], text=True).strip()
+                    if model == "RAS":
+                        model = subprocess.check_output(command + ["RAS.RASModel"], text=True).strip()
+                        supported = model in ("SpalartAllmaras", "kOmegaSST")
+                    else:
+                        supported = False
+                    if not supported:
+                        error = f"DARhoJSTFoam requires RAS with SpalartAllmaras or kOmegaSST. Selected: {model}."
+                except (OSError, subprocess.CalledProcessError) as exc:
+                    error = (
+                        f"DARhoJSTFoam could not read the turbulence model from constant/turbulenceProperties: {exc}"
+                    )
+            error = self.comm.bcast(error, root=0)
+            if error:
+                raise Error(error)
 
         if not self.getOption("useAD")["mode"] in ["reverse", "forward", "none"]:
             raise Error("useAD->mode only supports reverse, forward, or none!")
@@ -1182,6 +1360,11 @@ class PYDAFOAM(object):
             self.defaultOptions["primalVarBounds"][1]["pMax"] = 50000.0
             self.defaultOptions["primalVarBounds"][1]["p_rghMin"] = -50000.0
             self.defaultOptions["primalVarBounds"][1]["p_rghMax"] = 50000.0
+
+        # Require the case to specify its reference Mach when enabling low-Mach treatment.
+        if options["solverName"] == "DARhoJSTFoam" and options.get("rhoJST", {}).get("lowMach", False):
+            if "MachRef" not in options["rhoJST"]:
+                raise Error("Set rhoJST.MachRef explicitly when lowMach is enabled.")
 
         # Set options based on defaultOptions
         # we basically overwrite defaultOptions with the given options
@@ -2113,7 +2296,11 @@ class PYDAFOAM(object):
             if isinstance(value, dict):
                 for subKey in value:
                     # no need to set self.options[name][0] since it has the right type
-                    self.options[name][1][subKey] = value[subKey]
+                    if name == "rhoJST" and subKey in ("unsteady", "jst_coeffs", "ANK", "NK", "stateBounds"):
+                        # Keep defaults when a case overrides individual coefficients or solver controls.
+                        self.options[name][1][subKey].update(value[subKey])
+                    else:
+                        self.options[name][1][subKey] = value[subKey]
             else:
                 # It is not dict, just set
                 # no need to set self.options[name][0] since it has the right type

@@ -1,0 +1,33 @@
+Dictionary Key: CMZ
+@value         0.1050906121994678 1e-10 1e-12
+Dictionary Key: MFR
+@value         0.5661283455352352 1e-10 1e-12
+Dictionary Key: TPR
+@value         1.0483343836019694 1e-10 1e-12
+Dictionary Key: CMZ
+Dictionary Key: pOut-Adjoint
+@value        -0.0000177264680892 1e-06 1e-08
+Dictionary Key: pOut-FD
+@value        -0.0000177264699042 1e-06 1e-08
+Dictionary Key: shape-Adjoint
+@value         0.4168024535552692 1e-06 1e-08
+Dictionary Key: shape-FD
+@value         0.3988950594308562 1e-06 1e-08
+Dictionary Key: MFR
+Dictionary Key: pOut-Adjoint
+@value        -0.0001222085282095 1e-06 1e-08
+Dictionary Key: pOut-FD
+@value        -0.0001222085457154 1e-06 1e-08
+Dictionary Key: shape-Adjoint
+@value         0.4629346178462206 1e-06 1e-08
+Dictionary Key: shape-FD
+@value         0.4397781746210967 1e-06 1e-08
+Dictionary Key: TPR
+Dictionary Key: pOut-Adjoint
+@value        -0.0000003112021037 1e-06 1e-08
+Dictionary Key: pOut-FD
+@value        -0.0000003112107130 1e-06 1e-08
+Dictionary Key: shape-Adjoint
+@value         0.1442673328188790 1e-06 1e-08
+Dictionary Key: shape-FD
+@value         0.1362149407277684 1e-06 1e-08

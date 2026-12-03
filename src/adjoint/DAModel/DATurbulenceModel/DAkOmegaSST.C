@@ -174,6 +174,48 @@ DAkOmegaSST::DAkOmegaSST(
     // initialize omegaNearWall
     omegaNearWall_.setSize(nWallFaces);
 
+    /*
+    Near wall omega constraint (DARhoJSTFoam only, constrainOmegaNearWall_ = 1)
+
+    In the primal of the segregated solvers, the omegaWallFunction BC sets the near wall cell omega to the
+    wall function value (boundaryManipulate). In residual mode, the near wall omega is a state variable,
+    so correctOmegaBoundaryConditions saves it (omegaNearWall_), lets the wall function overwrite it, and
+    resets it. Without a constraint, the residual then has no equation that defines the near wall omega,
+    and DARhoJSTFoam's Newton-Krylov solver can converge with any value there.
+
+    The fix uses three lists, all with one entry per omegaWallFunction face in the same order:
+      omegaNearWall_       : the near wall omega states (saved and reset around correctBoundaryConditions)
+      omegaNearWallCells_  : the near wall cell indices
+      omegaNearWallTarget_ : the wall function omega of those cells from the current states, recorded in
+                             correctOmegaBoundaryConditions
+    In calcResiduals (and pcEqn for the preconditioner), omegaEqn.setValues(omegaNearWallCells_,
+    omegaNearWallTarget_) replaces each near wall row with diag*(omega - omegaWallFunction), so the
+    converged residual gives the same near wall omega as the primal of the segregated solvers, and the
+    Jacobian includes the dependency of the wall function value on the states (for ANK and the adjoint).
+    */
+    omegaNearWallCells_.setSize(nWallFaces);
+    omegaNearWallTarget_.setSize(nWallFaces, 0.0);
+    label counterI = 0;
+    forAll(omega_.boundaryField(), patchI)
+    {
+        if (omega_.boundaryField()[patchI].type() == "omegaWallFunction"
+            && omega_.boundaryField()[patchI].size() > 0)
+        {
+            const UList<label>& faceCells = mesh_.boundaryMesh()[patchI].faceCells();
+            forAll(faceCells, faceI)
+            {
+                omegaNearWallCells_[counterI] = faceCells[faceI];
+                counterI++;
+            }
+        }
+    }
+
+    // enable the near wall omega constraint described above for DARhoJSTFoam
+    if (daOption.getOption<word>("solverName") == "DARhoJSTFoam")
+    {
+        constrainOmegaNearWall_ = 1;
+    }
+
     // initialize the G field
     tmp<volTensorField> tgradU = fvc::grad(U_);
     volScalarField S2(2 * magSqr(symm(tgradU())));
@@ -333,9 +375,9 @@ void DAkOmegaSST::correctNut()
         Also update alphat if is present
     */
 
-    const volVectorField U = mesh_.thisDb().lookupObject<volVectorField>("U");
-    tmp<volTensorField> tgradU = fvc::grad(U);
-    volScalarField S2(2 * magSqr(symm(tgradU())));
+    // grad(U) is shared with the flow residual and calcResiduals
+    const volTensorField& gradU = DAUtility::cachedGrad(U_);
+    volScalarField S2(2 * magSqr(symm(gradU)));
 
     nut_ = a1_ * k_ / max(a1_ * omega_, b1_ * F23() * sqrt(S2));
 
@@ -382,6 +424,11 @@ void DAkOmegaSST::correctOmegaBoundaryConditions()
     // correct omega boundary conditions, this includes updating wall face and near wall omega values,
     // updating the inter-proc BCs
     omega_.correctBoundaryConditions();
+    // keep the wall function omega values of the near wall cells for the near wall constraint
+    forAll(omegaNearWallCells_, idxI)
+    {
+        omegaNearWallTarget_[idxI] = omega_[omegaNearWallCells_[idxI]];
+    }
     // reset the corrected omega near wall cell to its perturbed value
     this->setOmegaNearWall();
 }
@@ -706,9 +753,11 @@ void DAkOmegaSST::calcResiduals(const dictionary& options)
     // see src/TurbulenceModels/compressible/compressibleTurbulenceModel.C line 62 to 73
     volScalarField::Internal divU(fvc::div(fvc::absolute(phi_ / fvc::interpolate(rho), U_)));
 
-    tmp<volTensorField> tgradU = fvc::grad(U_);
-    volScalarField S2(2 * magSqr(symm(tgradU())));
-    volScalarField::Internal GbyNu0((tgradU() && dev(twoSymm(tgradU()))));
+    // grad(U) is shared with the flow residual and correctNut. Only the cell
+    // values of S2 are used
+    const volTensorField& gradU = DAUtility::cachedGrad(U_);
+    const volScalarField::Internal S2(2 * magSqr(symm(gradU())));
+    volScalarField::Internal GbyNu0((gradU() && dev(twoSymm(gradU()))));
     volScalarField::Internal& G = const_cast<volScalarField::Internal&>(GPtr_());
     G = nut_() * GbyNu0;
 
@@ -740,13 +789,13 @@ void DAkOmegaSST::calcResiduals(const dictionary& options)
             fvm::ddt(phase_, rho, omega_)
                 + fvm::div(phaseRhoPhi_, omega_, divOmegaScheme)
                 - fvm::laplacian(phase_ * rho * DomegaEff(F1), omega_)
-            == phase_() * rho() * gamma * GbyNu(GbyNu0, F23(), S2()) * betaFIOmega_()
+            == phase_() * rho() * gamma * GbyNu(GbyNu0, F23(), S2) * betaFIOmega_()
                 - fvm::SuSp((2.0 / 3.0) * phase_() * rho() * gamma * divU, omega_)
                 - fvm::Sp(phase_() * rho() * beta * omega_(), omega_)
                 - fvm::SuSp(
                     phase_() * rho() * (F1() - scalar(1)) * CDkOmega() / omega_(),
                     omega_)
-                + Qsas(S2(), gamma, beta)
+                + Qsas(S2, gamma, beta)
                 + omegaSource()
 
         );
@@ -766,6 +815,13 @@ void DAkOmegaSST::calcResiduals(const dictionary& options)
         }
         else
         {
+            if (constrainOmegaNearWall_)
+            {
+                // near wall rows: diag*omega = diag*omegaWallFunction, same as boundaryManipulate in the
+                // primal. NOTE: setValues also sets omega to the target, it is reset by setOmegaNearWall below
+                omegaEqn.ref().setValues(omegaNearWallCells_, omegaNearWallTarget_);
+            }
+
             // reset the corrected omega near wall cell to its perturbed value
             this->setOmegaNearWall();
 
@@ -783,10 +839,8 @@ void DAkOmegaSST::calcResiduals(const dictionary& options)
             - fvm::laplacian(phase_ * rho * DkEff(F1), k_)
         == phase_() * rho() * Pk(G) * betaFIK_()
             - fvm::SuSp((2.0 / 3.0) * phase_() * rho() * divU, k_)
-            - fvm::Sp(phase_() * rho() * epsilonByk(F1, tgradU()), k_)
+            - fvm::Sp(phase_() * rho() * epsilonByk(F1, gradU), k_)
             + kSource());
-
-    tgradU.clear();
 
     kEqn.ref().relax();
 
@@ -813,16 +867,14 @@ void DAkOmegaSST::calcResiduals(const dictionary& options)
     return;
 }
 
-void DAkOmegaSST::getFvMatrixFields(
-    const word varName,
-    scalarField& diag,
-    scalarField& upper,
-    scalarField& lower)
+tmp<fvScalarMatrix> DAkOmegaSST::pcEqn(const word varName)
 {
-    /* 
+    /*
     Description:
-        return the diag(), upper(), and lower() scalarFields from the turbulence model's fvMatrix
-        this will be use to compute the preconditioner matrix
+        return the (relaxed) fvMatrix of k or omega with the div(pc) scheme, used by
+        getFvMatrixFields and getFvMatrixCoupledCoeffs to compute the preconditioner matrix.
+        If constrainOmegaNearWall_, the near wall rows of omega are set to diagonal only,
+        consistent with the omega residual
     */
 
     if (varName != "k" && varName != "omega")
@@ -861,7 +913,7 @@ void DAkOmegaSST::getFvMatrixFields(
         volScalarField::Internal beta(this->beta(F1));
 
         // Turbulent frequency equation
-        fvScalarMatrix omegaEqn(
+        tmp<fvScalarMatrix> omegaEqn(
             fvm::ddt(phase_, rho, omega_)
                 + fvm::div(phaseRhoPhi_, omega_, "div(pc)")
                 - fvm::laplacian(phase_ * rho * DomegaEff(F1), omega_)
@@ -876,32 +928,154 @@ void DAkOmegaSST::getFvMatrixFields(
 
         );
 
-        omegaEqn.relax();
+        omegaEqn.ref().relax();
+
+        if (constrainOmegaNearWall_)
+        {
+            // diagonal only near wall rows, same as the residual (setValues also changes omega, reset below)
+            omegaEqn.ref().setValues(omegaNearWallCells_, omegaNearWallTarget_);
+        }
 
         // reset the corrected omega near wall cell to its perturbed value
         this->setOmegaNearWall();
 
-        diag = omegaEqn.D();
-        upper = omegaEqn.upper();
-        lower = omegaEqn.lower();
+        return omegaEqn;
     }
-    else if (varName == "k")
+
+    // Turbulent kinetic energy equation
+    tmp<fvScalarMatrix> kEqn(
+        fvm::ddt(phase_, rho, k_)
+            + fvm::div(phaseRhoPhi_, k_, "div(pc)")
+            - fvm::laplacian(phase_ * rho * DkEff(F1), k_)
+        == phase_() * rho() * Pk(G) * betaFIK_()
+            - fvm::SuSp((2.0 / 3.0) * phase_() * rho() * divU, k_)
+            - fvm::Sp(phase_() * rho() * epsilonByk(F1, tgradU()), k_)
+            + kSource());
+
+    kEqn.ref().relax();
+
+    return kEqn;
+}
+
+void DAkOmegaSST::getFvMatrixFields(
+    const word varName,
+    scalarField& diag,
+    scalarField& upper,
+    scalarField& lower)
+{
+    /* 
+    Description:
+        return the diag(), upper(), and lower() scalarFields from the turbulence model's fvMatrix
+        this will be use to compute the preconditioner matrix
+    */
+
+    tmp<fvScalarMatrix> eqn(this->pcEqn(varName));
+
+    diag = eqn().D();
+    upper = eqn().upper();
+    lower = eqn().lower();
+}
+
+void DAkOmegaSST::getFvMatrixCoupledCoeffs(
+    const word varName,
+    List<scalarField>& coupledCoeffs)
+{
+    /*
+    Description:
+        return the boundaryCoeffs of the coupled (processor) patches of the same fvMatrix as
+        getFvMatrixFields (empty for the other patches). The coefficient of the neighbour cell
+        across a coupled face is -boundaryCoeffs (see fvMatrix::operator&)
+    */
+
+    tmp<fvScalarMatrix> eqn(this->pcEqn(varName));
+
+    coupledCoeffs.setSize(mesh_.boundary().size());
+    forAll(mesh_.boundary(), patchI)
     {
-        // Turbulent kinetic energy equation
-        fvScalarMatrix kEqn(
-            fvm::ddt(phase_, rho, k_)
-                + fvm::div(phaseRhoPhi_, k_, "div(pc)")
-                - fvm::laplacian(phase_ * rho * DkEff(F1), k_)
-            == phase_() * rho() * Pk(G) * betaFIK_()
-                - fvm::SuSp((2.0 / 3.0) * phase_() * rho() * divU, k_)
-                - fvm::Sp(phase_() * rho() * epsilonByk(F1, tgradU()), k_)
-                + kSource());
+        if (mesh_.boundary()[patchI].coupled())
+        {
+            coupledCoeffs[patchI] = eqn().boundaryCoeffs()[patchI];
+        }
+        else
+        {
+            coupledCoeffs[patchI].clear();
+        }
+    }
+}
 
-        kEqn.relax();
+void DAkOmegaSST::getTurbSourceJacobian(
+    const word varName,
+    scalarField& dSdVar) const
+{
+    /*
+    Description:
+        Approximate derivative of the net source (production - destruction) per unit volume wrt
+        k or omega, with F1, F2, and gradU frozen. It is positive where the source alone makes the
+        variable grow (a locally unstable pseudo-time mode). Used by the ANK solver of DANewtonKrylov
+        to limit the local pseudo time step of the turbulence variables. G is from the last residual
+        evaluation (at the base state).
+            k:     d(Pk)/dk - betaStar*omega, Pk = min(G, c1*betaStar*k*omega), G = nut*GbyNu0 ~ k
+            omega: gamma*d(GbyNu)/d(omega) - 2*beta*omega - (1 - F1)*CDkOmega/omega
+    */
 
-        diag = kEqn.D();
-        upper = kEqn.upper();
-        lower = kEqn.lower();
+    if (varName != "k" && varName != "omega")
+    {
+        FatalErrorIn("getTurbSourceJacobian")
+            << "varName not valid. It has to be k or omega"
+            << exit(FatalError);
+    }
+
+    const volScalarField rho = this->rho();
+    const volScalarField::Internal& G = GPtr_();
+
+    if (varName == "k")
+    {
+        forAll(dSdVar, cellI)
+        {
+            const scalar PkLim = c1_.value() * betaStar_.value() * k_[cellI] * omega_[cellI];
+            // Pk is linear in k in both branches of the limiter (if/else instead of ?: for the AD types)
+            scalar dPkdk = c1_.value() * betaStar_.value() * omega_[cellI];
+            if (G[cellI] < PkLim)
+            {
+                dPkdk = G[cellI] / max(k_[cellI], VSMALL);
+            }
+            dSdVar[cellI] =
+                rho[cellI] * (dPkdk * betaFIK_[cellI] - betaStar_.value() * omega_[cellI]);
+        }
+    }
+    else
+    {
+        tmp<volTensorField> tgradU = fvc::grad(U_);
+        const volScalarField S2(2 * magSqr(symm(tgradU())));
+        const volScalarField::Internal GbyNu0((tgradU() && dev(twoSymm(tgradU()))));
+        const volScalarField CDkOmega(
+            (scalar(2) * alphaOmega2_) * (fvc::grad(k_) & fvc::grad(omega_)) / omega_);
+        const volScalarField F1(this->F1(CDkOmega));
+        const volScalarField F23(this->F23());
+        const volScalarField::Internal gamma(this->gamma(F1));
+        const volScalarField::Internal beta(this->beta(F1));
+
+        const scalar c1a1BetaStar = c1_.value() / a1_.value() * betaStar_.value();
+        forAll(dSdVar, cellI)
+        {
+            const scalar w = omega_[cellI];
+            const scalar b1F2S = b1_.value() * F23[cellI] * sqrt(S2[cellI]);
+            const scalar GbyNuLim = c1a1BetaStar * w * max(a1_.value() * w, b1F2S);
+            // d(GbyNu)/d(omega) is nonzero only if the production limiter is active
+            scalar dGbyNu = 0.0;
+            if (GbyNuLim < GbyNu0[cellI])
+            {
+                dGbyNu = c1a1BetaStar * b1F2S;
+                if (a1_.value() * w > b1F2S)
+                {
+                    dGbyNu = 2.0 * c1a1BetaStar * a1_.value() * w;
+                }
+            }
+            dSdVar[cellI] = rho[cellI]
+                * (gamma[cellI] * dGbyNu * betaFIOmega_[cellI]
+                   - 2.0 * beta[cellI] * w
+                   - (1.0 - F1[cellI]) * CDkOmega[cellI] / w);
+        }
     }
 }
 
