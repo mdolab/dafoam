@@ -123,7 +123,7 @@ void Foam::totalPressureDFFvPatchScalarField::updateCoeffs()
     const scalarField gamma(Cp / thermo.Cv(*this, Tp, patchi));
 
     // p = p0*(1 + |U|^2/(2*Cp*T))^(-gamma/(gamma - 1)) on the inflow faces (phi < 0)
-    operator==(p0_ * pow(1.0 + 0.5 * neg(phip) * magSqr(Up) / (Cp * Tp), -gamma / (gamma - 1.0)));
+    operator==(p0_* pow(1.0 + 0.5 * neg(phip) * magSqr(Up) / (Cp * Tp), -gamma / (gamma - 1.0)));
 
     fixedValueFvPatchScalarField::updateCoeffs();
 }
