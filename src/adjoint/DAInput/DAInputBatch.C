@@ -124,6 +124,7 @@ void calcXvJacTVecProduct(
         solver.calcJacTVecProduct(inputName, "volCoord", values, outputName, outputType, seed, product);
         return;
     }
+    Info << "Computing d[" << outputName << "]/d[" << inputName << "]^T * psi " << solver.getRunTime().elapsedCpuTime() << " s" << endl;
     List<double> result(localSize);
     const label base = points / passes;
     const label remainder = points % passes;

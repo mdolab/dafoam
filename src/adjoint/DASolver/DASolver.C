@@ -1772,7 +1772,11 @@ void DASolver::calcJacTVecProduct(
         product: the mat-vec product array
     */
 
-    Info << "Computing d[" << outputName << "]/d[" << inputName << "]^T * psi " << runTimePtr_->elapsedCpuTime() << " s" << endl;
+    // batched volCoord passes print once in calcXvJacTVecProduct
+    if (inputType != "inputBatch")
+    {
+        Info << "Computing d[" << outputName << "]/d[" << inputName << "]^T * psi " << runTimePtr_->elapsedCpuTime() << " s" << endl;
+    }
 
     // initialize the input and output objects
     autoPtr<DAInput> daInput(
