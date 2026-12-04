@@ -721,6 +721,9 @@ public:
     /// set the primal state init condition based on the primalBC dict
     void setPrimalInitialConditions(const label printInfo = 1);
 
+    /// replace U (and phi) with a potential-flow solution, see the potentialFlowInit option
+    void potentialFlowInit();
+
     /// write the failed mesh to disk
     void writeFailedMesh();
 
