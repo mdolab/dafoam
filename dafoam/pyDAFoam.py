@@ -111,6 +111,16 @@ class DAOPTION(object):
         ## }
         self.primalInitCondition = {}
 
+        ## Replace the initial U with a potential-flow solution (after primalInitCondition and primalBC are set).
+        ## This avoids the startup transient from a uniform field that can push cells near junctions onto the
+        ## primalVarBounds. No OpenFOAM setting is needed. UMax caps |U| (direction kept) to remove the
+        ## potential-flow singularities at sharp corners; the default 1e16 means no cap. It is skipped, keeping
+        ## the initial field, if no patch fixes the potential and the boundary fluxes do not balance
+        ## (e.g., pressure-driven inlets).
+        ## Example
+        ## "potentialFlowInit": {"active": True, "UMax": 1.5 * U0}
+        self.potentialFlowInit = {"active": False, "UMax": 1e16, "nNonOrthCorr": 20}
+
         ## State normalization for dRdWT computation. Typically, we set far field value for each state
         ## variable. NOTE: If you forget to set normalization value for a state variable, the adjoint
         ## may not converge or it may be inaccurate! For "phi", use 1.0 to normalization

@@ -3713,6 +3713,149 @@ void DASolver::setPrimalBoundaryConditions(const label printInfo)
             this->updateStateBoundaryConditions();
         }
     }
+
+    // the potential flow needs both the initial and boundary conditions, so run it after both are set
+    this->potentialFlowInit();
+}
+
+void DASolver::potentialFlowInit()
+{
+    /*
+    Description:
+        Replace U with a potential-flow solution (same algorithm as potentialFoam) so the primal
+        does not start from a uniform field. This avoids the violent startup transient that can
+        push cells near junctions onto the primalVarBounds. Everything is hard-coded here, so no
+        fvSchemes/fvSolution/0 entries are needed:
+        - Phi is zeroGradient wherever U is not zeroGradient (walls and farfield, so the boundary
+          flux comes from U), fixedValue 0 where U is zeroGradient (outlets), and keeps constraint
+          patch types (symmetry, processor, etc.). If no patch fixes Phi, cell 0 is the reference.
+        - |U| is capped at UMax (magnitude, direction kept) to remove corner singularities.
+        - Skipped (initial field kept) if there is no U field or if no patch fixes Phi and the
+          boundary fluxes do not balance (e.g., pressure-driven inlets).
+    */
+
+    const dictionary& potDict = daOptionPtr_->getAllOptions().subDict("potentialFlowInit");
+    if (!potDict.getLabel("active"))
+    {
+        return;
+    }
+
+    const fvMesh& mesh = meshPtr_();
+    if (!mesh.thisDb().foundObject<volVectorField>("U"))
+    {
+        Info << "Potential flow initialization skipped: no U field" << endl;
+        return;
+    }
+    volVectorField& U = const_cast<volVectorField&>(mesh.thisDb().lookupObject<volVectorField>("U"));
+
+    // Phi boundary types
+    wordList PhiTypes(U.boundaryField().size(), word("zeroGradient"));
+    forAll(U.boundaryField(), patchI)
+    {
+        const word& patchType = mesh.boundaryMesh()[patchI].type();
+        if (polyPatch::constraintType(patchType))
+        {
+            PhiTypes[patchI] = patchType;
+        }
+        else if (U.boundaryField()[patchI].type() == "zeroGradient")
+        {
+            PhiTypes[patchI] = "fixedValue";
+        }
+    }
+
+    volScalarField Phi(
+        IOobject("Phi", mesh.time().timeName(), mesh, IOobject::NO_READ, IOobject::NO_WRITE, false),
+        mesh,
+        dimensionedScalar("Phi", dimLength * dimVelocity, 0.0),
+        PhiTypes);
+    // register Phi in fluxRequired here so fvSchemes needs no entry
+    mesh.setFluxRequired(Phi.name());
+
+    dictionary refDict;
+    refDict.add("PhiRefCell", 0);
+    refDict.add("PhiRefValue", 0.0);
+    label PhiRefCell = 0;
+    scalar PhiRefValue = 0.0;
+    bool needRef = setRefCell(Phi, refDict, PhiRefCell, PhiRefValue);
+
+    surfaceScalarField phiPot("phiPot", linearInterpolate(U) & mesh.Sf());
+
+    // if no patch fixes Phi, the boundary fluxes must balance, otherwise the Phi equation has no
+    // solution (e.g., pressure-driven inlets). Skip and keep the initial field in that case
+    if (needRef)
+    {
+        scalar netFlux = 0.0;
+        scalar absFlux = 0.0;
+        forAll(phiPot.boundaryField(), patchI)
+        {
+            if (!phiPot.boundaryField()[patchI].coupled())
+            {
+                netFlux += sum(phiPot.boundaryField()[patchI]);
+                absFlux += sum(mag(phiPot.boundaryField()[patchI]));
+            }
+        }
+        reduce(netFlux, sumOp<scalar>());
+        reduce(absFlux, sumOp<scalar>());
+        if (mag(netFlux) > 1e-3 * absFlux)
+        {
+            Info << "Potential flow initialization skipped: boundary fluxes do not balance (net "
+                 << netFlux << ", total " << absFlux << ")" << endl;
+            return;
+        }
+    }
+
+    dictionary solverDict;
+    solverDict.add("solver", "GAMG");
+    solverDict.add("smoother", "GaussSeidel");
+    solverDict.add("tolerance", 1e-6);
+    solverDict.add("relTol", 0.0);
+
+    label nNonOrthCorr = potDict.getLabel("nNonOrthCorr");
+    for (label nonOrth = 0; nonOrth <= nNonOrthCorr; nonOrth++)
+    {
+        fvScalarMatrix PhiEqn(
+            fvm::laplacian(dimensionedScalar("1", dimless, 1.0), Phi) == fvc::div(phiPot));
+        PhiEqn.setReference(PhiRefCell, PhiRefValue);
+        PhiEqn.solve(solverDict);
+        if (nonOrth == nNonOrthCorr)
+        {
+            phiPot -= PhiEqn.flux();
+        }
+    }
+
+    U = fvc::reconstruct(phiPot);
+    scalar UMax = potDict.getScalar("UMax");
+    label nCapped = 0;
+    forAll(U, cellI)
+    {
+        scalar UMag = mag(U[cellI]);
+        if (UMag > UMax)
+        {
+            U[cellI] *= UMax / UMag;
+            nCapped++;
+        }
+    }
+    U.correctBoundaryConditions();
+    reduce(nCapped, sumOp<label>());
+
+    Info << "Potential flow initialization: " << nCapped << " cells capped to |U| = " << UMax << endl;
+
+    // phi must be consistent with the new U (mass flux for compressible solvers)
+    if (mesh.thisDb().foundObject<surfaceScalarField>("phi"))
+    {
+        surfaceScalarField& phi = const_cast<surfaceScalarField&>(mesh.thisDb().lookupObject<surfaceScalarField>("phi"));
+        if (mesh.thisDb().foundObject<volScalarField>("rho"))
+        {
+            const volScalarField& rho = mesh.thisDb().lookupObject<volScalarField>("rho");
+            phi = linearInterpolate(rho * U) & mesh.Sf();
+        }
+        else
+        {
+            phi = linearInterpolate(U) & mesh.Sf();
+        }
+    }
+
+    this->updateStateBoundaryConditions();
 }
 
 void DASolver::setPrimalInitialConditions(const label printInfo)
