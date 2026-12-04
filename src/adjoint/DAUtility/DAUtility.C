@@ -705,6 +705,9 @@ void DAUtility::boundVar(
 
     if (printToScreen)
     {
+        // Info prints on the master only, so gather the flags from all processors
+        reduce(useUpperBound, maxOp<label>());
+        reduce(useLowerBound, maxOp<label>());
         if (useUpperBound)
         {
             Info << "Bounding " << var.name() << "<" << varMax << endl;
@@ -798,6 +801,9 @@ void DAUtility::boundVar(
 
     if (printToScreen)
     {
+        // Info prints on the master only, so gather the flags from all processors
+        reduce(useUpperBound, maxOp<label>());
+        reduce(useLowerBound, maxOp<label>());
         if (useUpperBound)
         {
             Info << "Bounding " << var.name() << "<" << varMax << endl;
