@@ -47,32 +47,55 @@ using namespace Foam;
 
 namespace
 {
-// A prism has one disjoint matching cap and one quad per bottom edge.
-// Transition polyhedra are kept as neighbours; their volumes are never cut.
-label oppositeCap(const fvMesh& mesh, label celli, label bottom)
+// A column cell is cut by splitting every edge that leaves its bottom face. That gives
+// one closed loop when no other face crosses between bottom points and the rest more
+// than twice. Side faces may span several bottom edges and the top may be several faces
+// or taper onto the bottom, as at refinement transitions and where snappy's seed layer
+// thins to zero. Other polyhedra are kept as neighbours; their volumes are never cut.
+bool columnCell(const fvMesh& mesh, label celli, label bottom)
 {
     const face& base = mesh.faces()[bottom];
-    const cell& faces = mesh.cells()[celli];
-    if (faces.size() != base.size() + 2)
-        return -1;
-    label cap = -1;
-    for (const label facei : faces)
+    for (const label facei : mesh.cells()[celli])
     {
         if (facei == bottom)
             continue;
         const face& f = mesh.faces()[facei];
-        label shared = 0;
-        for (const label pointi : f)
-            shared += base.found(pointi);
-        if (!shared && f.size() == base.size() && cap == -1)
+        label crossings = 0, onBase = 0;
+        forAll(f, k)
+        {
+            onBase += base.found(f[k]);
+            crossings += (base.found(f[k]) != base.found(f.nextLabel(k)));
+        }
+        if (crossings > 2 || onBase == f.size())
+            return false;
+    }
+    return true;
+}
+
+// The single face of a column cell sharing no point with its bottom, or -1.
+label oppositeCap(const fvMesh& mesh, label celli, label bottom)
+{
+    const face& base = mesh.faces()[bottom];
+    label cap = -1;
+    for (const label facei : mesh.cells()[celli])
+    {
+        if (facei == bottom)
+            continue;
+        bool shared = false;
+        for (const label pointi : mesh.faces()[facei])
+            shared = shared || base.found(pointi);
+        if (!shared)
+        {
+            if (cap != -1)
+                return -1;
             cap = facei;
-        else if (shared != 2 || f.size() != 4)
-            return -1;
+        }
     }
     return cap;
 }
 
-// Collect the cells and lower caps of a continuous prism column from the wall.
+// Collect the cells and lower caps of a continuous column from the wall. Cells below
+// the top must have a single cap leading to the next cell; the top cell may taper.
 bool trace(const fvMesh& mesh, label wall, labelList& cells, labelList& bottoms)
 {
     label facei = wall;
@@ -81,12 +104,13 @@ bool trace(const fvMesh& mesh, label wall, labelList& cells, labelList& bottoms)
     {
         bottoms[i] = facei;
         cells[i] = celli;
-        facei = oppositeCap(mesh, celli, facei);
-        if (facei < 0)
+        if (!columnCell(mesh, celli, facei))
             return false;
-        // The last seed cap may adjoin the core on the neighbouring rank.
-        if (!mesh.isInternalFace(facei))
-            return i + 1 == cells.size() && mesh.boundaryMesh()[mesh.boundaryMesh().whichPatch(facei)].coupled();
+        if (i + 1 == cells.size())
+            return true;
+        facei = oppositeCap(mesh, celli, facei);
+        if (facei < 0 || !mesh.isInternalFace(facei))
+            return false;
         celli = mesh.faceOwner()[facei] == celli
             ? mesh.faceNeighbour()[facei]
             : mesh.faceOwner()[facei];
@@ -143,12 +167,14 @@ void setParallelCuts(const fvMesh& mesh, const cellCuts& local, meshCutter& cutt
 
 }
 
-bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const label target, const scalar requestedGrowth, const dictionary& quality, const scalar minimumCoverage, const volScalarField& seedCounts, bitSet& rejected)
+bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const label target, const scalar requestedGrowth, const dictionary& quality, const scalar minimumCoverage, const volScalarField& seedCounts, labelList& passLimit, const bool finalAttempt)
 {
 
     const word instance = mesh.facesInstance();
     DynamicList<label> walls;
     DynamicList<bool> fullSeed;
+    // Faces snappy did not extrude; with a single seed layer their wall cell is cut instead.
+    DynamicList<bool> unextruded;
     label seed = -1;
     forAll(parameters.numLayers(), patchi)
     {
@@ -163,6 +189,7 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
         {
             walls.append(patch.start() + i);
             fullSeed.append(seedCounts.boundaryField()[patchi][i] >= seed);
+            unextruded.append(seedCounts.boundaryField()[patchi][i] <= 0);
         }
     }
     const label totalWalls = returnReduce(walls.size(), sumOp<label>());
@@ -187,6 +214,28 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
     };
     DynamicList<Segment> segments;
     forAll(subdivisions, i) segments.append(Segment {i, subdivisions[i]});
+    // Layers in a column after each bisection pass; a column stopped early keeps the
+    // same graded cuts as the full stack, only fewer of them.
+    DynamicList<label> layersAfter(1, seed);
+    {
+        labelList counts(subdivisions);
+        while (counts.size() < target)
+        {
+            DynamicList<label> next;
+            for (const label n : counts)
+            {
+                next.append((n + 1) / 2);
+                if ((n + 1) / 2 < n)
+                    next.append(n - (n + 1) / 2);
+            }
+            counts.transfer(next);
+            layersAfter.append(counts.size());
+        }
+    }
+    const label nPasses = layersAfter.size() - 1;
+    // Each column starts with every pass allowed; a failed quality check lowers it.
+    if (passLimit.empty())
+        passLimit.setSize(walls.size(), nPasses);
     boolList eligible(walls.size(), true);
     // Protect edges on selected wall faces, including edges shared by two patches.
     boolList protectedEdges(mesh.nEdges(), false);
@@ -195,6 +244,7 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
             protectedEdges[edgei] = true;
     syncTools::syncEdgeList(mesh, protectedEdges, orEqOp<bool>(), false);
     labelList origin(mesh.nCells(), -1);
+    label pass = 0;
     while (segments.size() < target)
     {
         const label depth = segments.size();
@@ -203,11 +253,14 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
         Map<scalar> weights;
         forAll(walls, w)
         {
-            if (rejected.test(w) || !fullSeed[w] || !eligible[w])
+            if (passLimit[w] <= 0 || !(fullSeed[w] || (unextruded[w] && seed == 1)) || !eligible[w])
             {
                 eligible[w] = false;
                 continue;
             }
+            // A column whose limit is reached keeps its cells; only active columns are traced.
+            if (pass >= passLimit[w])
+                continue;
             if (!trace(mesh, walls[w], cells, bottoms))
             {
                 eligible[w] = false;
@@ -218,7 +271,7 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
                 forAll(cells, i)
                 {
                     // Never continue a truncated column into a hexahedral core cell.
-                    if (seedCounts[cells[i]] <= 0)
+                    if (fullSeed[w] && seedCounts[cells[i]] <= 0)
                         eligible[w] = false;
                     const face& base = mesh.faces()[bottoms[i]];
                     for (const label edgei : mesh.cellEdges(cells[i]))
@@ -266,15 +319,33 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
         const labelList edges(weights.toc());
         scalarField fractions(edges.size());
         forAll(edges, i) fractions[i] = weights[edges[i]];
-        // cellCuts can dump OBJ files to "." even with verbosity disabled.
-        // Isolate just its constructor so all case I/O still uses the normal directory.
+        // cellCuts warns and dumps three OBJ files for every cell whose anchors look
+        // geometrically inconsistent, even with verbosity disabled, and still cuts it.
+        // Silence its constructor, keep the files in a scratch directory, and report
+        // only how many cells it flagged.
         const fileName previousDir(cwd());
         char scratch[] = "/tmp/snappyHexMeshDF-XXXXXX";
         if (!::mkdtemp(scratch) || !chDir(scratch))
             FatalErrorInFunction << "Cannot create diagnostic directory" << exit(FatalError);
+        const int messageLevel = messageStream::level;
+        messageStream::level = 0;
+        // A failed stream state is fatal in OpenFOAM, so discard the text instead.
+        struct discardBuffer : std::streambuf
+        {
+            int overflow(int c) override { return traits_type::not_eof(c); }
+        } discard;
+        std::streambuf* poutBuffer = Pout.stdStream().rdbuf(&discard);
         cellCuts cuts(mesh, cutCells.toc(), labelList(), edges, fractions, false);
+        Pout.stdStream().rdbuf(poutBuffer);
+        messageStream::level = messageLevel;
+        label nFlagged = 0;
+        for (const fileName& f : readDir(scratch))
+            nFlagged += f.starts_with("anchors_");
         if (!chDir(previousDir) || !rmDir(scratch))
             FatalErrorInFunction << "Cannot clean diagnostic directory " << scratch << exit(FatalError);
+        if (returnReduce(nFlagged, sumOp<label>()))
+            Info << "Cut cells whose anchors cellCuts flagged as inconsistent (cut anyway): "
+                 << returnReduce(nFlagged, sumOp<label>()) << endl;
         meshCutter cutter(mesh);
         polyTopoChange changes(mesh);
         if (Pstream::parRun())
@@ -299,28 +370,69 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
                 next.append(Segment {segment.seedIndex, segment.layers - lower});
         }
         segments.transfer(next);
+        ++pass;
         Info << "Prism subdivision pass to " << segments.size() << " layers" << endl;
     }
 
     // Retry from the untouched seed when a cut violates the case quality limits.
+    // Columns touching a bad face lose one bisection pass instead of the whole stack,
+    // so a difficult column still gets as many graded layers as the limits allow.
     labelHashSet badFaces;
     motionSmoother::checkMesh(false, mesh, quality, badFaces);
     const label badCount = returnReduce(badFaces.size(), sumOp<label>());
-    if (badCount)
+    if (badCount && finalAttempt)
+        WarningInFunction << "Keeping " << badCount << " faces that fail the quality limits after maxRetries retries"
+                          << endl;
+    else if (badCount)
     {
-        const label before = returnReduce(label(rejected.count()), sumOp<label>());
+        // Blame the columns on either side of a bad face. When neither side can lose a
+        // pass (a core cell or an already uncut column), the face was disturbed by cuts
+        // in nearby columns, which split its edges and shift the cell centres, so blame
+        // the columns around its points instead.
+        bitSet implicated(walls.size());
         boolList badPoints(mesh.nPoints(), false);
+        labelList sideOrigin(mesh.nBoundaryFaces(), -1);
+        forAll(sideOrigin, b)
+        {
+            const label w = origin[mesh.faceOwner()[mesh.nInternalFaces() + b]];
+            sideOrigin[b] = w >= 0 && passLimit[w] > 0 ? w : -1;
+        }
+        syncTools::swapBoundaryFaceList(mesh, sideOrigin);
         for (const label facei : badFaces)
-            for (const label pointi : mesh.faces()[facei])
-                badPoints[pointi] = true;
+        {
+            label own = origin[mesh.faceOwner()[facei]];
+            label nei = mesh.isInternalFace(facei) ? origin[mesh.faceNeighbour()[facei]] : -1;
+            if (own >= 0 && passLimit[own] <= 0) own = -1;
+            if (nei >= 0 && passLimit[nei] <= 0) nei = -1;
+            if (own >= 0) implicated.set(own);
+            if (nei >= 0) implicated.set(nei);
+            // A column on the other rank is blamed there through its own copy of the face.
+            const bool remote = !mesh.isInternalFace(facei) && sideOrigin[facei - mesh.nInternalFaces()] >= 0;
+            if (own < 0 && nei < 0 && !remote)
+                for (const label pointi : mesh.faces()[facei])
+                    badPoints[pointi] = true;
+        }
         syncTools::syncPointList(mesh, badPoints, orEqOp<bool>(), false);
-        forAll(badPoints, pointi) if (badPoints[pointi]) for (const label c : mesh.pointCells()[pointi]) if (origin[c] >= 0) rejected.set(origin[c]);
-        const label after = returnReduce(label(rejected.count()), sumOp<label>());
-        Info << "Rejected " << badCount << " face reports; excluding "
-             << after << " seed columns" << endl;
-        if (after == before)
-            FatalErrorInFunction << "Quality failure outside all candidate columns" << exit(FatalError);
-        return false;
+        forAll(badPoints, pointi) if (badPoints[pointi]) for (const label c : mesh.pointCells()[pointi]) if (origin[c] >= 0) implicated.set(origin[c]);
+        label lowered = 0;
+        for (const label w : implicated)
+        {
+            if (passLimit[w] > 0)
+            {
+                --passLimit[w];
+                ++lowered;
+            }
+        }
+        reduce(lowered, sumOp<label>());
+        label uncut = 0;
+        for (const label limit : passLimit) uncut += (limit <= 0);
+        reduce(uncut, sumOp<label>());
+        Info << "Rejected " << badCount << " face reports; lowered the pass limit of "
+             << lowered << " seed columns (" << uncut << " left uncut)" << endl;
+        if (lowered)
+            return false;
+        WarningInFunction << "No column touching the " << badCount
+                          << " bad faces can lose another pass; keeping them" << endl;
     }
 
     // Verify the new cap-to-cap connectivity before writing the final mesh.
@@ -332,6 +444,8 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
     if (finalFaceCount != walls.size())
         FatalErrorInFunction << "Wall face count changed" << exit(FatalError);
     scalar wallArea = 0, coveredArea = 0;
+    labelList partialCounts(nPasses + 1, Zero);
+    label unextrudedComplete = 0, unextrudedTotal = 0;
     forAll(walls, w)
     {
         const label wall = walls[w];
@@ -350,7 +464,17 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
 
         const scalar area = mag(mesh.faceAreas()[wall]);
         wallArea += area;
-        if (!eligible[w] || !trace(mesh, wall, cells, bottoms))
+        unextrudedTotal += unextruded[w];
+        if (!eligible[w])
+            continue;
+        if (passLimit[w] <= 0)
+            continue;
+        if (passLimit[w] < nPasses)
+        {
+            ++partialCounts[passLimit[w]];
+            continue;
+        }
+        if (!trace(mesh, wall, cells, bottoms))
             continue;
         // All counted cells must descend from the verified seed column.
         bool ownColumn = true;
@@ -358,10 +482,16 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
             ownColumn = ownColumn && origin[c] == w;
         if (ownColumn)
         {
+            unextrudedComplete += unextruded[w];
             ++complete[mesh.boundaryMesh().whichPatch(wall)];
             coveredArea += area;
         }
     }
+    reduce(partialCounts, sumOp<labelList>());
+    Info << "Unextruded wall faces whose wall cell received the full stack: "
+         << returnReduce(unextrudedComplete, sumOp<label>()) << '/' << returnReduce(unextrudedTotal, sumOp<label>()) << nl;
+    for (label p = 1; p < nPasses; ++p)
+        Info << "Partially subdivided columns with " << layersAfter[p] << " layers: " << partialCounts[p] << nl;
     label totalComplete = 0;
     for (label patchi = 0; patchi < mesh.boundaryMesh().nNonProcessor(); ++patchi)
     {
@@ -380,8 +510,30 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
     Info << "Verified " << target << "-prism columns total: " << totalComplete
          << '/' << totalWalls << " (" << 100 * coverage << "%)" << endl;
     Info << "Verified coverage by selected wall area: " << 100 * coveredArea / wallArea << "%" << endl;
+
+    // Report how far the wall-adjacent cell centres sit from their wall faces.
+    scalarField distance(walls.size());
+    forAll(walls, w)
+    {
+        const label facei = walls[w];
+        const vector n = mesh.faceAreas()[facei] / mag(mesh.faceAreas()[facei]);
+        distance[w] = mag((mesh.cellCentres()[mesh.faceOwner()[facei]] - mesh.faceCentres()[facei]) & n);
+    }
+    List<scalarField> gathered(Pstream::nProcs());
+    gathered[Pstream::myProcNo()] = distance;
+    Pstream::allGatherList(gathered);
+    scalarField all(ListListOps::combine<scalarField>(gathered, accessOp<scalarField>()));
+    Foam::sort(all);
+    const scalar median = all[all.size() / 2];
+    label far = 0;
+    for (const scalar d : all) far += (d > 10 * median);
+    Info << "Near-wall cell centre distance: min " << all.first() << " mean " << average(all)
+         << " median " << median << " p99 " << all[label(0.99 * (all.size() - 1))]
+         << " max " << all.last() << nl
+         << "Near-wall cells farther than 10x the median distance: " << far << '/' << all.size() << endl;
     if (coverage <= minimumCoverage)
-        FatalErrorInFunction << "Prism coverage does not exceed " << minimumCoverage << exit(FatalError);
+        WarningInFunction << "Prism coverage " << coverage << " does not exceed minimumCoverage "
+                          << minimumCoverage << endl;
     mesh.setInstance(instance);
     if (!mesh.write())
         FatalErrorInFunction << "Mesh write failed" << exit(FatalError);

@@ -33,12 +33,17 @@ Description
     requested. Subdivision lets snappy establish the thickness and coverage
     with one seed layer, then fits the requested number of layers inside it.
 
-    For each wall face with a complete seed, the cutter divides the edges
+    For each wall face with a complete seed, and with a single seed layer
+    also for each face snappy left unextruded whose wall cell is
+    prism-shaped, the cutter divides the edges
     running away from the wall and connects the cuts across the prism.
     The first and last faces stay in place: the stack keeps its thickness
     and the surface mesh keeps its original faces. If a cut creates poor
-    cells, the cutter retries from the seed mesh, skipping the affected
-    columns. The run succeeds only if enough faces receive the full stack.
+    cells, the cutter retries from the seed mesh with one bisection pass
+    fewer in the affected columns, so they keep a thinner graded wall cell
+    instead of the whole seed. Faces that still fail after maxRetries, or
+    that no column can fix, are kept with a warning, as is a coverage below
+    minimumCoverage. The near-wall cell centre distance is reported at the end.
 
 Case inputs (snappyHexMeshDict)
     addLayersControls.layers selects the wall patches. nSurfaceLayers is
@@ -56,9 +61,13 @@ Case inputs (snappyHexMeshDict)
       growthRatio        Thickness of a sublayer divided by that of its
                          immediate inner neighbour within the same seed.
                          Use 1 for equal thickness or 1.2 for 20% growth.
-      minimumCoverage    Fraction of selected wall faces that must have
-                         a complete column. Coverage must strictly exceed
-                         this value (default 0.90). Each face counts once.
+      minimumCoverage    Fraction of selected wall faces that should have
+                         a complete column (default 0.90). Each face counts
+                         once. A lower coverage gives a warning.
+      maxRetries         Quality retries allowed after the first attempt
+                         (default 20). Each retry removes one bisection pass
+                         from the columns at bad faces; the last attempt is
+                         kept with a warning if faces still fail.
       meshQualityControls
                          Optional overrides for the inherited seed-mesh
                          quality limits, such as maxNonOrtho for the
@@ -73,8 +82,15 @@ Function inputs
     minimumCoverage  Required full-column face fraction described above.
     seedCounts       Snappy's nSurfaceLayers field. It records the achieved
                      depth at each wall face and identifies extruded cells.
-    rejected         Columns to skip on this attempt. A failed quality
-                     check adds columns to this mask for the next retry.
+    passLimit        Bisection passes allowed for each column; empty on
+                     the first attempt. A failed quality check lowers the
+                     limit of the columns it touches by one pass, so a
+                     difficult column keeps as many graded layers as the
+                     quality limits allow instead of one thick seed cell.
+    finalAttempt     Keep this attempt even if faces fail the quality limits.
+                     Returns false only when columns were lowered for a retry.
+                     Bad faces that no column can fix, or that remain on the
+                     final attempt, and low coverage give warnings, not errors.
 
 SourceFiles
     prismSubdivision.C
@@ -97,6 +113,7 @@ bool subdividePrisms(
     const Foam::dictionary& quality,
     const Foam::scalar minimumCoverage,
     const Foam::volScalarField& seedCounts,
-    Foam::bitSet& rejected);
+    Foam::labelList& passLimit,
+    const bool finalAttempt);
 
 #endif

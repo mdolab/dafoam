@@ -49,6 +49,7 @@ Description
 
 #include "argList.H"
 #include "prismSubdivision.H"
+#include "thinEdgeCapture.H"
 #include "Time.H"
 #include "fvMesh.H"
 #include "snappyRefineDriver.H"
@@ -745,11 +746,22 @@ int main(int argc, char* argv[])
     // Read the snappy controls for the existing mesh and its region.
     const word dictName("snappyHexMeshDict");
 #include "setSystemMeshDictionaryIO.H"
-    const IOdictionary meshDict(dictIO);
+    IOdictionary meshDict(dictIO);
     const dictionary* subdivision = meshDict.findDict("prismSubdivision");
     const bool overwrite = args.found("overwrite") || subdivision;
     if (subdivision && !meshDict.get<bool>("addLayers"))
         FatalIOErrorInFunction(meshDict) << "prismSubdivision requires addLayers true" << exit(FatalIOError);
+
+    // Add refinement around thin blunt edges found on the surfaces.
+    if (const dictionary* capture = meshDict.findDict("thinEdgeCapture"))
+    {
+        addThinEdgeCapture(
+            mesh,
+            *capture,
+            gMax(cbrt(mesh.V().field())),
+            meshDict.subDict("geometry"),
+            meshDict.subDict("castellatedMeshControls").subDictOrAdd("refinementRegions"));
+    }
 
     // Overall mesh generation mode
     const meshRefinement::MeshType meshType(
@@ -1812,8 +1824,9 @@ int main(int argc, char* argv[])
         const label target = subdivision->get<label>("targetLayers");
         const scalar growth = subdivision->get<scalar>("growthRatio");
         const scalar coverage = subdivision->getOrDefault<scalar>("minimumCoverage", 0.90);
-        if (!(std::isfinite(growth) && growth > 0 && coverage >= 0 && coverage < 1))
-            FatalIOErrorInFunction(*subdivision) << "Invalid growthRatio or minimumCoverage"
+        const label maxRetries = subdivision->getOrDefault<label>("maxRetries", 20);
+        if (!(std::isfinite(growth) && growth > 0 && coverage >= 0 && coverage < 1 && maxRetries >= 0))
+            FatalIOErrorInFunction(*subdivision) << "Invalid growthRatio, minimumCoverage or maxRetries"
                                                  << exit(FatalIOError);
         dictionary quality(layerQuality);
         quality.merge(subdivision->subOrEmptyDict("meshQualityControls"));
@@ -1821,11 +1834,13 @@ int main(int argc, char* argv[])
         const volScalarField seedCounts(IOobject("nSurfaceLayers", runTime.timeName(), mesh, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER), mesh);
 
         // Reload the seed for each quality retry; only the accepted trial is written.
-        bitSet rejected;
-        for (;;)
+        labelList passLimit;
+        for (label retry = 0;; ++retry)
         {
+            const string header = "Prism subdivision retry " + Foam::name(retry) + " (max " + Foam::name(maxRetries) + ")";
+            Info << nl << header.c_str() << nl << string(header.size(), '-').c_str() << endl;
             fvMesh trial(IOobject(mesh.name(), runTime.timeName(), runTime, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER));
-            if (subdividePrisms(trial, params, target, growth, quality, coverage, seedCounts, rejected))
+            if (subdividePrisms(trial, params, target, growth, quality, coverage, seedCounts, passLimit, retry == maxRetries))
                 break;
         }
         // Hex refinement addressing and seed diagnostics describe the pre-cut topology.
