@@ -332,7 +332,10 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
         // A failed stream state is fatal in OpenFOAM, so discard the text instead.
         struct discardBuffer : std::streambuf
         {
-            int overflow(int c) override { return traits_type::not_eof(c); }
+            int overflow(int c) override
+            {
+                return traits_type::not_eof(c);
+            }
         } discard;
         std::streambuf* poutBuffer = Pout.stdStream().rdbuf(&discard);
         cellCuts cuts(mesh, cutCells.toc(), labelList(), edges, fractions, false);
@@ -402,10 +405,14 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
         {
             label own = origin[mesh.faceOwner()[facei]];
             label nei = mesh.isInternalFace(facei) ? origin[mesh.faceNeighbour()[facei]] : -1;
-            if (own >= 0 && passLimit[own] <= 0) own = -1;
-            if (nei >= 0 && passLimit[nei] <= 0) nei = -1;
-            if (own >= 0) implicated.set(own);
-            if (nei >= 0) implicated.set(nei);
+            if (own >= 0 && passLimit[own] <= 0)
+                own = -1;
+            if (nei >= 0 && passLimit[nei] <= 0)
+                nei = -1;
+            if (own >= 0)
+                implicated.set(own);
+            if (nei >= 0)
+                implicated.set(nei);
             // A column on the other rank is blamed there through its own copy of the face.
             const bool remote = !mesh.isInternalFace(facei) && sideOrigin[facei - mesh.nInternalFaces()] >= 0;
             if (own < 0 && nei < 0 && !remote)
@@ -425,7 +432,8 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
         }
         reduce(lowered, sumOp<label>());
         label uncut = 0;
-        for (const label limit : passLimit) uncut += (limit <= 0);
+        for (const label limit : passLimit)
+            uncut += (limit <= 0);
         reduce(uncut, sumOp<label>());
         Info << "Rejected " << badCount << " face reports; lowered the pass limit of "
              << lowered << " seed columns (" << uncut << " left uncut)" << endl;
@@ -526,7 +534,8 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
     Foam::sort(all);
     const scalar median = all[all.size() / 2];
     label far = 0;
-    for (const scalar d : all) far += (d > 10 * median);
+    for (const scalar d : all)
+        far += (d > 10 * median);
     Info << "Near-wall cell centre distance: min " << all.first() << " mean " << average(all)
          << " median " << median << " p99 " << all[label(0.99 * (all.size() - 1))]
          << " max " << all.last() << nl
