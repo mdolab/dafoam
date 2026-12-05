@@ -89,8 +89,7 @@ SourceFiles
 #include "bitSet.H"
 
 // Subdivide complete snapped-wall prism columns without moving the wall mesh.
-bool subdividePrisms
-(
+bool subdividePrisms(
     Foam::fvMesh& mesh,
     const Foam::layerParameters& parameters,
     const Foam::label target,
@@ -98,7 +97,6 @@ bool subdividePrisms
     const Foam::dictionary& quality,
     const Foam::scalar minimumCoverage,
     const Foam::volScalarField& seedCounts,
-    Foam::bitSet& rejected
-);
+    Foam::bitSet& rejected);
 
 #endif

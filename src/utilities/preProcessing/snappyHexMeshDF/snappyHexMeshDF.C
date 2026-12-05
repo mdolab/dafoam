@@ -86,24 +86,19 @@ using namespace Foam;
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 // Convert size (as fraction of defaultCellSize) to refinement level
-label sizeCoeffToRefinement
-(
-    const scalar level0Coeff,   // ratio of hex cell size v.s. defaultCellSize
-    const scalar sizeCoeff
-)
+label sizeCoeffToRefinement(
+    const scalar level0Coeff, // ratio of hex cell size v.s. defaultCellSize
+    const scalar sizeCoeff)
 {
-     return round(::log(level0Coeff/sizeCoeff)/::log(2));
+    return round(::log(level0Coeff / sizeCoeff) / ::log(2));
 }
 
-
-autoPtr<refinementSurfaces> createRefinementSurfaces
-(
+autoPtr<refinementSurfaces> createRefinementSurfaces(
     const searchableSurfaces& allGeometry,
     const dictionary& surfacesDict,
     const dictionary& shapeControlDict,
     const label gapLevelIncrement,
-    const scalar level0Coeff
-)
+    const scalar level0Coeff)
 {
     autoPtr<refinementSurfaces> surfacePtr;
 
@@ -166,39 +161,29 @@ autoPtr<refinementSurfaces> createRefinementSurfaces
             const scalar surfaceCellSize =
                 scsDict.get<scalar>("surfaceCellSizeCoeff");
 
-            const label refLevel = sizeCoeffToRefinement
-            (
+            const label refLevel = sizeCoeffToRefinement(
                 level0Coeff,
-                surfaceCellSize
-            );
+                surfaceCellSize);
 
             globalMinLevel[surfi] = refLevel;
             globalMaxLevel[surfi] = refLevel;
             globalLevelIncr[surfi] = gapLevelIncrement;
 
             // Surface zones
-            surfZones.set
-            (
+            surfZones.set(
                 surfi,
-                new surfaceZonesInfo
-                (
+                new surfaceZonesInfo(
                     surface,
                     shapeDict,
-                    allGeometry.regionNames()[surfaces[surfi]]
-                )
-            );
-
+                    allGeometry.regionNames()[surfaces[surfi]]));
 
             // Global perpendicular angle
             if (shapeDict.found("patchInfo"))
             {
-                globalPatchInfo.set
-                (
+                globalPatchInfo.set(
                     surfi,
-                    shapeDict.subDict("patchInfo").clone()
-                );
+                    shapeDict.subDict("patchInfo").clone());
             }
-
 
             // Per region override of patchInfo
 
@@ -213,18 +198,14 @@ autoPtr<refinementSurfaces> createRefinementSurfaces
                     if (regionsDict.found(regionNames[regioni]))
                     {
                         // Get the dictionary for region
-                        const dictionary& regionDict = regionsDict.subDict
-                        (
-                            regionNames[regioni]
-                        );
+                        const dictionary& regionDict = regionsDict.subDict(
+                            regionNames[regioni]);
 
                         if (regionDict.found("patchInfo"))
                         {
-                            regionPatchInfo[surfi].insert
-                            (
+                            regionPatchInfo[surfi].insert(
                                 regioni,
-                                regionDict.subDict("patchInfo").clone()
-                            );
+                                regionDict.subDict("patchInfo").clone());
                         }
                     }
                 }
@@ -243,30 +224,22 @@ autoPtr<refinementSurfaces> createRefinementSurfaces
                     if (shapeControlRegionsDict.found(regionNames[regioni]))
                     {
                         const dictionary& shapeControlRegionDict =
-                            shapeControlRegionsDict.subDict
-                            (
-                                regionNames[regioni]
-                            );
+                            shapeControlRegionsDict.subDict(
+                                regionNames[regioni]);
 
                         const word scsFuncName =
-                            shapeControlRegionDict.get<word>
-                            (
-                                "surfaceCellSizeFunction"
-                            );
+                            shapeControlRegionDict.get<word>(
+                                "surfaceCellSizeFunction");
                         const dictionary& scsDict =
-                            shapeControlRegionDict.subDict
-                            (
-                                scsFuncName + "Coeffs"
-                            );
+                            shapeControlRegionDict.subDict(
+                                scsFuncName + "Coeffs");
 
                         const scalar surfaceCellSize =
                             scsDict.get<scalar>("surfaceCellSizeCoeff");
 
-                        const label refLevel = sizeCoeffToRefinement
-                        (
+                        const label refLevel = sizeCoeffToRefinement(
                             level0Coeff,
-                            surfaceCellSize
-                        );
+                            surfaceCellSize);
 
                         regionMinLevel[surfi].insert(regioni, refLevel);
                         regionMaxLevel[surfi].insert(regioni, refLevel);
@@ -306,15 +279,13 @@ autoPtr<refinementSurfaces> createRefinementSurfaces
             maxLevel[globalRegioni] = globalMaxLevel[surfi];
             gapLevel[globalRegioni] =
                 maxLevel[globalRegioni]
-              + globalLevelIncr[surfi];
+                + globalLevelIncr[surfi];
 
             if (globalPatchInfo.set(surfi))
             {
-                patchInfo.set
-                (
+                patchInfo.set(
                     globalRegioni,
-                    globalPatchInfo[surfi].clone()
-                );
+                    globalPatchInfo[surfi].clone());
             }
         }
 
@@ -327,7 +298,7 @@ autoPtr<refinementSurfaces> createRefinementSurfaces
             maxLevel[globalRegioni] = regionMaxLevel[surfi][iter.key()];
             gapLevel[globalRegioni] =
                 maxLevel[globalRegioni]
-              + regionLevelIncr[surfi][iter.key()];
+                + regionLevelIncr[surfi][iter.key()];
         }
 
         const Map<autoPtr<dictionary>>& localInfo = regionPatchInfo[surfi];
@@ -338,10 +309,8 @@ autoPtr<refinementSurfaces> createRefinementSurfaces
         }
     }
 
-    surfacePtr.reset
-    (
-        new refinementSurfaces
-        (
+    surfacePtr.reset(
+        new refinementSurfaces(
             allGeometry,
             surfaces,
             names,
@@ -350,12 +319,10 @@ autoPtr<refinementSurfaces> createRefinementSurfaces
             minLevel,
             maxLevel,
             gapLevel,
-            scalarField(nRegions, -GREAT),  //perpendicularAngle,
+            scalarField(nRegions, -GREAT), //perpendicularAngle,
             patchInfo,
-            false                           //dryRun
-        )
-    );
-
+            false //dryRun
+            ));
 
     const refinementSurfaces& rf = surfacePtr();
 
@@ -371,21 +338,20 @@ autoPtr<refinementSurfaces> createRefinementSurfaces
         }
     }
 
-
-    Info<< setw(maxLen) << "Region"
-        << setw(10) << "Min Level"
-        << setw(10) << "Max Level"
-        << setw(10) << "Gap Level" << nl
-        << setw(maxLen) << "------"
-        << setw(10) << "---------"
-        << setw(10) << "---------"
-        << setw(10) << "---------" << endl;
+    Info << setw(maxLen) << "Region"
+         << setw(10) << "Min Level"
+         << setw(10) << "Max Level"
+         << setw(10) << "Gap Level" << nl
+         << setw(maxLen) << "------"
+         << setw(10) << "---------"
+         << setw(10) << "---------"
+         << setw(10) << "---------" << endl;
 
     forAll(rf.surfaces(), surfi)
     {
         label geomi = rf.surfaces()[surfi];
 
-        Info<< rf.names()[surfi] << ':' << nl;
+        Info << rf.names()[surfi] << ':' << nl;
 
         const wordList& regionNames = allGeometry.regionNames()[geomi];
 
@@ -393,25 +359,21 @@ autoPtr<refinementSurfaces> createRefinementSurfaces
         {
             label globali = rf.globalRegion(surfi, regioni);
 
-            Info<< setw(maxLen) << regionNames[regioni]
-                << setw(10) << rf.minLevel()[globali]
-                << setw(10) << rf.maxLevel()[globali]
-                << setw(10) << rf.gapLevel()[globali] << endl;
+            Info << setw(maxLen) << regionNames[regioni]
+                 << setw(10) << rf.minLevel()[globali]
+                 << setw(10) << rf.maxLevel()[globali]
+                 << setw(10) << rf.gapLevel()[globali] << endl;
         }
     }
-
 
     return surfacePtr;
 }
 
-
-void extractSurface
-(
+void extractSurface(
     const polyMesh& mesh,
     const Time& runTime,
     const labelHashSet& includePatches,
-    const fileName& outFileName
-)
+    const fileName& outFileName)
 {
     const polyBoundaryMesh& bMesh = mesh.boundaryMesh();
 
@@ -427,7 +389,6 @@ void extractSurface
     }
     Pstream::mapCombineGather(patchSize, plusEqOp<label>());
 
-
     // Allocate zone/patch for all patches
     HashTable<label> compactZoneID(1024);
     if (Pstream::master())
@@ -438,7 +399,6 @@ void extractSurface
         }
     }
     Pstream::broadcast(compactZoneID);
-
 
     // Rework HashTable into labelList just for speed of conversion
     labelList patchToCompactZone(bMesh.size(), -1);
@@ -459,37 +419,30 @@ void extractSurface
         const polyPatch& pp = bMesh[patchi];
         forAll(pp, i)
         {
-            faceLabels.append(pp.start()+i);
+            faceLabels.append(pp.start() + i);
             compactZones.append(patchToCompactZone[pp.index()]);
         }
     }
 
     // Addressing engine for all faces
-    uindirectPrimitivePatch allBoundary
-    (
+    uindirectPrimitivePatch allBoundary(
         UIndirectList<face>(mesh.faces(), faceLabels),
-        mesh.points()
-    );
-
+        mesh.points());
 
     // Find correspondence to master points
     labelList pointToGlobal;
     labelList uniqueMeshPoints;
-    autoPtr<globalIndex> globalNumbers = mesh.globalData().mergePoints
-    (
+    autoPtr<globalIndex> globalNumbers = mesh.globalData().mergePoints(
         allBoundary.meshPoints(),
         allBoundary.meshPointMap(),
         pointToGlobal,
-        uniqueMeshPoints
-    );
+        uniqueMeshPoints);
 
     // Gather all unique points on master
     List<pointField> gatheredPoints(Pstream::nProcs());
-    gatheredPoints[Pstream::myProcNo()] = pointField
-    (
+    gatheredPoints[Pstream::myProcNo()] = pointField(
         mesh.points(),
-        uniqueMeshPoints
-    );
+        uniqueMeshPoints);
     Pstream::gatherList(gatheredPoints);
 
     // Gather all faces
@@ -509,62 +462,49 @@ void extractSurface
     // On master combine all points, faces, zones
     if (Pstream::master())
     {
-        pointField allPoints = ListListOps::combine<pointField>
-        (
+        pointField allPoints = ListListOps::combine<pointField>(
             gatheredPoints,
-            accessOp<pointField>()
-        );
+            accessOp<pointField>());
         gatheredPoints.clear();
 
-        faceList allFaces = ListListOps::combine<faceList>
-        (
+        faceList allFaces = ListListOps::combine<faceList>(
             gatheredFaces,
-            accessOp<faceList>()
-        );
+            accessOp<faceList>());
         gatheredFaces.clear();
 
-        labelList allZones = ListListOps::combine<labelList>
-        (
+        labelList allZones = ListListOps::combine<labelList>(
             gatheredZones,
-            accessOp<labelList>()
-        );
+            accessOp<labelList>());
         gatheredZones.clear();
-
 
         // Zones
         surfZoneIdentifierList surfZones(compactZoneID.size());
         forAllConstIters(compactZoneID, iter)
         {
             surfZones[iter()] = surfZoneIdentifier(iter.key(), iter());
-            Info<< "surfZone " << iter()  <<  " : " << surfZones[iter()].name()
-                << endl;
+            Info << "surfZone " << iter() << " : " << surfZones[iter()].name()
+                 << endl;
         }
 
-        UnsortedMeshedSurface<face> unsortedFace
-        (
+        UnsortedMeshedSurface<face> unsortedFace(
             std::move(allPoints),
             std::move(allFaces),
             std::move(allZones),
-            surfZones
-        );
-
+            surfZones);
 
         MeshedSurface<face> sortedFace(unsortedFace);
 
-        fileName globalCasePath
-        (
+        fileName globalCasePath(
             runTime.processorCase()
-          ? runTime.globalPath()/outFileName
-          : runTime.path()/outFileName
-        );
-        globalCasePath.clean();  // Remove unneeded ".."
+                ? runTime.globalPath() / outFileName
+                : runTime.path() / outFileName);
+        globalCasePath.clean(); // Remove unneeded ".."
 
-        Info<< "Writing merged surface to " << globalCasePath << endl;
+        Info << "Writing merged surface to " << globalCasePath << endl;
 
         sortedFace.write(globalCasePath);
     }
 }
-
 
 label checkAlignment(const polyMesh& mesh, const scalar tol, Ostream& os)
 {
@@ -585,15 +525,13 @@ label checkAlignment(const polyMesh& mesh, const scalar tol, Ostream& os)
             const scalar magV(mag(v));
             if (magV > ROOTVSMALL)
             {
-                for
-                (
+                for (
                     direction dir = 0;
                     dir < pTraits<vector>::nComponents;
-                    ++dir
-                )
+                    ++dir)
                 {
                     const scalar s(mag(v[dir]));
-                    if (s > magV*tol && s < magV*(1-tol))
+                    if (s > magV * tol && s < magV * (1 - tol))
                     {
                         ++nUnaligned;
                         break;
@@ -608,37 +546,32 @@ label checkAlignment(const polyMesh& mesh, const scalar tol, Ostream& os)
     if (nUnaligned)
     {
         os << "Initial mesh has " << nUnaligned
-            << " edges unaligned with any of the coordinate axes" << nl << endl;
+           << " edges unaligned with any of the coordinate axes" << nl << endl;
     }
     return nUnaligned;
 }
 
-
 // Check writing tolerance before doing any serious work
-scalar getMergeDistance
-(
+scalar getMergeDistance(
     const polyMesh& mesh,
     const scalar mergeTol,
-    const bool dryRun
-)
+    const bool dryRun)
 {
     const boundBox& meshBb = mesh.bounds();
     scalar mergeDist = mergeTol * meshBb.mag();
 
-    Info<< nl
-        << "Overall mesh bounding box  : " << meshBb << nl
-        << "Relative tolerance         : " << mergeTol << nl
-        << "Absolute matching distance : " << mergeDist << nl
-        << endl;
+    Info << nl
+         << "Overall mesh bounding box  : " << meshBb << nl
+         << "Relative tolerance         : " << mergeTol << nl
+         << "Absolute matching distance : " << mergeDist << nl
+         << endl;
 
     // check writing tolerance
     if (mesh.time().writeFormat() == IOstreamOption::ASCII && !dryRun)
     {
-        const scalar writeTol = std::pow
-        (
+        const scalar writeTol = std::pow(
             scalar(10),
-            -scalar(IOstream::defaultPrecision())
-        );
+            -scalar(IOstream::defaultPrecision()));
 
         if (mergeTol < writeTol)
         {
@@ -656,7 +589,6 @@ scalar getMergeDistance
 
     return mergeDist;
 }
-
 
 void removeZeroSizedPatches(fvMesh& mesh)
 {
@@ -676,11 +608,9 @@ void removeZeroSizedPatches(fvMesh& mesh)
 
         if (!isA<processorPolyPatch>(pp))
         {
-            if
-            (
+            if (
                 isA<coupledPolyPatch>(pp)
-             || returnReduceOr(pp.size())
-            )
+                || returnReduceOr(pp.size()))
             {
                 // Coupled (and unknown size) or uncoupled and used
                 oldToNew[patchi] = newPatchi++;
@@ -698,41 +628,38 @@ void removeZeroSizedPatches(fvMesh& mesh)
         }
     }
 
-
     const label nKeepPatches = newPatchi;
 
     // Shuffle unused ones to end
     if (nKeepPatches != pbm.size())
     {
-        Info<< endl
-            << "Removing zero-sized patches:" << endl << incrIndent;
+        Info << endl
+             << "Removing zero-sized patches:" << endl
+             << incrIndent;
 
         forAll(oldToNew, patchi)
         {
             if (oldToNew[patchi] == -1)
             {
-                Info<< indent << pbm[patchi].name()
-                    << " type " << pbm[patchi].type()
-                    << " at position " << patchi << endl;
+                Info << indent << pbm[patchi].name()
+                     << " type " << pbm[patchi].type()
+                     << " at position " << patchi << endl;
                 oldToNew[patchi] = newPatchi++;
             }
         }
-        Info<< decrIndent;
+        Info << decrIndent;
 
         fvMeshTools::reorderPatches(mesh, oldToNew, nKeepPatches, true);
-        Info<< endl;
+        Info << endl;
     }
 }
 
-
 // Write mesh and additional information
-void writeMesh
-(
+void writeMesh(
     const string& msg,
     const meshRefinement& meshRefiner,
     const meshRefinement::debugType debugLevel,
-    const meshRefinement::writeType writeLevel
-)
+    const meshRefinement::writeType writeLevel)
 {
     // Note: don't want to use time().cpuTimeIncrement since layer addition
     // somehow resets timer ...
@@ -741,70 +668,55 @@ void writeMesh
     const fvMesh& mesh = meshRefiner.mesh();
 
     meshRefiner.printMeshInfo(debugLevel, msg, true);
-    Info<< "Writing mesh to time " << meshRefiner.timeName() << endl;
+    Info << "Writing mesh to time " << meshRefiner.timeName() << endl;
 
     processorMeshes::removeFiles(mesh);
-    if (!debugLevel && !(writeLevel&meshRefinement::WRITELAYERSETS))
+    if (!debugLevel && !(writeLevel & meshRefinement::WRITELAYERSETS))
     {
         topoSet::removeFiles(mesh);
     }
     refinementHistory::removeFiles(mesh);
 
-    meshRefiner.write
-    (
+    meshRefiner.write(
         debugLevel,
         meshRefinement::writeType(writeLevel | meshRefinement::WRITEMESH),
-        mesh.time().path()/meshRefiner.timeName()
-    );
-    Info<< "Wrote mesh in = "
-        << timer.cpuTimeIncrement() << " s." << endl;
+        mesh.time().path() / meshRefiner.timeName());
+    Info << "Wrote mesh in = "
+         << timer.cpuTimeIncrement() << " s." << endl;
 }
 
-
-int main(int argc, char *argv[])
+int main(int argc, char* argv[])
 {
-    argList::addNote
-    (
+    argList::addNote(
         "Refine and snap an existing background mesh. In serial, prismSubdivision "
-        "can subdivide extruded seed layers into graded wall-normal prisms."
-    );
+        "can subdivide extruded seed layers into graded wall-normal prisms.");
 
-    #include "addRegionOption.H"
-    #include "addOverwriteOption.H"
-    #include "addProfilingOption.H"
-    argList::addBoolOption
-    (
+#include "addRegionOption.H"
+#include "addOverwriteOption.H"
+#include "addProfilingOption.H"
+    argList::addBoolOption(
         "checkGeometry",
-        "Check all surface geometry for quality"
-    );
-    argList::addDryRunOption
-    (
-        "Check case set-up only using a single time step"
-    );
-    argList::addOption
-    (
+        "Check all surface geometry for quality");
+    argList::addDryRunOption(
+        "Check case set-up only using a single time step");
+    argList::addOption(
         "surfaceSimplify",
         "boundBox",
-        "Simplify the surface using snappyHexMesh starting from a boundBox"
-    );
-    argList::addOption
-    (
+        "Simplify the surface using snappyHexMesh starting from a boundBox");
+    argList::addOption(
         "patches",
         "(patch0 .. patchN)",
-        "Only triangulate selected patches (wildcards supported)"
-    );
-    argList::addOption
-    (
+        "Only triangulate selected patches (wildcards supported)");
+    argList::addOption(
         "outFile",
         "file",
-        "Name of the file to save the simplified surface to"
-    );
+        "Name of the file to save the simplified surface to");
     argList::addOption("dict", "file", "Alternative snappyHexMeshDict");
 
-    argList::noFunctionObjects();  // Never use function objects
+    argList::noFunctionObjects(); // Never use function objects
 
-    #include "setRootCase.H"
-    #include "createTime.H"
+#include "setRootCase.H"
+#include "createTime.H"
 
     const bool checkGeometry = args.found("checkGeometry");
     const bool surfaceSimplify = args.found("surfaceSimplify");
@@ -812,14 +724,13 @@ int main(int argc, char *argv[])
 
     if (dryRun)
     {
-        Info<< "Operating in dry-run mode to detect set-up errors"
-            << nl << endl;
+        Info << "Operating in dry-run mode to detect set-up errors"
+             << nl << endl;
     }
 
-
-    #include "createNamedMesh.H"
-    Info<< "Read mesh in = "
-        << runTime.cpuTimeIncrement() << " s" << endl;
+#include "createNamedMesh.H"
+    Info << "Read mesh in = "
+         << runTime.cpuTimeIncrement() << " s" << endl;
 
     // Check patches and faceZones are synchronised
     mesh.boundaryMesh().checkParallelSync(true);
@@ -828,32 +739,27 @@ int main(int argc, char *argv[])
     if (dryRun)
     {
         // Check if mesh aligned with cartesian axes
-        checkAlignment(mesh, 1e-6, Pout);   //FatalIOError);
+        checkAlignment(mesh, 1e-6, Pout); //FatalIOError);
     }
 
     // Read the snappy controls for the existing mesh and its region.
     const word dictName("snappyHexMeshDict");
-    #include "setSystemMeshDictionaryIO.H"
+#include "setSystemMeshDictionaryIO.H"
     const IOdictionary meshDict(dictIO);
     const dictionary* subdivision = meshDict.findDict("prismSubdivision");
     const bool overwrite = args.found("overwrite") || subdivision;
     if (Pstream::parRun() && subdivision)
         FatalIOErrorInFunction(meshDict) << "Prism subdivision requires a serial invocation"
-            << exit(FatalIOError);
+                                         << exit(FatalIOError);
     if (subdivision && !meshDict.get<bool>("addLayers"))
         FatalIOErrorInFunction(meshDict) << "prismSubdivision requires addLayers true" << exit(FatalIOError);
 
     // Overall mesh generation mode
-    const meshRefinement::MeshType meshType
-    (
-        meshRefinement::MeshTypeNames.getOrDefault
-        (
+    const meshRefinement::MeshType meshType(
+        meshRefinement::MeshTypeNames.getOrDefault(
             "type",
             meshDict,
-            meshRefinement::CASTELLATED
-        )
-    );
-
+            meshRefinement::CASTELLATED));
 
     // all surface geometry
     const dictionary& geometryDict =
@@ -880,62 +786,44 @@ int main(int argc, char *argv[])
         meshRefinement::subDict(meshDict, "addLayersControls", dryRun);
 
     // absolute merge distance
-    const scalar mergeDist = getMergeDistance
-    (
+    const scalar mergeDist = getMergeDistance(
         mesh,
-        meshRefinement::get<scalar>
-        (
+        meshRefinement::get<scalar>(
             meshDict,
             "mergeTolerance",
-            dryRun
-        ),
-        dryRun
-    );
+            dryRun),
+        dryRun);
 
     const bool keepPatches(meshDict.getOrDefault("keepPatches", false));
 
     // Writer for writing lines
     autoPtr<coordSetWriter> setFormatter;
     {
-        const word writerType
-        (
-            meshDict.getOrDefault<word>
-            (
+        const word writerType(
+            meshDict.getOrDefault<word>(
                 "setFormat",
-                coordSetWriters::vtkWriter::typeName    // Default: "vtk"
-            )
-        );
+                coordSetWriters::vtkWriter::typeName // Default: "vtk"
+                ));
 
-        setFormatter = coordSetWriter::New
-        (
+        setFormatter = coordSetWriter::New(
             writerType,
-            meshDict.subOrEmptyDict("formatOptions").optionalSubDict(writerType)
-        );
+            meshDict.subOrEmptyDict("formatOptions").optionalSubDict(writerType));
     }
     // Writer for writing surfaces
     refPtr<surfaceWriter> surfFormatter;
     {
-        const word type
-        (
-            meshDict.getOrDefault<word>
-            (
+        const word type(
+            meshDict.getOrDefault<word>(
                 "surfaceFormat",
-                surfaceWriters::vtkWriter::typeName      // Default: "vtk"
-            )
-        );
-        surfFormatter = surfaceWriter::New
-        (
+                surfaceWriters::vtkWriter::typeName // Default: "vtk"
+                ));
+        surfFormatter = surfaceWriter::New(
             type,
-            meshDict.subOrEmptyDict("formatOptions").optionalSubDict(type)
-        );
+            meshDict.subOrEmptyDict("formatOptions").optionalSubDict(type));
     }
 
-
-    const scalar maxSizeRatio
-    (
-        meshDict.getOrDefault<scalar>("maxSizeRatio", 100)
-    );
-
+    const scalar maxSizeRatio(
+        meshDict.getOrDefault<scalar>("maxSizeRatio", 100));
 
     // Read decomposePar dictionary
     dictionary decomposeDict;
@@ -944,22 +832,16 @@ int main(int argc, char *argv[])
         // Ensure demand-driven decompositionMethod finds alternative
         // decomposeParDict location properly.
 
-        IOdictionary* dictPtr = new IOdictionary
-        (
-            IOobject::selectIO
-            (
-                IOobject
-                (
+        IOdictionary* dictPtr = new IOdictionary(
+            IOobject::selectIO(
+                IOobject(
                     decompositionModel::canonicalName,
                     runTime.system(),
                     runTime,
                     IOobject::MUST_READ,
                     IOobject::NO_WRITE,
-                    IOobject::REGISTER
-                ),
-                args.getOrDefault<fileName>("decomposeParDict", "")
-            )
-        );
+                    IOobject::REGISTER),
+                args.getOrDefault<fileName>("decomposeParDict", "")));
 
         // Store it on the object registry, but to be found it must also
         // have the expected "decomposeParDict" name.
@@ -975,39 +857,30 @@ int main(int argc, char *argv[])
         decomposeDict.add("numberOfSubdomains", 1);
     }
 
-
     // Debug
     // ~~~~~
 
     // Set debug level
-    meshRefinement::debugType debugLevel = meshRefinement::debugType
-    (
-        meshDict.getOrDefault<label>
-        (
+    meshRefinement::debugType debugLevel = meshRefinement::debugType(
+        meshDict.getOrDefault<label>(
             "debug",
-            0
-        )
-    );
+            0));
     {
         wordList flags;
         if (meshDict.readIfPresent("debugFlags", flags))
         {
-            debugLevel = meshRefinement::debugType
-            (
-                meshRefinement::readFlags
-                (
+            debugLevel = meshRefinement::debugType(
+                meshRefinement::readFlags(
                     meshRefinement::debugTypeNames,
-                    flags
-                )
-            );
+                    flags));
         }
     }
     if (debugLevel > 0)
     {
-        meshRefinement::debug   = debugLevel;
+        meshRefinement::debug = debugLevel;
         snappyRefineDriver::debug = debugLevel;
-        snappySnapDriver::debug   = debugLevel;
-        snappyLayerDriver::debug  = debugLevel;
+        snappySnapDriver::debug = debugLevel;
+        snappyLayerDriver::debug = debugLevel;
     }
 
     // Set file writing level
@@ -1015,17 +888,11 @@ int main(int argc, char *argv[])
         wordList flags;
         if (meshDict.readIfPresent("writeFlags", flags))
         {
-            meshRefinement::writeLevel
-            (
-                meshRefinement::writeType
-                (
-                    meshRefinement::readFlags
-                    (
+            meshRefinement::writeLevel(
+                meshRefinement::writeType(
+                    meshRefinement::readFlags(
                         meshRefinement::writeTypeNames,
-                        flags
-                    )
-                )
-            );
+                        flags)));
         }
     }
 
@@ -1054,50 +921,38 @@ int main(int argc, char *argv[])
     // Read geometry
     // ~~~~~~~~~~~~~
 
-    searchableSurfaces allGeometry
-    (
-        IOobject
-        (
-            "abc",                      // dummy name
-            mesh.time().constant(),     // instance
+    searchableSurfaces allGeometry(
+        IOobject(
+            "abc", // dummy name
+            mesh.time().constant(), // instance
             //mesh.time().findInstance("triSurface", word::null),// instance
-            "triSurface",               // local
-            mesh.time(),                // registry
+            "triSurface", // local
+            mesh.time(), // registry
             IOobject::MUST_READ,
-            IOobject::NO_WRITE
-        ),
+            IOobject::NO_WRITE),
         geometryDict,
-        meshDict.getOrDefault("singleRegionName", true)
-    );
-
+        meshDict.getOrDefault("singleRegionName", true));
 
     // Read refinement surfaces
     // ~~~~~~~~~~~~~~~~~~~~~~~~
 
     autoPtr<refinementSurfaces> surfacesPtr;
 
-    Info<< "Reading refinement surfaces." << endl;
+    Info << "Reading refinement surfaces." << endl;
 
     if (surfaceSimplify)
     {
         addProfiling(surfaceSimplify, "snappyHexMesh::surfaceSimplify");
-        IOdictionary foamyHexMeshDict
-        (
-           IOobject
-           (
+        IOdictionary foamyHexMeshDict(
+            IOobject(
                 "foamyHexMeshDict",
                 runTime.system(),
                 runTime,
                 IOobject::MUST_READ_IF_MODIFIED,
-                IOobject::NO_WRITE
-           )
-        );
+                IOobject::NO_WRITE));
 
         const dictionary& conformationDict =
-            foamyHexMeshDict.subDict("surfaceConformation").subDict
-            (
-                "geometryToConformTo"
-            );
+            foamyHexMeshDict.subDict("surfaceConformation").subDict("geometryToConformTo");
 
         const dictionary& motionDict =
             foamyHexMeshDict.subDict("motionControl");
@@ -1109,7 +964,7 @@ int main(int argc, char *argv[])
         const scalar defaultCellSize =
             motionDict.get<scalar>("defaultCellSize");
 
-        const scalar initialCellSize = ::pow(mesh.V()[0], 1.0/3.0);
+        const scalar initialCellSize = ::pow(mesh.V()[0], 1.0 / 3.0);
 
         //Info<< "Wanted cell size  = " << defaultCellSize << endl;
         //Info<< "Current cell size = " << initialCellSize << endl;
@@ -1117,41 +972,32 @@ int main(int argc, char *argv[])
         //    << endl;
 
         surfacesPtr =
-            createRefinementSurfaces
-            (
+            createRefinementSurfaces(
                 allGeometry,
                 conformationDict,
                 shapeControlDict,
                 refineDict.getOrDefault("gapLevelIncrement", 0),
-                initialCellSize/defaultCellSize
-            );
+                initialCellSize / defaultCellSize);
 
         profiling::writeNow();
     }
     else
     {
-        surfacesPtr.reset
-        (
-            new refinementSurfaces
-            (
+        surfacesPtr.reset(
+            new refinementSurfaces(
                 allGeometry,
-                meshRefinement::subDict
-                (
+                meshRefinement::subDict(
                     refineDict,
                     "refinementSurfaces",
-                    dryRun
-                ),
+                    dryRun),
                 refineDict.getOrDefault("gapLevelIncrement", 0),
-                dryRun
-            )
-        );
+                dryRun));
 
-        Info<< "Read refinement surfaces in = "
-            << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
+        Info << "Read refinement surfaces in = "
+             << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
     }
 
     refinementSurfaces& surfaces = surfacesPtr();
-
 
     // Checking only?
 
@@ -1177,14 +1023,12 @@ int main(int argc, char *argv[])
                 if (patchInfo.set(globalRegioni))
                 {
                     patchTypes[geomi][regioni] =
-                        meshRefinement::get<word>
-                        (
+                        meshRefinement::get<word>(
                             patchInfo[globalRegioni],
                             "type",
                             dryRun,
                             keyType::REGEX,
-                            word::null
-                        );
+                            word::null);
                 }
                 else
                 {
@@ -1198,14 +1042,12 @@ int main(int argc, char *argv[])
         // Check topology
         allGeometry.checkTopology(true);
         // Check geometry
-        allGeometry.checkGeometry
-        (
-            maxSizeRatio,   // max size ratio
-            1e-9,           // intersection tolerance
+        allGeometry.checkGeometry(
+            maxSizeRatio, // max size ratio
+            1e-9, // intersection tolerance
             setFormatter,
-            0.01,           // min triangle quality
-            true
-        );
+            0.01, // min triangle quality
+            true);
 
         if (!dryRun)
         {
@@ -1213,11 +1055,10 @@ int main(int argc, char *argv[])
         }
     }
 
-
     if (dryRun)
     {
         // Check geometry to mesh bounding box
-        Info<< "Checking for geometry size relative to mesh." << endl;
+        Info << "Checking for geometry size relative to mesh." << endl;
         const boundBox& meshBb = mesh.bounds();
         forAll(allGeometry, geomi)
         {
@@ -1225,7 +1066,7 @@ int main(int argc, char *argv[])
             const boundBox& bb = s.bounds();
 
             scalar ratio = bb.mag() / meshBb.mag();
-            if (ratio > maxSizeRatio || ratio < 1.0/maxSizeRatio)
+            if (ratio > maxSizeRatio || ratio < 1.0 / maxSizeRatio)
             {
                 Warning
                     << "    " << allGeometry.names()[geomi]
@@ -1245,32 +1086,25 @@ int main(int argc, char *argv[])
                     << endl;
             }
         }
-        Info<< endl;
+        Info << endl;
     }
-
-
-
 
     // Read refinement shells
     // ~~~~~~~~~~~~~~~~~~~~~~
 
-    Info<< "Reading refinement shells." << endl;
-    shellSurfaces shells
-    (
+    Info << "Reading refinement shells." << endl;
+    shellSurfaces shells(
         allGeometry,
         meshRefinement::subDict(refineDict, "refinementRegions", dryRun),
-        dryRun
-    );
-    Info<< "Read refinement shells in = "
-        << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
+        dryRun);
+    Info << "Read refinement shells in = "
+         << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
 
-
-    Info<< "Setting refinement level of surface to be consistent"
-        << " with shells." << endl;
+    Info << "Setting refinement level of surface to be consistent"
+         << " with shells." << endl;
     surfaces.setMinLevelFields(shells);
-    Info<< "Checked shell refinement in = "
-        << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
-
+    Info << "Checked shell refinement in = "
+         << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
 
     // Optionally read limit shells
     // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1279,15 +1113,15 @@ int main(int argc, char *argv[])
 
     if (!limitDict.empty())
     {
-        Info<< "Reading limit shells." << endl;
+        Info << "Reading limit shells." << endl;
     }
 
     shellSurfaces limitShells(allGeometry, limitDict, dryRun);
 
     if (!limitDict.empty())
     {
-        Info<< "Read limit shells in = "
-            << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
+        Info << "Read limit shells in = "
+             << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
     }
 
     if (dryRun)
@@ -1306,93 +1140,78 @@ int main(int argc, char *argv[])
                 << "The following geometry entries are not used:" << nl;
             for (const label geomi : unusedGeometries)
             {
-                Info<< "    " << allGeomNames[geomi] << nl;
+                Info << "    " << allGeomNames[geomi] << nl;
             }
-            Info<< endl;
+            Info << endl;
         }
     }
-
-
-
 
     // Read feature meshes
     // ~~~~~~~~~~~~~~~~~~~
 
-    Info<< "Reading features." << endl;
-    refinementFeatures features
-    (
+    Info << "Reading features." << endl;
+    refinementFeatures features(
         mesh,
-        PtrList<dictionary>
-        (
-            meshRefinement::lookup(refineDict, "features", dryRun)
-        ),
-        dryRun
-    );
-    Info<< "Read features in = "
-        << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
-
+        PtrList<dictionary>(
+            meshRefinement::lookup(refineDict, "features", dryRun)),
+        dryRun);
+    Info << "Read features in = "
+         << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
 
     if (dryRun)
     {
         // Check geometry to mesh bounding box
-        Info<< "Checking for line geometry size relative to surface geometry."
-            << endl;
+        Info << "Checking for line geometry size relative to surface geometry."
+             << endl;
 
         OStringStream os;
-        bool hasErrors = features.checkSizes
-        (
-            maxSizeRatio,   //const scalar maxRatio,
+        bool hasErrors = features.checkSizes(
+            maxSizeRatio, //const scalar maxRatio,
             mesh.bounds(),
-            true,           //const bool report,
-            os              //FatalIOError
+            true, //const bool report,
+            os //FatalIOError
         );
         if (hasErrors)
         {
-            Warning<< os.str() << endl;
+            Warning << os.str() << endl;
         }
     }
-
 
     // Refinement engine
     // ~~~~~~~~~~~~~~~~~
 
-    Info<< nl
-        << "Determining initial surface intersections" << nl
-        << "-----------------------------------------" << nl
-        << endl;
+    Info << nl
+         << "Determining initial surface intersections" << nl
+         << "-----------------------------------------" << nl
+         << endl;
 
     // Main refinement engine
-    meshRefinement meshRefiner
-    (
+    meshRefinement meshRefiner(
         mesh,
-        mergeDist,          // tolerance used in sorting coordinates
-        overwrite,          // overwrite mesh files?
-        surfaces,           // for surface intersection refinement
-        features,           // for feature edges/point based refinement
-        shells,             // for volume (inside/outside) refinement
-        limitShells,        // limit of volume refinement
-        labelList(),        // initial faces to test
-        meshType,           // how to operate
-        dryRun
-    );
+        mergeDist, // tolerance used in sorting coordinates
+        overwrite, // overwrite mesh files?
+        surfaces, // for surface intersection refinement
+        features, // for feature edges/point based refinement
+        shells, // for volume (inside/outside) refinement
+        limitShells, // limit of volume refinement
+        labelList(), // initial faces to test
+        meshType, // how to operate
+        dryRun);
 
     if (!dryRun)
     {
         meshRefiner.updateIntersections(identity(mesh.nFaces()));
-        Info<< "Calculated surface intersections in = "
-            << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
+        Info << "Calculated surface intersections in = "
+             << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
     }
 
     // Some stats
     meshRefiner.printMeshInfo(debugLevel, "Initial mesh", true);
 
-    meshRefiner.write
-    (
-        meshRefinement::debugType(debugLevel&meshRefinement::OBJINTERSECTIONS),
+    meshRefiner.write(
+        meshRefinement::debugType(debugLevel & meshRefinement::OBJINTERSECTIONS),
         meshRefinement::writeType(0),
-        mesh.time().path()/meshRefiner.timeName()
-    );
-
+        mesh.time().path() / meshRefiner.timeName());
 
     // Refinement parameters
     const refinementParameters refineParams(refineDict, dryRun);
@@ -1400,42 +1219,30 @@ int main(int argc, char *argv[])
     // Snap parameters
     const snapParameters snapParams(snapDict, dryRun);
 
-
-    Info<< "Setting refinement level of surface to be consistent"
-        << " with curvature." << endl;
-    surfaces.setCurvatureMinLevelFields
-    (
+    Info << "Setting refinement level of surface to be consistent"
+         << " with curvature." << endl;
+    surfaces.setCurvatureMinLevelFields(
         refineParams.curvature(),
-        meshRefiner.meshCutter().level0EdgeLength()
-    );
-    Info<< "Checked curvature refinement in = "
-        << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
-
-
+        meshRefiner.meshCutter().level0EdgeLength());
+    Info << "Checked curvature refinement in = "
+         << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
 
     // Add all the cellZones and faceZones
     // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
     // 1. cellZones relating to surface (faceZones added later)
 
-    const labelList namedSurfaces
-    (
-        surfaceZonesInfo::getNamedSurfaces(surfaces.surfZones())
-    );
+    const labelList namedSurfaces(
+        surfaceZonesInfo::getNamedSurfaces(surfaces.surfZones()));
 
-    labelList surfaceToCellZone = surfaceZonesInfo::addCellZonesToMesh
-    (
+    labelList surfaceToCellZone = surfaceZonesInfo::addCellZonesToMesh(
         surfaces.surfZones(),
         namedSurfaces,
-        mesh
-    );
-
+        mesh);
 
     // 2. cellZones relating to locations
 
     refineParams.addCellZonesToMesh(mesh);
-
-
 
     // Add all the surface regions as patches
     // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1445,12 +1252,11 @@ int main(int argc, char *argv[])
     labelList globalToMasterPatch;
     labelList globalToSlavePatch;
 
-
     {
-        Info<< nl
-            << "Adding patches for surface regions" << nl
-            << "----------------------------------" << nl
-            << endl;
+        Info << nl
+             << "Adding patches for surface regions" << nl
+             << "----------------------------------" << nl
+             << endl;
 
         // From global region number to mesh patch.
         globalToMasterPatch.setSize(surfaces.nRegions(), -1);
@@ -1458,13 +1264,13 @@ int main(int argc, char *argv[])
 
         if (!dryRun)
         {
-            Info<< setf(ios_base::left)
-                << setw(6) << "Patch"
-                << setw(20) << "Type"
-                << setw(30) << "Region" << nl
-                << setw(6) << "-----"
-                << setw(20) << "----"
-                << setw(30) << "------" << endl;
+            Info << setf(ios_base::left)
+                 << setw(6) << "Patch"
+                 << setw(20) << "Type"
+                 << setw(30) << "Region" << nl
+                 << setw(6) << "-----"
+                 << setw(20) << "----"
+                 << setw(30) << "------" << endl;
         }
 
         const labelList& surfaceGeometry = surfaces.surfaces();
@@ -1479,7 +1285,7 @@ int main(int argc, char *argv[])
 
             if (!dryRun)
             {
-                Info<< surfaces.names()[surfi] << ':' << nl << nl;
+                Info << surfaces.names()[surfi] << ':' << nl << nl;
             }
 
             const wordList& fzNames =
@@ -1496,30 +1302,26 @@ int main(int argc, char *argv[])
 
                     if (surfacePatchInfo.set(globalRegioni))
                     {
-                        patchi = meshRefiner.addMeshedPatch
-                        (
+                        patchi = meshRefiner.addMeshedPatch(
                             regNames[i],
-                            surfacePatchInfo[globalRegioni]
-                        );
+                            surfacePatchInfo[globalRegioni]);
                     }
                     else
                     {
                         dictionary patchInfo;
                         patchInfo.set("type", wallPolyPatch::typeName);
 
-                        patchi = meshRefiner.addMeshedPatch
-                        (
+                        patchi = meshRefiner.addMeshedPatch(
                             regNames[i],
-                            patchInfo
-                        );
+                            patchInfo);
                     }
 
                     if (!dryRun)
                     {
-                        Info<< setf(ios_base::left)
-                            << setw(6) << patchi
-                            << setw(20) << pbm[patchi].type()
-                            << setw(30) << regNames[i] << nl;
+                        Info << setf(ios_base::left)
+                             << setw(6) << patchi
+                             << setw(20) << pbm[patchi].type()
+                             << setw(30) << regNames[i] << nl;
                     }
 
                     globalToMasterPatch[globalRegioni] = patchi;
@@ -1539,30 +1341,26 @@ int main(int argc, char *argv[])
 
                         if (surfacePatchInfo.set(globalRegioni))
                         {
-                            patchi = meshRefiner.addMeshedPatch
-                            (
+                            patchi = meshRefiner.addMeshedPatch(
                                 regNames[i],
-                                surfacePatchInfo[globalRegioni]
-                            );
+                                surfacePatchInfo[globalRegioni]);
                         }
                         else
                         {
                             dictionary patchInfo;
                             patchInfo.set("type", wallPolyPatch::typeName);
 
-                            patchi = meshRefiner.addMeshedPatch
-                            (
+                            patchi = meshRefiner.addMeshedPatch(
                                 regNames[i],
-                                patchInfo
-                            );
+                                patchInfo);
                         }
 
                         if (!dryRun)
                         {
-                            Info<< setf(ios_base::left)
-                                << setw(6) << patchi
-                                << setw(20) << pbm[patchi].type()
-                                << setw(30) << regNames[i] << nl;
+                            Info << setf(ios_base::left)
+                                 << setw(6) << patchi
+                                 << setw(20) << pbm[patchi].type()
+                                 << setw(30) << regNames[i] << nl;
                         }
 
                         globalToMasterPatch[globalRegioni] = patchi;
@@ -1574,30 +1372,26 @@ int main(int argc, char *argv[])
 
                         if (surfacePatchInfo.set(globalRegioni))
                         {
-                            patchi = meshRefiner.addMeshedPatch
-                            (
+                            patchi = meshRefiner.addMeshedPatch(
                                 slaveName,
-                                surfacePatchInfo[globalRegioni]
-                            );
+                                surfacePatchInfo[globalRegioni]);
                         }
                         else
                         {
                             dictionary patchInfo;
                             patchInfo.set("type", wallPolyPatch::typeName);
 
-                            patchi = meshRefiner.addMeshedPatch
-                            (
+                            patchi = meshRefiner.addMeshedPatch(
                                 slaveName,
-                                patchInfo
-                            );
+                                patchInfo);
                         }
 
                         if (!dryRun)
                         {
-                            Info<< setf(ios_base::left)
-                                << setw(6) << patchi
-                                << setw(20) << pbm[patchi].type()
-                                << setw(30) << slaveName << nl;
+                            Info << setf(ios_base::left)
+                                 << setw(6) << patchi
+                                 << setw(20) << pbm[patchi].type()
+                                 << setw(30) << slaveName << nl;
                         }
 
                         globalToSlavePatch[globalRegioni] = patchi;
@@ -1613,27 +1407,23 @@ int main(int argc, char *argv[])
                         const word& fzName = fzNames[fzi];
                         label globalRegioni = surfaces.globalRegion(surfi, fzi);
 
-                        meshRefiner.addFaceZone
-                        (
+                        meshRefiner.addFaceZone(
                             fzName,
                             pbm[globalToMasterPatch[globalRegioni]].name(),
                             pbm[globalToSlavePatch[globalRegioni]].name(),
-                            surfaces.surfZones()[surfi].faceType()
-                        );
+                            surfaces.surfZones()[surfi].faceType());
                     }
                 }
             }
 
             if (!dryRun)
             {
-                Info<< nl;
+                Info << nl;
             }
         }
-        Info<< "Added patches in = "
-            << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
+        Info << "Added patches in = "
+             << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
     }
-
-
 
     // Add all information for all the remaining faceZones
     // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1655,7 +1445,7 @@ int main(int argc, char *argv[])
             if (i != string::npos)
             {
                 word cz0 = fzName.substr(0, i);
-                word cz1 = fzName.substr(i+4, fzName.size()-i+4);
+                word cz1 = fzName.substr(i + 4, fzName.size() - i + 4);
                 word slaveName(cz1 + "_to_" + cz0);
                 faceZoneToPatches.insert(fzName, Pair<word>(fzName, slaveName));
             }
@@ -1670,15 +1460,11 @@ int main(int argc, char *argv[])
 
     if (faceZoneToPatches.size())
     {
-        snappyRefineDriver::addFaceZones
-        (
+        snappyRefineDriver::addFaceZones(
             meshRefiner,
             refineParams,
-            faceZoneToPatches
-        );
+            faceZoneToPatches);
     }
-
-
 
     // Re-do intersections on meshed boundaries since they use an extrapolated
     // other side
@@ -1700,26 +1486,20 @@ int main(int argc, char *argv[])
             const polyPatch& pp = pbm[adaptPatchIDs[i]];
             forAll(pp, i)
             {
-                faceLabels[nFaces++] = pp.start()+i;
+                faceLabels[nFaces++] = pp.start() + i;
             }
         }
         meshRefiner.updateIntersections(faceLabels);
     }
-
-
 
     // Parallel
     // ~~~~~~~~
 
     // Construct decomposition engine. Note: cannot use decompositionModel
     // MeshObject since we're clearing out the mesh inside the mesh generation.
-    autoPtr<decompositionMethod> decomposerPtr
-    (
-        decompositionMethod::New
-        (
-            decomposeDict
-        )
-    );
+    autoPtr<decompositionMethod> decomposerPtr(
+        decompositionMethod::New(
+            decomposeDict));
     decompositionMethod& decomposer = *decomposerPtr;
 
     if (Pstream::parRun() && !decomposer.parallelAware())
@@ -1735,25 +1515,15 @@ int main(int argc, char *argv[])
     // Mesh distribution engine (uses tolerance to reconstruct meshes)
     fvMeshDistribute distributor(mesh);
 
-
-
-
-
     // Now do the real work -refinement -snapping -layers
     // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-    const bool wantRefine
-    (
-        meshRefinement::get<bool>(meshDict, "castellatedMesh", dryRun)
-    );
-    const bool wantSnap
-    (
-        meshRefinement::get<bool>(meshDict, "snap", dryRun)
-    );
-    const bool wantLayers
-    (
-        meshRefinement::get<bool>(meshDict, "addLayers", dryRun)
-    );
+    const bool wantRefine(
+        meshRefinement::get<bool>(meshDict, "castellatedMesh", dryRun));
+    const bool wantSnap(
+        meshRefinement::get<bool>(meshDict, "snap", dryRun));
+    const bool wantLayers(
+        meshRefinement::get<bool>(meshDict, "addLayers", dryRun));
 
     if (dryRun)
     {
@@ -1782,48 +1552,40 @@ int main(int argc, char *argv[])
         }
     }
 
-
     // How to treat co-planar faces
     meshRefinement::FaceMergeType mergeType =
         meshRefinement::FaceMergeType::GEOMETRIC;
     {
-        const bool mergePatchFaces
-        (
-            meshDict.getOrDefault("mergePatchFaces", true)
-        );
+        const bool mergePatchFaces(
+            meshDict.getOrDefault("mergePatchFaces", true));
 
         if (!mergePatchFaces)
         {
-            Info<< "Not merging patch-faces of cell to preserve"
-                << " (split)hex cell shape."
-                << nl << endl;
+            Info << "Not merging patch-faces of cell to preserve"
+                 << " (split)hex cell shape."
+                 << nl << endl;
             mergeType = meshRefinement::FaceMergeType::NONE;
         }
         else
         {
-            const bool mergeAcrossPatches
-            (
-                meshDict.getOrDefault("mergeAcrossPatches", false)
-            );
+            const bool mergeAcrossPatches(
+                meshDict.getOrDefault("mergeAcrossPatches", false));
 
             if (mergeAcrossPatches)
             {
-                Info<< "Merging co-planar patch-faces of cells"
-                    << ", regardless of patch assignment"
-                    << nl << endl;
+                Info << "Merging co-planar patch-faces of cells"
+                     << ", regardless of patch assignment"
+                     << nl << endl;
                 mergeType = meshRefinement::FaceMergeType::IGNOREPATCH;
             }
         }
     }
 
-
-
     if (wantRefine)
     {
         cpuTime timer;
 
-        snappyRefineDriver refineDriver
-        (
+        snappyRefineDriver refineDriver(
             meshRefiner,
             decomposer,
             distributor,
@@ -1831,25 +1593,20 @@ int main(int argc, char *argv[])
             globalToSlavePatch,
             setFormatter(),
             surfFormatter,
-            dryRun
-        );
-
+            dryRun);
 
         if (!overwrite && !debugLevel)
         {
             const_cast<Time&>(mesh.time())++;
         }
 
-
-        refineDriver.doRefine
-        (
+        refineDriver.doRefine(
             refineDict,
             refineParams,
             snapParams,
             refineParams.handleSnapProblems(),
             mergeType,
-            motionDict
-        );
+            motionDict);
 
         // Remove zero sized patches originating from faceZones
         if (!keepPatches && !wantSnap && !wantLayers)
@@ -1859,17 +1616,15 @@ int main(int argc, char *argv[])
 
         if (!dryRun)
         {
-            writeMesh
-            (
+            writeMesh(
                 "Refined mesh",
                 meshRefiner,
                 debugLevel,
-                meshRefinement::writeLevel()
-            );
+                meshRefinement::writeLevel());
         }
 
-        Info<< "Mesh refined in = "
-            << timer.cpuTimeIncrement() << " s." << endl;
+        Info << "Mesh refined in = "
+             << timer.cpuTimeIncrement() << " s." << endl;
 
         profiling::writeNow();
     }
@@ -1878,13 +1633,11 @@ int main(int argc, char *argv[])
     {
         cpuTime timer;
 
-        snappySnapDriver snapDriver
-        (
+        snappySnapDriver snapDriver(
             meshRefiner,
             globalToMasterPatch,
             globalToSlavePatch,
-            dryRun
-        );
+            dryRun);
 
         if (!overwrite && !debugLevel)
         {
@@ -1895,15 +1648,13 @@ int main(int argc, char *argv[])
         scalar curvature = refineParams.curvature();
         scalar planarAngle = refineParams.planarAngle();
 
-        snapDriver.doSnap
-        (
+        snapDriver.doSnap(
             snapDict,
             motionDict,
             mergeType,
             curvature,
             planarAngle,
-            snapParams
-        );
+            snapParams);
 
         // Remove zero sized patches originating from faceZones
         if (!keepPatches && !wantLayers)
@@ -1913,17 +1664,15 @@ int main(int argc, char *argv[])
 
         if (!dryRun)
         {
-            writeMesh
-            (
+            writeMesh(
                 "Snapped mesh",
                 meshRefiner,
                 debugLevel,
-                meshRefinement::writeLevel()
-            );
+                meshRefinement::writeLevel());
         }
 
-        Info<< "Mesh snapped in = "
-            << timer.cpuTimeIncrement() << " s." << endl;
+        Info << "Mesh snapped in = "
+             << timer.cpuTimeIncrement() << " s." << endl;
 
         profiling::writeNow();
     }
@@ -1933,25 +1682,20 @@ int main(int argc, char *argv[])
         cpuTime timer;
 
         // Layer addition parameters
-        const layerParameters layerParams
-        (
+        const layerParameters layerParams(
             layerDict,
             mesh.boundaryMesh(),
-            dryRun
-        );
+            dryRun);
 
-        snappyLayerDriver layerDriver
-        (
+        snappyLayerDriver layerDriver(
             meshRefiner,
             globalToMasterPatch,
             globalToSlavePatch,
-            dryRun
-        );
+            dryRun);
 
         // Use the maxLocalCells from the refinement parameters
         const bool preBalance =
             returnReduceOr(mesh.nCells() >= refineParams.maxLocalCells());
-
 
         if (!overwrite && !debugLevel)
         {
@@ -1959,19 +1703,16 @@ int main(int argc, char *argv[])
         }
 
         if (subdivision)
-            meshRefinement::writeLevel(meshRefinement::writeType
-                (meshRefinement::writeLevel() | meshRefinement::WRITELAYERFIELDS));
+            meshRefinement::writeLevel(meshRefinement::writeType(meshRefinement::writeLevel() | meshRefinement::WRITELAYERFIELDS));
 
-        layerDriver.doLayers
-        (
+        layerDriver.doLayers(
             layerDict,
             layerQuality,
             layerParams,
             mergeType,
             preBalance,
             decomposer,
-            distributor
-        );
+            distributor);
 
         // Remove zero sized patches originating from faceZones
         if (!keepPatches)
@@ -1981,50 +1722,44 @@ int main(int argc, char *argv[])
 
         if (!dryRun)
         {
-            writeMesh
-            (
+            writeMesh(
                 "Layer mesh",
                 meshRefiner,
                 debugLevel,
-                meshRefinement::writeLevel()
-            );
+                meshRefinement::writeLevel());
         }
 
-        Info<< "Layers added in = "
-            << timer.cpuTimeIncrement() << " s." << endl;
+        Info << "Layers added in = "
+             << timer.cpuTimeIncrement() << " s." << endl;
 
         profiling::writeNow();
     }
-
 
     {
         addProfiling(checkMesh, "snappyHexMesh::checkMesh");
 
         // Check final mesh
-        Info<< "Checking final mesh ..." << endl;
-        faceSet wrongFaces(mesh, "wrongFaces", mesh.nFaces()/100);
+        Info << "Checking final mesh ..." << endl;
+        faceSet wrongFaces(mesh, "wrongFaces", mesh.nFaces() / 100);
         motionSmoother::checkMesh(false, mesh, wantLayers ? layerQuality : motionDict, wrongFaces, dryRun);
-        const label nErrors = returnReduce
-        (
+        const label nErrors = returnReduce(
             wrongFaces.size(),
-            sumOp<label>()
-        );
+            sumOp<label>());
 
         if (nErrors > 0)
         {
-            Info<< "Finished meshing with " << nErrors << " illegal faces"
-                << " (concave, zero area or negative cell pyramid volume)"
-                << endl;
+            Info << "Finished meshing with " << nErrors << " illegal faces"
+                 << " (concave, zero area or negative cell pyramid volume)"
+                 << endl;
             wrongFaces.write();
         }
         else
         {
-            Info<< "Finished meshing without any errors" << endl;
+            Info << "Finished meshing without any errors" << endl;
         }
 
         profiling::writeNow();
     }
-
 
     if (surfaceSimplify)
     {
@@ -2036,10 +1771,8 @@ int main(int argc, char *argv[])
 
         if (args.found("patches"))
         {
-            includePatches = bMesh.patchSet
-            (
-                args.getList<wordRe>("patches")
-            );
+            includePatches = bMesh.patchSet(
+                args.getList<wordRe>("patches"));
         }
         else
         {
@@ -2054,35 +1787,25 @@ int main(int argc, char *argv[])
             }
         }
 
-        fileName outFileName
-        (
-            args.getOrDefault<fileName>
-            (
+        fileName outFileName(
+            args.getOrDefault<fileName>(
                 "outFile",
-                "constant/triSurface/simplifiedSurface.stl"
-            )
-        );
+                "constant/triSurface/simplifiedSurface.stl"));
 
-        extractSurface
-        (
+        extractSurface(
             mesh,
             runTime,
             includePatches,
-            outFileName
-        );
+            outFileName);
 
-        pointIOField cellCentres
-        (
-            IOobject
-            (
+        pointIOField cellCentres(
+            IOobject(
                 "internalCellCentres",
                 runTime.timeName(),
                 mesh,
                 IOobject::NO_READ,
-                IOobject::AUTO_WRITE
-            ),
-            mesh.cellCentres()
-        );
+                IOobject::AUTO_WRITE),
+            mesh.cellCentres());
 
         cellCentres.write();
     }
@@ -2094,21 +1817,19 @@ int main(int argc, char *argv[])
         const scalar coverage = subdivision->getOrDefault<scalar>("minimumCoverage", 0.90);
         if (!(std::isfinite(growth) && growth > 0 && coverage >= 0 && coverage < 1))
             FatalIOErrorInFunction(*subdivision) << "Invalid growthRatio or minimumCoverage"
-                << exit(FatalIOError);
+                                                 << exit(FatalIOError);
         dictionary quality(layerQuality);
         quality.merge(subdivision->subOrEmptyDict("meshQualityControls"));
         const layerParameters params(layerDict, mesh.boundaryMesh(), false);
-        const volScalarField seedCounts(IOobject("nSurfaceLayers", runTime.timeName(), mesh,
-            IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER), mesh);
+        const volScalarField seedCounts(IOobject("nSurfaceLayers", runTime.timeName(), mesh, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER), mesh);
 
         // Reload the seed for each quality retry; only the accepted trial is written.
         bitSet rejected;
         for (;;)
         {
-            fvMesh trial(IOobject(mesh.name(), runTime.timeName(), runTime,
-                IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER));
-            if (subdividePrisms(trial, params, target, growth, quality, coverage,
-                    seedCounts, rejected)) break;
+            fvMesh trial(IOobject(mesh.name(), runTime.timeName(), runTime, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER));
+            if (subdividePrisms(trial, params, target, growth, quality, coverage, seedCounts, rejected))
+                break;
         }
         // Hex refinement addressing and seed diagnostics describe the pre-cut topology.
         meshRefinement::removeFiles(mesh);
@@ -2128,9 +1849,8 @@ int main(int argc, char *argv[])
 
     profiling::writeNow();
 
-    Info<< "Finished meshing in = "
-        << runTime.elapsedCpuTime() << " s." << endl;
-
+    Info << "Finished meshing in = "
+         << runTime.elapsedCpuTime() << " s." << endl;
 
     if (dryRun)
     {
@@ -2144,12 +1864,12 @@ int main(int argc, char *argv[])
             //IOerrorMsg = "[dryRun] " + IOerrorMsg;
             //IOerrorMsg.replaceAll("\n", "\n[dryRun] ");
 
-            Perr<< nl
-                << "Missing/incorrect required dictionary entries:" << nl
-                << nl
-                << IOerrorMsg.c_str() << nl
-                << errorMsg.c_str() << nl << nl
-                << "Exiting dry-run" << nl << endl;
+            Perr << nl
+                 << "Missing/incorrect required dictionary entries:" << nl
+                 << nl
+                 << IOerrorMsg.c_str() << nl
+                 << errorMsg.c_str() << nl << nl
+                 << "Exiting dry-run" << nl << endl;
 
             FatalError.clear();
             FatalIOError.clear();
@@ -2158,11 +1878,10 @@ int main(int argc, char *argv[])
         }
     }
 
-
-    Info<< "End\n" << endl;
+    Info << "End\n"
+         << endl;
 
     return 0;
 }
-
 
 // ************************************************************************* //

@@ -52,16 +52,21 @@ label oppositeCap(const fvMesh& mesh, label celli, label bottom)
 {
     const face& base = mesh.faces()[bottom];
     const cell& faces = mesh.cells()[celli];
-    if (faces.size() != base.size()+2) return -1;
+    if (faces.size() != base.size() + 2)
+        return -1;
     label cap = -1;
     for (const label facei : faces)
     {
-        if (facei == bottom) continue;
+        if (facei == bottom)
+            continue;
         const face& f = mesh.faces()[facei];
         label shared = 0;
-        for (const label pointi : f) shared += base.found(pointi);
-        if (!shared && f.size() == base.size() && cap == -1) cap = facei;
-        else if (shared != 2 || f.size() != 4) return -1;
+        for (const label pointi : f)
+            shared += base.found(pointi);
+        if (!shared && f.size() == base.size() && cap == -1)
+            cap = facei;
+        else if (shared != 2 || f.size() != 4)
+            return -1;
     }
     return cap;
 }
@@ -76,16 +81,17 @@ bool trace(const fvMesh& mesh, label wall, labelList& cells, labelList& bottoms)
         bottoms[i] = facei;
         cells[i] = celli;
         facei = oppositeCap(mesh, celli, facei);
-        if (facei < 0 || !mesh.isInternalFace(facei)) return false;
+        if (facei < 0 || !mesh.isInternalFace(facei))
+            return false;
         celli = mesh.faceOwner()[facei] == celli
-            ? mesh.faceNeighbour()[facei] : mesh.faceOwner()[facei];
+            ? mesh.faceNeighbour()[facei]
+            : mesh.faceOwner()[facei];
     }
     return true;
 }
 }
 
-bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const label target,
-    const scalar requestedGrowth, const dictionary& quality, const scalar minimumCoverage, const volScalarField& seedCounts, bitSet& rejected)
+bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const label target, const scalar requestedGrowth, const dictionary& quality, const scalar minimumCoverage, const volScalarField& seedCounts, bitSet& rejected)
 {
     if (Pstream::parRun())
         FatalErrorInFunction << "Subdivide the reconstructed mesh in serial" << exit(FatalError);
@@ -97,14 +103,15 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
     forAll(parameters.numLayers(), patchi)
     {
         const label n = parameters.numLayers()[patchi];
-        if (n <= 0) continue;
+        if (n <= 0)
+            continue;
         if (seed != -1 && n != seed)
             FatalErrorInFunction << "Selected patches must use the same seed depth" << exit(FatalError);
         seed = n;
         const auto& patch = mesh.boundaryMesh()[patchi];
         forAll(patch, i)
         {
-            walls.append(patch.start()+i);
+            walls.append(patch.start() + i);
             fullSeed.append(seedCounts.boundaryField()[patchi][i] >= seed);
         }
     }
@@ -119,16 +126,21 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
 
     // Assign extra subdivisions to the wall side first when the division is uneven.
     labelList subdivisions(seed);
-    forAll(subdivisions, i) subdivisions[i] = target/seed + (i < target%seed);
+    forAll(subdivisions, i) subdivisions[i] = target / seed + (i < target % seed);
     // A segment spans a consecutive range of final layers in its original seed.
-    struct Segment { label seedIndex; label layers; };
+    struct Segment
+    {
+        label seedIndex;
+        label layers;
+    };
     DynamicList<Segment> segments;
-    forAll(subdivisions, i) segments.append(Segment{i, subdivisions[i]});
+    forAll(subdivisions, i) segments.append(Segment {i, subdivisions[i]});
     boolList eligible(walls.size(), true);
     // Protect edges on selected wall faces, including edges shared by two patches.
     bitSet protectedEdges(mesh.nEdges());
     for (const label wall : walls)
-        for (const label edgei : mesh.faceEdges(wall)) protectedEdges.set(edgei);
+        for (const label edgei : mesh.faceEdges(wall))
+            protectedEdges.set(edgei);
     labelList origin(mesh.nCells(), -1);
     while (segments.size() < target)
     {
@@ -153,7 +165,8 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
                 forAll(cells, i)
                 {
                     // Never continue a truncated column into a hexahedral core cell.
-                    if (seedCounts[cells[i]] <= 0) eligible[w] = false;
+                    if (seedCounts[cells[i]] <= 0)
+                        eligible[w] = false;
                     const face& base = mesh.faces()[bottoms[i]];
                     for (const label edgei : mesh.cellEdges(cells[i]))
                     {
@@ -162,8 +175,10 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
                             eligible[w] = false;
                     }
                 }
-                if (!eligible[w]) continue;
-                for (const label c : cells) origin[c] = w;
+                if (!eligible[w])
+                    continue;
+                for (const label c : cells)
+                    origin[c] = w;
             }
             forAll(segments, level)
             {
@@ -173,21 +188,22 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
                     const label c = cells[level];
                     const face& base = mesh.faces()[bottoms[level]];
                     // Bisect the layer count at its geometric-series height.
-                    const label lower = (segment.layers + 1)/2;
+                    const label lower = (segment.layers + 1) / 2;
                     const scalar logR = std::log(requestedGrowth);
                     const scalar fraction = mag(logR) < SMALL
-                        ? scalar(lower)/segment.layers
-                        : std::expm1(lower*logR)/std::expm1(segment.layers*logR);
+                        ? scalar(lower) / segment.layers
+                        : std::expm1(lower * logR) / std::expm1(segment.layers * logR);
                     cutCells.set(c);
                     for (const label edgei : mesh.cellEdges(c))
                     {
                         const edge& e = mesh.edges()[edgei];
                         const bool from = base.found(e.start());
-                        if (from == base.found(e.end())) continue;
+                        if (from == base.found(e.end()))
+                            continue;
                         // Store each common longitudinal edge once in mesh orientation.
-                        const scalar value = from ? fraction : 1.0-fraction;
+                        const scalar value = from ? fraction : 1.0 - fraction;
                         auto iter = weights.find(edgei);
-                        if (iter.good() && mag(iter()-value) > SMALL)
+                        if (iter.good() && mag(iter() - value) > SMALL)
                             FatalErrorInFunction << "Inconsistent longitudinal edge " << edgei << exit(FatalError);
                         weights.set(edgei, value);
                     }
@@ -211,22 +227,23 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
         cutter.setRefinement(cuts, changes);
         autoPtr<mapPolyMesh> map = changes.changeMesh(mesh, false);
         labelList newOrigin(mesh.nCells(), -1);
-        forAll(newOrigin, c)
-            if (map().cellMap()[c] >= 0) newOrigin[c] = origin[map().cellMap()[c]];
+        forAll(newOrigin, c) if (map().cellMap()[c] >= 0) newOrigin[c] = origin[map().cellMap()[c]];
         origin.transfer(newOrigin);
         mesh.updateMesh(map());
-        if (map().hasMotionPoints()) mesh.movePoints(map().preMotionPoints());
-        for (label& wall : walls) wall = map().reverseFaceMap()[wall];
+        if (map().hasMotionPoints())
+            mesh.movePoints(map().preMotionPoints());
+        for (label& wall : walls)
+            wall = map().reverseFaceMap()[wall];
         DynamicList<Segment> next;
         for (const Segment& segment : segments)
         {
-            const label lower = (segment.layers + 1)/2;
-            next.append(Segment{segment.seedIndex, lower});
+            const label lower = (segment.layers + 1) / 2;
+            next.append(Segment {segment.seedIndex, lower});
             if (lower < segment.layers)
-                next.append(Segment{segment.seedIndex, segment.layers-lower});
+                next.append(Segment {segment.seedIndex, segment.layers - lower});
         }
         segments.transfer(next);
-        Info<< "Prism subdivision pass to " << segments.size() << " layers" << endl;
+        Info << "Prism subdivision pass to " << segments.size() << " layers" << endl;
     }
 
     // Retry from the untouched seed when a cut violates the case quality limits.
@@ -240,10 +257,11 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
             // Include adjacent columns at the interface between cut and uncut cells.
             for (const label pointi : mesh.faces()[facei])
                 for (const label c : mesh.pointCells()[pointi])
-                    if (origin[c] >= 0) rejected.set(origin[c]);
+                    if (origin[c] >= 0)
+                        rejected.set(origin[c]);
         }
-        Info<< "Rejected " << badFaces.size() << " faces; excluding "
-            << rejected.count() << " seed columns" << endl;
+        Info << "Rejected " << badFaces.size() << " faces; excluding "
+             << rejected.count() << " seed columns" << endl;
         if (rejected.count() == before)
             FatalErrorInFunction << "Quality failure outside all candidate columns" << exit(FatalError);
         return false;
@@ -253,9 +271,8 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
     labelList cells(target), bottoms(target);
     labelList complete(mesh.boundaryMesh().size(), Zero);
     label finalFaceCount = 0;
-    forAll(parameters.numLayers(), patchi)
-        if (parameters.numLayers()[patchi] > 0)
-            finalFaceCount += mesh.boundaryMesh()[patchi].size();
+    forAll(parameters.numLayers(), patchi) if (parameters.numLayers()[patchi] > 0)
+        finalFaceCount += mesh.boundaryMesh()[patchi].size();
     if (finalFaceCount != walls.size())
         FatalErrorInFunction << "Wall face count changed" << exit(FatalError);
     scalar wallArea = 0, coveredArea = 0;
@@ -268,21 +285,21 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
             FatalErrorInFunction << "Wall polygon changed" << exit(FatalError);
         // Face loops can rotate during remapping. Their ordered coordinates must match.
         label start = -1;
-        forAll(newFace, j)
-            if (mesh.points()[newFace[j]] == oldFace[0]) start = j;
+        forAll(newFace, j) if (mesh.points()[newFace[j]] == oldFace[0]) start = j;
         forAll(oldFace, j)
         {
-            if (start == -1 || mesh.points()[newFace[(start+j)%newFace.size()]]
-                != oldFace[j])
+            if (start == -1 || mesh.points()[newFace[(start + j) % newFace.size()]] != oldFace[j])
                 FatalErrorInFunction << "Wall geometry changed" << exit(FatalError);
         }
 
         const scalar area = mag(mesh.faceAreas()[wall]);
         wallArea += area;
-        if (!eligible[w] || !trace(mesh, wall, cells, bottoms)) continue;
+        if (!eligible[w] || !trace(mesh, wall, cells, bottoms))
+            continue;
         // All counted cells must descend from the verified seed column.
         bool ownColumn = true;
-        for (const label c : cells) ownColumn = ownColumn && origin[c] == w;
+        for (const label c : cells)
+            ownColumn = ownColumn && origin[c] == w;
         if (ownColumn)
         {
             ++complete[mesh.boundaryMesh().whichPatch(wall)];
@@ -291,18 +308,20 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
     }
     forAll(complete, patchi)
     {
-        if (parameters.numLayers()[patchi] <= 0) continue;
+        if (parameters.numLayers()[patchi] <= 0)
+            continue;
         const auto& patch = mesh.boundaryMesh()[patchi];
-        Info<< "Verified " << target << "-prism columns " << patch.name()
-            << ": " << complete[patchi] << '/' << patch.size() << nl;
+        Info << "Verified " << target << "-prism columns " << patch.name()
+             << ": " << complete[patchi] << '/' << patch.size() << nl;
     }
-    Info<< "Verified " << target << "-prism columns total: " << sum(complete)
-        << '/' << walls.size() << " (" << 100.0*sum(complete)/walls.size() << "%)" << endl;
-    Info<< "Verified coverage by selected wall area: " << 100.0*coveredArea/wallArea
-        << "%" << endl;
-    if (scalar(sum(complete))/walls.size() <= minimumCoverage)
+    Info << "Verified " << target << "-prism columns total: " << sum(complete)
+         << '/' << walls.size() << " (" << 100.0 * sum(complete) / walls.size() << "%)" << endl;
+    Info << "Verified coverage by selected wall area: " << 100.0 * coveredArea / wallArea
+         << "%" << endl;
+    if (scalar(sum(complete)) / walls.size() <= minimumCoverage)
         FatalErrorInFunction << "Prism coverage does not exceed " << minimumCoverage << exit(FatalError);
     mesh.setInstance(instance);
-    if (!mesh.write()) FatalErrorInFunction << "Mesh write failed" << exit(FatalError);
+    if (!mesh.write())
+        FatalErrorInFunction << "Mesh write failed" << exit(FatalError);
     return true;
 }
