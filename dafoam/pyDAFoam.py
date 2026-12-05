@@ -536,6 +536,10 @@ class DAOPTION(object):
         ## The print interval of unsteady primal solvers, e.g., for DAPisoFoam
         self.printIntervalUnsteady = 1
 
+        ## The number of significant digits for the primal screen prints, e.g., residuals and
+        ## function values. The field files still use writePrecision in system/controlDict
+        self.printPrecision = 8
+
         ## Users can adjust primalMinResTolDiff to tweak how much difference between primalMinResTol
         ## and the actual primal convergence is consider to be fail=True for the primal solution.
         self.primalMinResTolDiff = 1.0e2
