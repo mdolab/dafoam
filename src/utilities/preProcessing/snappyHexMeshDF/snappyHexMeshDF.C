@@ -688,7 +688,7 @@ void writeMesh(
 int main(int argc, char* argv[])
 {
     argList::addNote(
-        "Refine and snap an existing background mesh. In serial, prismSubdivision "
+        "Refine and snap an existing background mesh. prismSubdivision "
         "can subdivide extruded seed layers into graded wall-normal prisms.");
 
 #include "addRegionOption.H"
@@ -748,9 +748,6 @@ int main(int argc, char* argv[])
     const IOdictionary meshDict(dictIO);
     const dictionary* subdivision = meshDict.findDict("prismSubdivision");
     const bool overwrite = args.found("overwrite") || subdivision;
-    if (Pstream::parRun() && subdivision)
-        FatalIOErrorInFunction(meshDict) << "Prism subdivision requires a serial invocation"
-                                         << exit(FatalIOError);
     if (subdivision && !meshDict.get<bool>("addLayers"))
         FatalIOErrorInFunction(meshDict) << "prismSubdivision requires addLayers true" << exit(FatalIOError);
 
