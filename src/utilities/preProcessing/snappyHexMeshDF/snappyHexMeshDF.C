@@ -25,17 +25,30 @@ License
     along with OpenFOAM.  If not, see <http://www.gnu.org/licenses/>.
 
 Application
-    snappyHexMesh
+    snappyHexMeshDF
 
 Group
     grpMeshGenerationUtilities
 
 Description
-    Automatic split hex mesher. Refines and snaps to surface.
+    DAFoam extension of snappyHexMesh for generating graded prism layers.
+    Run blockMesh with system/blockMeshDict to create the background grid.
+    snappyHexMeshDF can then refine and snap it to the input surfaces,
+    extrude seed layers on selected wall patches,
+    and subdivide them in the wall-normal direction while preserving the
+    wall faces.
+
+    In snappyHexMeshDict, use addLayersControls to select patches and set seed
+    thickness. The optional prismSubdivision dictionary sets the final
+    layer count (targetLayers), wall-outward growth ratio (growthRatio),
+    and minimum fraction of selected wall faces that must receive a full
+    stack (minimumCoverage). The utility checks mesh quality and verifies
+    full-stack coverage before writing the subdivided mesh.
 
 \*---------------------------------------------------------------------------*/
 
 #include "argList.H"
+#include "prismSubdivision.H"
 #include "Time.H"
 #include "fvMesh.H"
 #include "snappyRefineDriver.H"
@@ -752,7 +765,8 @@ int main(int argc, char *argv[])
 {
     argList::addNote
     (
-        "Automatic split hex mesher. Refines and snaps to surface"
+        "Refine and snap an existing background mesh. In serial, prismSubdivision "
+        "can subdivide extruded seed layers into graded wall-normal prisms."
     );
 
     #include "addRegionOption.H"
@@ -792,7 +806,6 @@ int main(int argc, char *argv[])
     #include "setRootCase.H"
     #include "createTime.H"
 
-    const bool overwrite = args.found("overwrite");
     const bool checkGeometry = args.found("checkGeometry");
     const bool surfaceSimplify = args.found("surfaceSimplify");
     const bool dryRun = args.dryRun();
@@ -818,12 +831,17 @@ int main(int argc, char *argv[])
         checkAlignment(mesh, 1e-6, Pout);   //FatalIOError);
     }
 
-
-
-    // Read meshing dictionary
+    // Read the snappy controls for the existing mesh and its region.
     const word dictName("snappyHexMeshDict");
     #include "setSystemMeshDictionaryIO.H"
     const IOdictionary meshDict(dictIO);
+    const dictionary* subdivision = meshDict.findDict("prismSubdivision");
+    const bool overwrite = args.found("overwrite") || subdivision;
+    if (Pstream::parRun() && subdivision)
+        FatalIOErrorInFunction(meshDict) << "Prism subdivision requires a serial invocation"
+            << exit(FatalIOError);
+    if (subdivision && !meshDict.get<bool>("addLayers"))
+        FatalIOErrorInFunction(meshDict) << "prismSubdivision requires addLayers true" << exit(FatalIOError);
 
     // Overall mesh generation mode
     const meshRefinement::MeshType meshType
@@ -848,6 +866,10 @@ int main(int argc, char *argv[])
     // mesh motion and mesh quality parameters
     const dictionary& motionDict =
         meshRefinement::subDict(meshDict, "meshQualityControls", dryRun);
+
+    // Each later stage inherits the preceding quality controls and overrides only differences.
+    dictionary layerQuality(motionDict);
+    layerQuality.merge(meshDict.subOrEmptyDict("layerQualityControls"));
 
     // snap-to-surface parameters
     const dictionary& snapDict =
@@ -1936,10 +1958,14 @@ int main(int argc, char *argv[])
             const_cast<Time&>(mesh.time())++;
         }
 
+        if (subdivision)
+            meshRefinement::writeLevel(meshRefinement::writeType
+                (meshRefinement::writeLevel() | meshRefinement::WRITELAYERFIELDS));
+
         layerDriver.doLayers
         (
             layerDict,
-            motionDict,
+            layerQuality,
             layerParams,
             mergeType,
             preBalance,
@@ -1977,7 +2003,7 @@ int main(int argc, char *argv[])
         // Check final mesh
         Info<< "Checking final mesh ..." << endl;
         faceSet wrongFaces(mesh, "wrongFaces", mesh.nFaces()/100);
-        motionSmoother::checkMesh(false, mesh, motionDict, wrongFaces, dryRun);
+        motionSmoother::checkMesh(false, mesh, wantLayers ? layerQuality : motionDict, wrongFaces, dryRun);
         const label nErrors = returnReduce
         (
             wrongFaces.size(),
@@ -2059,6 +2085,45 @@ int main(int argc, char *argv[])
         );
 
         cellCentres.write();
+    }
+
+    if (subdivision && !dryRun)
+    {
+        const label target = subdivision->get<label>("targetLayers");
+        const scalar growth = subdivision->get<scalar>("growthRatio");
+        const scalar coverage = subdivision->getOrDefault<scalar>("minimumCoverage", 0.90);
+        if (!(std::isfinite(growth) && growth > 0 && coverage >= 0 && coverage < 1))
+            FatalIOErrorInFunction(*subdivision) << "Invalid growthRatio or minimumCoverage"
+                << exit(FatalIOError);
+        dictionary quality(layerQuality);
+        quality.merge(subdivision->subOrEmptyDict("meshQualityControls"));
+        const layerParameters params(layerDict, mesh.boundaryMesh(), false);
+        const volScalarField seedCounts(IOobject("nSurfaceLayers", runTime.timeName(), mesh,
+            IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER), mesh);
+
+        // Reload the seed for each quality retry; only the accepted trial is written.
+        bitSet rejected;
+        for (;;)
+        {
+            fvMesh trial(IOobject(mesh.name(), runTime.timeName(), runTime,
+                IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER));
+            if (subdividePrisms(trial, params, target, growth, quality, coverage,
+                    seedCounts, rejected)) break;
+        }
+        // Hex refinement addressing and seed diagnostics describe the pre-cut topology.
+        meshRefinement::removeFiles(mesh);
+        topoSet::removeFiles(mesh);
+        wordList staleFields({"nSurfaceLayers", "thickness", "thicknessFraction"});
+        if (meshRefinement::writeLevel() & meshRefinement::WRITELEVELS)
+        {
+            staleFields.append("cellLevel");
+            staleFields.append("pointLevel");
+        }
+        for (const word& field : staleFields)
+        {
+            IOobject io(field, runTime.timeName(), mesh);
+            Foam::rm(io.objectPath());
+        }
     }
 
     profiling::writeNow();
