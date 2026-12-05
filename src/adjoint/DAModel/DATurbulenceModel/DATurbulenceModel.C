@@ -6,6 +6,7 @@
 \*---------------------------------------------------------------------------*/
 
 #include "DATurbulenceModel.H"
+#include "ListListOps.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -501,9 +502,27 @@ void DATurbulenceModel::printYPlus(const label printToScreen) const
         scalar maxYplus = gMax(yPlusAll);
         scalar avgYplus = gAverage(yPlusAll);
 
+        // gather the wall yPlus from all procs to the master to compute the median
+        List<scalarList> procYplus(Pstream::nProcs());
+        procYplus[Pstream::myProcNo()] = yPlusAll;
+        Pstream::gatherList(procYplus);
+        scalar medianYplus = 0.0;
+        if (Pstream::master())
+        {
+            scalarList yPlusGlobal = ListListOps::combine<scalarList>(procYplus, accessOp<scalarList>());
+            sort(yPlusGlobal);
+            label nFaces = yPlusGlobal.size();
+            if (nFaces > 0)
+            {
+                // average the two middle values for an even number of faces
+                medianYplus = 0.5 * (yPlusGlobal[(nFaces - 1) / 2] + yPlusGlobal[nFaces / 2]);
+            }
+        }
+
         Info << "yPlus min: " << minYplus
              << " max: " << maxYplus
-             << " mean: " << avgYplus << endl;
+             << " mean: " << avgYplus
+             << " median: " << medianYplus << endl;
     }
 }
 

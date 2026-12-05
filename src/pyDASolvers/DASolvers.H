@@ -66,6 +66,12 @@ public:
     /// solve the primal equations
     label solvePrimal()
     {
+        // writePrecision in controlDict also sets the screen print precision, and every new
+        // Time object (e.g., pyOFM's) resets it. So we reset the screen prints to printPrecision
+        // significant digits before each primal solve while the field files keep writePrecision
+        label printPrecision = DASolverPtr_->getDAOption().getOption<label>("printPrecision");
+        Sout.precision(printPrecision);
+        Pout.precision(printPrecision);
         return DASolverPtr_->solvePrimal();
     }
 
