@@ -41,9 +41,12 @@ Description
     and the surface mesh keeps its original faces. If a cut creates poor
     cells, the cutter retries from the seed mesh with one bisection pass
     fewer in the affected columns, so they keep a thinner graded wall cell
-    instead of the whole seed. Faces that still fail after maxRetries, or
-    that no column can fix, are kept with a warning, as is a coverage below
-    minimumCoverage. The near-wall cell centre distance is reported at the end.
+    instead of the whole seed. After maxRetries, a face that is wrongly
+    oriented, non-orthogonal above 79 degrees or skewed above 6 makes every
+    column that can change it fall back to its seed. Milder failures, faces
+    already bad in the seed mesh and a coverage below minimumCoverage are
+    kept with a warning. The near-wall cell centre distance is reported at
+    the end.
 
 Case inputs (snappyHexMeshDict)
     addLayersControls.layers selects the wall patches. nSurfaceLayers is
@@ -66,8 +69,8 @@ Case inputs (snappyHexMeshDict)
                          once. A lower coverage gives a warning.
       maxRetries         Quality retries allowed after the first attempt
                          (default 20). Each retry removes one bisection pass
-                         from the columns at bad faces; the last attempt is
-                         kept with a warning if faces still fail.
+                         from the columns at bad faces. After that, columns
+                         near severe faces (see above) return to the seed.
       meshQualityControls
                          Optional overrides for the inherited seed-mesh
                          quality limits, such as maxNonOrtho for the
@@ -87,10 +90,12 @@ Function inputs
                      limit of the columns it touches by one pass, so a
                      difficult column keeps as many graded layers as the
                      quality limits allow instead of one thick seed cell.
-    finalAttempt     Keep this attempt even if faces fail the quality limits.
+    finalAttempt     Keep mild quality failures and remove every pass from
+                     the columns that can change a severe face instead of
+                     lowering them by one.
                      Returns false only when columns were lowered for a retry.
-                     Bad faces that no column can fix, or that remain on the
-                     final attempt, and low coverage give warnings, not errors.
+                     Bad faces that no cut column affects (already bad in
+                     the seed) and low coverage give warnings, not errors.
 
 SourceFiles
     prismSubdivision.C

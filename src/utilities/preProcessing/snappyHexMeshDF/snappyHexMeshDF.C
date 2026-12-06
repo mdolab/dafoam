@@ -1840,7 +1840,9 @@ int main(int argc, char* argv[])
             const string header = "Prism subdivision retry " + Foam::name(retry) + " (max " + Foam::name(maxRetries) + ")";
             Info << nl << header.c_str() << nl << string(header.size(), '-').c_str() << endl;
             fvMesh trial(IOobject(mesh.name(), runTime.timeName(), runTime, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER));
-            if (subdividePrisms(trial, params, target, growth, quality, coverage, seedCounts, passLimit, retry == maxRetries))
+            // Past maxRetries, each attempt removes every pass near the remaining severe faces;
+            // it ends once no cut column touches them, as each attempt uncuts at least one.
+            if (subdividePrisms(trial, params, target, growth, quality, coverage, seedCounts, passLimit, retry >= maxRetries))
                 break;
         }
         // Hex refinement addressing and seed diagnostics describe the pre-cut topology.

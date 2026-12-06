@@ -41,6 +41,7 @@ Description
 #include "polyTopoChange.H"
 #include "mapPolyMesh.H"
 #include "motionSmoother.H"
+#include "polyMeshGeometry.H"
 #include "prismSubdivision.H"
 
 using namespace Foam;
@@ -382,16 +383,32 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
     // so a difficult column still gets as many graded layers as the limits allow.
     labelHashSet badFaces;
     motionSmoother::checkMesh(false, mesh, quality, badFaces);
+    if (finalAttempt)
+    {
+        // After maxRetries, fall back to the seed only for severe faces: wrongly oriented,
+        // non-orthogonality above 79 degrees or skewness above 6. Milder failures are kept.
+        const scalar severeNonOrtho = 79, severeSkewness = 6;
+        const labelList failed(badFaces.toc());
+        const label nFailed = returnReduce(failed.size(), sumOp<label>());
+        badFaces.clear();
+        polyMeshGeometry::checkFacePyramids(false, 0, mesh, mesh.cellCentres(), mesh.points(), failed, List<labelPair>(), &badFaces);
+        polyMeshGeometry::checkFaceDotProduct(false, severeNonOrtho, mesh, mesh.cellCentres(), mesh.faceAreas(), failed, List<labelPair>(), &badFaces);
+        polyMeshGeometry::checkFaceSkewness(false, severeSkewness, severeSkewness, mesh, mesh.points(), mesh.cellCentres(), mesh.faceCentres(), mesh.faceAreas(), failed, List<labelPair>(), &badFaces);
+        const label nMild = nFailed - returnReduce(badFaces.size(), sumOp<label>());
+        if (nMild)
+            WarningInFunction << "Keeping " << nMild << " faces that fail the quality limits after maxRetries"
+                              << " but are not wrongly oriented, non-orthogonal above " << severeNonOrtho
+                              << " degrees or skewed above " << severeSkewness << endl;
+    }
     const label badCount = returnReduce(badFaces.size(), sumOp<label>());
-    if (badCount && finalAttempt)
-        WarningInFunction << "Keeping " << badCount << " faces that fail the quality limits after maxRetries retries"
-                          << endl;
-    else if (badCount)
+    if (badCount)
     {
         // Blame the columns on either side of a bad face. When neither side can lose a
         // pass (a core cell or an already uncut column), the face was disturbed by cuts
         // in nearby columns, which split its edges and shift the cell centres, so blame
         // the columns around its points instead.
+        // After maxRetries, every column that can change a severe face loses all passes,
+        // so the next attempt restores the seed geometry there instead of keeping the face.
         bitSet implicated(walls.size());
         boolList badPoints(mesh.nPoints(), false);
         labelList sideOrigin(mesh.nBoundaryFaces(), -1);
@@ -401,6 +418,18 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
             sideOrigin[b] = w >= 0 && passLimit[w] > 0 ? w : -1;
         }
         syncTools::swapBoundaryFaceList(mesh, sideOrigin);
+        // The owner-pyramid check flags a coupled face only on the rank whose cell fails.
+        // Share the flag so the other rank also blames the columns on its side.
+        boolList remoteBad(mesh.nBoundaryFaces(), false);
+        for (const label facei : badFaces)
+            if (!mesh.isInternalFace(facei))
+                remoteBad[facei - mesh.nInternalFaces()] = true;
+        syncTools::swapBoundaryFaceList(mesh, remoteBad);
+        forAll(remoteBad, b) if (remoteBad[b]) badFaces.insert(mesh.nInternalFaces() + b);
+        // Points touched by a cut column in this attempt.
+        boolList cutPoint(mesh.nPoints(), false);
+        forAll(origin, c) if (origin[c] >= 0) for (const label pointi : mesh.cellPoints()[c]) cutPoint[pointi] = true;
+        syncTools::syncPointList(mesh, cutPoint, orEqOp<bool>(), false);
         for (const label facei : badFaces)
         {
             label own = origin[mesh.faceOwner()[facei]];
@@ -415,8 +444,26 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
                 implicated.set(nei);
             // A column on the other rank is blamed there through its own copy of the face.
             const bool remote = !mesh.isInternalFace(facei) && sideOrigin[facei - mesh.nInternalFaces()] >= 0;
-            if (own < 0 && nei < 0 && !remote)
-                for (const label pointi : mesh.faces()[facei])
+            if (!finalAttempt && (own >= 0 || nei >= 0 || remote))
+                continue;
+            const face& f = mesh.faces()[facei];
+            bool nearCut = false;
+            for (const label pointi : f)
+                nearCut = nearCut || cutPoint[pointi];
+            if (nearCut && !finalAttempt)
+            {
+                // Cuts touching the face points split its edges; blame those columns first.
+                for (const label pointi : f)
+                    badPoints[pointi] = true;
+                continue;
+            }
+            // Cuts that only touch the owner or neighbour cell still move its centre through
+            // its split faces. Their columns are all that can change the face, so blame them.
+            // A remote neighbour is covered by the other rank's copy of the face.
+            for (const label pointi : mesh.cellPoints()[mesh.faceOwner()[facei]])
+                badPoints[pointi] = true;
+            if (mesh.isInternalFace(facei))
+                for (const label pointi : mesh.cellPoints()[mesh.faceNeighbour()[facei]])
                     badPoints[pointi] = true;
         }
         syncTools::syncPointList(mesh, badPoints, orEqOp<bool>(), false);
@@ -426,7 +473,7 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
         {
             if (passLimit[w] > 0)
             {
-                --passLimit[w];
+                passLimit[w] = finalAttempt ? 0 : passLimit[w] - 1;
                 ++lowered;
             }
         }
@@ -435,12 +482,13 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
         for (const label limit : passLimit)
             uncut += (limit <= 0);
         reduce(uncut, sumOp<label>());
-        Info << "Rejected " << badCount << " face reports; lowered the pass limit of "
+        Info << "Rejected " << badCount << " face reports; " << (finalAttempt ? "removed all passes from " : "lowered the pass limit of ")
              << lowered << " seed columns (" << uncut << " left uncut)" << endl;
         if (lowered)
             return false;
-        WarningInFunction << "No column touching the " << badCount
-                          << " bad faces can lose another pass; keeping them" << endl;
+        // No cut column can change these faces, so they already fail in the seed mesh.
+        WarningInFunction << "No cut column affects the " << badCount
+                          << " bad faces; keeping them from the seed mesh" << endl;
     }
 
     // Verify the new cap-to-cap connectivity before writing the final mesh.
