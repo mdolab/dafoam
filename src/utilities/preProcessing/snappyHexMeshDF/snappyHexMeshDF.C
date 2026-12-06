@@ -41,6 +41,7 @@ Description
     In snappyHexMeshDict, use addLayersControls to select patches and set seed
     thickness. The optional prismSubdivision dictionary sets the final
     layer count (targetLayers), wall-outward growth ratio (growthRatio),
+    minimum adjacent volume ratio for repair (minVolRatio, default 0.1),
     and minimum fraction of selected wall faces that must receive a full
     stack (minimumCoverage). The utility checks mesh quality and verifies
     full-stack coverage before writing the subdivided mesh.
@@ -49,6 +50,8 @@ Description
 
 #include "argList.H"
 #include "prismSubdivision.H"
+#include "meshStageTiming.H"
+#include <limits>
 #include "thinEdgeCapture.H"
 #include "Time.H"
 #include "fvMesh.H"
@@ -688,6 +691,7 @@ void writeMesh(
 
 int main(int argc, char* argv[])
 {
+    meshStageTiming timing;
     argList::addNote(
         "Refine and snap an existing background mesh. prismSubdivision "
         "can subdivide extruded seed layers into graded wall-normal prisms.");
@@ -751,6 +755,21 @@ int main(int argc, char* argv[])
     const bool overwrite = args.found("overwrite") || subdivision;
     if (subdivision && !meshDict.get<bool>("addLayers"))
         FatalIOErrorInFunction(meshDict) << "prismSubdivision requires addLayers true" << exit(FatalIOError);
+
+    // Both repair stages use the same axial volume limit. The inherited
+    // meshQualityControls dictionary continues to govern mesh-quality checks.
+    scalar maxVolumeJump = 0;
+    if (subdivision)
+    {
+        const scalar minVolRatio = subdivision->getOrDefault<scalar>("minVolRatio", 0.1);
+        if (!(minVolRatio > 0 && minVolRatio <= 1 && minVolRatio * std::numeric_limits<scalar>::max() >= 1))
+            FatalIOErrorInFunction(*subdivision) << "prismSubdivision.minVolRatio must be in (0, 1] with a finite reciprocal"
+                                                << exit(FatalIOError);
+        maxVolumeJump = 1.0 / minVolRatio;
+        Info << "Prism repair minVolRatio = " << minVolRatio
+             << (subdivision->found("minVolRatio") ? " (prismSubdivision)" : " (default)")
+             << ", maximum axial volume ratio = " << maxVolumeJump << endl;
+    }
 
     // Add refinement around thin blunt edges found on the surfaces.
     if (const dictionary* capture = meshDict.findDict("thinEdgeCapture"))
@@ -1592,6 +1611,7 @@ int main(int argc, char* argv[])
 
     if (wantRefine)
     {
+        timing.startStage();
         cpuTime timer;
 
         snappyRefineDriver refineDriver(
@@ -1636,10 +1656,12 @@ int main(int argc, char* argv[])
              << timer.cpuTimeIncrement() << " s." << endl;
 
         profiling::writeNow();
+        timing.finishStage("Castellation");
     }
 
     if (wantSnap)
     {
+        timing.startStage();
         cpuTime timer;
 
         snappySnapDriver snapDriver(
@@ -1684,10 +1706,12 @@ int main(int argc, char* argv[])
              << timer.cpuTimeIncrement() << " s." << endl;
 
         profiling::writeNow();
+        timing.finishStage("Snapping");
     }
 
     if (wantLayers)
     {
+        timing.startStage();
         cpuTime timer;
 
         // Layer addition parameters
@@ -1742,6 +1766,7 @@ int main(int argc, char* argv[])
              << timer.cpuTimeIncrement() << " s." << endl;
 
         profiling::writeNow();
+        timing.finishStage("Layer addition");
     }
 
     {
@@ -1821,9 +1846,15 @@ int main(int argc, char* argv[])
 
     if (subdivision && !dryRun)
     {
+        timing.startStage();
         const label target = subdivision->get<label>("targetLayers");
         const scalar growth = subdivision->get<scalar>("growthRatio");
         const scalar coverage = subdivision->getOrDefault<scalar>("minimumCoverage", 0.90);
+        const bool gapRepair = subdivision->getOrDefault<bool>("gapRepair", true);
+        const label gapRepairMaxIter = subdivision->getOrDefault<label>("gapRepairMaxIter", -1);
+        if (gapRepairMaxIter != -1 && gapRepairMaxIter < 1)
+            FatalIOErrorInFunction(*subdivision) << "gapRepairMaxIter must be positive or -1 for unlimited sweeps"
+                                                 << exit(FatalIOError);
         const label maxRetries = subdivision->getOrDefault<label>("maxRetries", 20);
         if (!(std::isfinite(growth) && growth > 0 && coverage >= 0 && coverage < 1 && maxRetries >= 0))
             FatalIOErrorInFunction(*subdivision) << "Invalid growthRatio, minimumCoverage or maxRetries"
@@ -1834,16 +1865,28 @@ int main(int argc, char* argv[])
         const volScalarField seedCounts(IOobject("nSurfaceLayers", runTime.timeName(), mesh, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER), mesh);
 
         // Reload the seed for each quality retry; only the accepted trial is written.
-        labelList passLimit;
-        for (label retry = 0;; ++retry)
+        prismSubdivisionState subdivisionState;
+        // Count visible iterations by phase, even when a changed seed resets its retry budget.
+        label subdivisionIteration = 0, seedRepairIteration = 0;
+        for (label retry = 0;;)
         {
-            const string header = "Prism subdivision retry " + Foam::name(retry) + " (max " + Foam::name(maxRetries) + ")";
-            Info << nl << header.c_str() << nl << string(header.size(), '-').c_str() << endl;
+            if (subdivisionState.repair)
+                Info << nl << "Prism seed repair iteration " << ++seedRepairIteration;
+            else
+                Info << nl << "Prism subdivision iteration " << ++subdivisionIteration;
+            if (retry)
+                Info << " (quality retry " << retry << ", max " << maxRetries << ")";
+            Info << nl << "-----------------------------------" << endl;
             fvMesh trial(IOobject(mesh.name(), runTime.timeName(), runTime, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER));
             // Past maxRetries, each attempt removes every pass near the remaining severe faces;
             // it ends once no cut column touches them, as each attempt uncuts at least one.
-            if (subdividePrisms(trial, params, target, growth, quality, coverage, seedCounts, passLimit, retry >= maxRetries))
+            if (subdividePrisms(trial, params, target, growth, maxVolumeJump, gapRepair, gapRepairMaxIter, quality, coverage, seedCounts, subdivisionState, timing, retry >= maxRetries))
                 break;
+            // Seed repairs use a fresh mesh without consuming subdivision retries.
+            if (subdivisionState.seedReady)
+                ++retry;
+            else
+                retry = 0;
         }
         // Hex refinement addressing and seed diagnostics describe the pre-cut topology.
         meshRefinement::removeFiles(mesh);
@@ -1865,6 +1908,7 @@ int main(int argc, char* argv[])
 
     Info << "Finished meshing in = "
          << runTime.elapsedCpuTime() << " s." << endl;
+    Info << "Total meshing wall time = " << timing.totalTime() << " s" << endl;
 
     if (dryRun)
     {
