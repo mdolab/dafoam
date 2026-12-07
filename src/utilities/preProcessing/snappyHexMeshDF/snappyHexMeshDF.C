@@ -764,7 +764,7 @@ int main(int argc, char* argv[])
         const scalar minVolRatio = subdivision->getOrDefault<scalar>("minVolRatio", 0.1);
         if (!(minVolRatio > 0 && minVolRatio <= 1 && minVolRatio * std::numeric_limits<scalar>::max() >= 1))
             FatalIOErrorInFunction(*subdivision) << "prismSubdivision.minVolRatio must be in (0, 1] with a finite reciprocal"
-                                                << exit(FatalIOError);
+                                                 << exit(FatalIOError);
         maxVolumeJump = 1.0 / minVolRatio;
         Info << "Prism repair minVolRatio = " << minVolRatio
              << (subdivision->found("minVolRatio") ? " (prismSubdivision)" : " (default)")

@@ -14,7 +14,10 @@ class meshStageTiming
     clockTime stage_;
 
 public:
-    void startStage() { stage_.resetTime(); }
+    void startStage()
+    {
+        stage_.resetTime();
+    }
 
     void finishStage(const char* name) const
     {

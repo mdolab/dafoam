@@ -143,7 +143,10 @@ SourceFiles
 #include "bitSet.H"
 #include "Map.H"
 
-namespace Foam { class meshStageTiming; }
+namespace Foam
+{
+class meshStageTiming;
+}
 
 // State shared by retries on fresh copies of the same seed mesh.
 struct prismSubdivisionState

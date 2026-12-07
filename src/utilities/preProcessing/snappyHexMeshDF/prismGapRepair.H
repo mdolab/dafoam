@@ -11,7 +11,7 @@ class cellCuts;
 autoPtr<cellCuts> makePrismCuts(const std::function<autoPtr<cellCuts>()>& construct);
 
 // Replace the working mesh only after a batch of wall-contact cuts passes validation.
-void repairPrismGaps(autoPtr<fvMesh>&, const labelUList& walls, const labelList& origin, const label nColumns, const dictionary& quality, const scalar limit, const label maxIter);
+void repairPrismGaps(autoPtr<fvMesh>&, labelUList& walls, labelList& origin, const label nColumns, const dictionary& quality, const scalar limit, const label maxIter);
 void reportPrismVolumeJump(const fvMesh&, const char* stage);
 }
 #endif

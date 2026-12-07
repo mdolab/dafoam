@@ -107,7 +107,7 @@ bool orderRing(const fvMesh& mesh, label celli, const labelList& verts, labelLis
     for (const label f : mesh.cells()[celli])
     {
         label a = -1, b = -1;
-        forAll (verts, i)
+        forAll(verts, i)
         {
             const label token = verts[i];
             const bool onFace = token < mesh.nPoints()
@@ -133,7 +133,7 @@ bool orderRing(const fvMesh& mesh, label celli, const labelList& verts, labelLis
             return false;
     loop.setSize(verts.size());
     label prev = -1, i = 0;
-    forAll (loop, j)
+    forAll(loop, j)
     {
         if (j && i == 0)
             return false;
@@ -154,7 +154,7 @@ DynamicList<Ring> choices(const fvMesh& mesh, const Gap& gap, const boolList& or
     // Only endpoints present when the pass started can propose a new level.
     // Interpolated rail points cannot start a cascade of artificial levels.
     label longest = -1, most = 0;
-    forAll (lines, i)
+    forAll(lines, i)
     {
         label count = 0;
         for (label j = 1; j + 1 < lines[i].size(); ++j)
@@ -169,14 +169,14 @@ DynamicList<Ring> choices(const fvMesh& mesh, const Gap& gap, const boolList& or
     if (!hanging || lines.size() < 3)
         return result;
     List<scalarField> heights(lines.size());
-    forAll (lines, i)
+    forAll(lines, i)
     {
         const auto& l = lines[i];
         auto& h = heights[i];
         h.setSize(l.size());
         const point& start = mesh.points()[l.first()];
         const scalar length = mag(mesh.points()[l.last()] - start);
-        forAll (l, j)
+        forAll(l, j)
             h[j] = mag(mesh.points()[l[j]] - start) / length;
     }
     const scalar volume = mesh.cellVolumes()[gap.cell];
@@ -210,7 +210,7 @@ DynamicList<Ring> choices(const fvMesh& mesh, const Gap& gap, const boolList& or
         const scalar t = heights[longest][j];
         DynamicList<label> verts;
         DynamicList<scalar> weights;
-        forAll (lines, i)
+        forAll(lines, i)
         {
             const auto& h = heights[i];
             const auto& l = lines[i];
@@ -249,7 +249,7 @@ DynamicList<Ring> choices(const fvMesh& mesh, const Gap& gap, const boolList& or
         if (verts.size() != lines.size() || !orderRing(mesh, gap.cell, verts, loop))
             continue;
         scalarField ordered(loop.size());
-        forAll (loop, k)
+        forAll(loop, k)
             ordered[k] = weights[verts.find(loop[k])];
         const scalar score = max(max(t / (1 - t), (1 - t) / t), outer / (1 - t));
         result.append(Ring {std::move(loop), std::move(ordered), score});
@@ -272,12 +272,11 @@ void cutRings(const fvMesh& mesh, const labelList& cells, const labelListList& l
     // Edge orientation can reverse across a processor boundary. Transfer
     // signed offsets from the midpoint in the receiving edge's orientation.
     scalarField offsets(mesh.nEdges(), Zero);
-    forAll (loops, i)
-        forAll (loops[i], j)
-            if (loops[i][j] >= mesh.nPoints())
-                offsets[loops[i][j] - mesh.nPoints()] = weights[i][j] - 0.5;
+    forAll(loops, i)
+        forAll(loops[i], j) if (loops[i][j] >= mesh.nPoints())
+            offsets[loops[i][j] - mesh.nPoints()] = weights[i][j] - 0.5;
     syncTools::syncEdgeList(mesh, offsets, maxMagSqrEqOp<scalar>(), scalar(0), mapDistribute::transform(), flipOp());
-    forAll (offsets, i)
+    forAll(offsets, i)
         offsets[i] += 0.5;
     cellCuts synced(mesh, cuts.pointIsCut(), cuts.edgeIsCut(), offsets, cuts.faceSplitCut(), cuts.cellLoops(), cuts.nLoops(), cuts.cellAnchorPoints(), false);
     cutter.setRefinement(synced, change);
@@ -287,7 +286,7 @@ void cutRings(const fvMesh& mesh, const labelList& cells, const labelListList& l
 scalarField outsideVolumes(const fvMesh& mesh)
 {
     scalarField v(mesh.nBoundaryFaces());
-    forAll (v, b)
+    forAll(v, b)
         v[b] = mesh.cellVolumes()[mesh.faceOwner()[mesh.nInternalFaces() + b]];
     syncTools::swapBoundaryFaceList(mesh, v);
     return v;
@@ -312,7 +311,7 @@ bool conformingCap(const fvMesh& mesh, label cap)
             for (const label g : mesh.edgeFaces()[e])
                 if (g != f)
                     ++sharedEdges(g, 0);
-        forAllConstIters (sharedPoints, it)
+        forAllConstIters(sharedPoints, it)
         {
             const label n = it.val(), g = it.key();
             if (n > 1 && (n == min(mesh.faces()[f].size(), mesh.faces()[g].size()) || sharedEdges(g, 0) != n - 1))
@@ -333,7 +332,7 @@ void reportPrismVolumeJump(const fvMesh& mesh, const char* stage)
     const auto remote = outsideVolumes(mesh);
     scalar peak = 0;
     point where(Zero);
-    forAll (mesh.faces(), f)
+    forAll(mesh.faces(), f)
     {
         scalar other;
         if (mesh.isInternalFace(f))
@@ -357,7 +356,7 @@ void reportPrismVolumeJump(const fvMesh& mesh, const char* stage)
     Info << "Maximum adjacent cell volume ratio " << stage << ": " << global << " at " << where << endl;
 }
 
-void repairPrismGaps(autoPtr<fvMesh>& workingMesh, const labelUList& walls, const labelList& origin, const label nColumns, const dictionary& quality, const scalar limit, const label maxIter)
+void repairPrismGaps(autoPtr<fvMesh>& workingMesh, labelUList& walls, labelList& origin, const label nColumns, const dictionary& quality, const scalar limit, const label maxIter)
 {
     const fvMesh& initialMesh = workingMesh();
     labelList descendants(nColumns, Zero);
@@ -372,7 +371,7 @@ void repairPrismGaps(autoPtr<fvMesh>& workingMesh, const labelUList& walls, cons
     }
     syncTools::syncPointList(initialMesh, surface, orEqOp<bool>(), false);
     DynamicList<Gap> pending;
-    forAll (origin, c)
+    forAll(origin, c)
     {
         if (origin[c] >= 0 && descendants[origin[c]] > 1)
             continue;
@@ -382,6 +381,18 @@ void repairPrismGaps(autoPtr<fvMesh>& workingMesh, const labelUList& walls, cons
                 base.append(p);
         if (!base.empty())
             pending.append(Gap {c, labelList(base), true, 0});
+    }
+
+    // An unassigned wall cell can start a new column when it has one wall base.
+    // Establish reporting ancestry after selecting the repair candidates.
+    {
+        labelList baseWall(initialMesh.nCells(), -1);
+        forAll(walls, w)
+        {
+            const label c = initialMesh.faceOwner()[walls[w]];
+            baseWall[c] = baseWall[c] == -1 ? w : -2;
+        }
+        forAll(origin, c) if (origin[c] < 0 && baseWall[c] >= 0) origin[c] = baseWall[c];
     }
 
     label initial = 0, fixed = 0, added = 0;
@@ -406,7 +417,7 @@ void repairPrismGaps(autoPtr<fvMesh>& workingMesh, const labelUList& walls, cons
         label trialNumber = 0;
         List<DynamicList<Ring>> options(pending.size());
         labelList choice(pending.size(), Zero);
-        forAll (pending, i)
+        forAll(pending, i)
         {
             choice[i] = pending[i].nextChoice;
             bool hanging;
@@ -431,7 +442,7 @@ void repairPrismGaps(autoPtr<fvMesh>& workingMesh, const labelUList& walls, cons
             // A first cut on another part of the aircraft need not stall this batch.
             for (const bool first : {true, false})
             {
-                forAll (pending, i)
+                forAll(pending, i)
                 {
                     if (!survivors[i] || choice[i] >= options[i].size() || pending[i].first != first)
                         continue;
@@ -495,12 +506,12 @@ void repairPrismGaps(autoPtr<fvMesh>& workingMesh, const labelUList& walls, cons
             // A processor face becomes one internal face on reconstruction.
             // Both copies must represent the same polygon after a face split.
             pointField peer(t.nBoundaryFaces());
-            forAll (peer, b)
+            forAll(peer, b)
                 peer[b] = t.faceCentres()[t.nInternalFaces() + b];
             syncTools::swapBoundaryFacePositions(t, peer);
             for (const polyPatch& patch : t.boundaryMesh())
                 if (isA<processorPolyPatch>(patch))
-                    forAll (patch, j)
+                    forAll(patch, j)
                     {
                         const label f = patch.start() + j;
                         if (mag(t.faceCentres()[f] - peer[f - t.nInternalFaces()])
@@ -510,7 +521,7 @@ void repairPrismGaps(autoPtr<fvMesh>& workingMesh, const labelUList& walls, cons
                     }
             syncTools::syncPointList(t, badPoint, orEqOp<bool>(), false);
             labelList index(mesh.nCells(), -1);
-            forAll (cells, k)
+            forAll(cells, k)
                 index[cells[k]] = k;
             labelList caps(cells.size(), -1);
             const auto& parent = mapping().cellMap();
@@ -526,7 +537,7 @@ void repairPrismGaps(autoPtr<fvMesh>& workingMesh, const labelUList& walls, cons
             List<scalar> jump(cells.size(), 0);
             boolList validCuts(pending.size(), false);
             label success = 0;
-            forAll (cells, k)
+            forAll(cells, k)
             {
                 const label f = caps[k], i = selected[k];
                 bool valid = f >= 0;
@@ -588,20 +599,18 @@ void repairPrismGaps(autoPtr<fvMesh>& workingMesh, const labelUList& walls, cons
                     survivors = true;
                 continue;
             }
-            forAll (cells, k)
-                if (jump[k] > worst)
-                {
-                    worst = jump[k];
-                    worstAt = t.faceCentres()[caps[k]];
-                }
+            forAll(cells, k) if (jump[k] > worst)
+            {
+                worst = jump[k];
+                worstAt = t.faceCentres()[caps[k]];
+            }
             // The trial already owns the checked points, patches, zones and cell
             // addressing. Keep that mesh instead of executing the same cuts twice.
             boolList mappedPoints(t.nPoints(), false);
-            forAll (originalPoints, p)
-                if (originalPoints[p])
-                    mappedPoints[mapping().reversePointMap()[p]] = true;
+            forAll(originalPoints, p) if (originalPoints[p])
+                mappedPoints[mapping().reversePointMap()[p]] = true;
             originalPoints.transfer(mappedPoints);
-            forAll (pending, i)
+            forAll(pending, i)
             {
                 Gap g = pending[i];
                 if (choice[i] >= options[i].size())
@@ -626,6 +635,12 @@ void repairPrismGaps(autoPtr<fvMesh>& workingMesh, const labelUList& walls, cons
                 }
                 next.append(std::move(g));
             }
+            // Carry wall bases and column ancestry onto the accepted topology.
+            for (label& wall : walls)
+                wall = mapping().reverseFaceMap()[wall];
+            labelList newOrigin(parent.size(), -1);
+            forAll(parent, c) if (parent[c] >= 0) newOrigin[c] = origin[parent[c]];
+            origin.transfer(newOrigin);
             accepted = std::move(trial);
             break;
         }
