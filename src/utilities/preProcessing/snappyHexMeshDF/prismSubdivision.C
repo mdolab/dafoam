@@ -187,7 +187,8 @@ bool openSeed(
     const dictionary& quality,
     prismSubdivisionState& state,
     const scalar maxVolumeJump,
-    Map<label>& capWall)
+    Map<label>& capWall,
+    labelList& originalCells)
 {
     labelList& openingReductions = state.openingReductions;
     const label np = mesh.nPoints();
@@ -208,7 +209,7 @@ bool openSeed(
             length[p] = min(length[p], mag(mesh.points()[p] - mesh.points()[f.prevLabel(j)]));
         }
     }
-    // Open only where the accepted face/edge cutter actually left zero layers.
+    // Seed openings start at wall faces the face/edge cutter could not cover.
     // Estimate available normal depth from the core volume and all its exposed
     // wall faces, including split wall polygons belonging to the same cell.
     scalarField exposedArea(mesh.nCells(), Zero), room(np, GREAT);
@@ -495,6 +496,7 @@ bool openSeed(
     mesh.updateMesh(map());
     if (map().hasMotionPoints())
         mesh.movePoints(map().preMotionPoints());
+    if (!state.seedReady) originalCells = map().cellMap();
     for (label& fi : walls)
         fi = map().reverseFaceMap()[fi];
     boolList newLayer(mesh.nCells(), false);
@@ -568,9 +570,10 @@ bool openSeed(
 }
 }
 
-bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const label target, const scalar requestedGrowth, const scalar maxVolumeJump, const bool gapRepair, const label gapRepairMaxIter, const dictionary& quality, const scalar minimumCoverage, const volScalarField& seedCounts, prismSubdivisionState& state, meshStageTiming& timing, const bool finalAttempt)
+bool subdividePrisms(autoPtr<fvMesh>& workingMesh, const layerParameters& parameters, const label target, const scalar requestedGrowth, const scalar maxVolumeJump, const bool gapRepair, const label gapRepairMaxIter, const label maxMildFaces, const dictionary& quality, const scalar minimumCoverage, const volScalarField& seedCounts, prismSubdivisionState& state, meshStageTiming& timing, const bool finalAttempt)
 {
 
+    fvMesh& mesh = workingMesh();
     labelList& passLimit = state.passLimit;
     Map<label> capWall;
     const word instance = mesh.facesInstance();
@@ -612,9 +615,11 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
     if (state.repair)
         forAll(walls, w)
             if (unextruded[w]) originalBase[w] = mesh.faces()[walls[w]];
-    if (state.repair && !openSeed(mesh, walls, unextruded, layerCell, quality, state, maxVolumeJump, capWall))
+    labelList originalCells;
+    if (state.repair && !openSeed(mesh, walls, unextruded, layerCell, quality, state, maxVolumeJump, capWall, originalCells))
         return false;
 
+    const bool rebuiltSeed = state.repair && !state.seedReady;
     state.seedReady = true;
     boolList hasSeed(walls.size(), false);
     forAll(walls, w) hasSeed[w] = layerCell[mesh.faceOwner()[walls[w]]];
@@ -712,9 +717,61 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
     }
     const label nWalls = walls.size();
     const label nColumns = nWalls + pointColumnCells.size();
-    // Each column starts with every pass allowed; a failed quality check lowers it.
-    if (passLimit.empty())
-        passLimit.setSize(nColumns, nPasses);
+    // Wall faces retain their order. Edge/point columns can change order when
+    // opening the seed, so recover their learned depths by original cell ID.
+    if (!state.repair)
+        state.originalPointCells = pointColumnCells;
+    boolList seedNeighbourhood;
+    if (rebuiltSeed)
+    {
+        passLimit.setSize(nWalls, nPasses);
+        // Changed cap polygons affect neighbouring side faces and cell centres.
+        // Revisit that neighbourhood even if a neighbouring seed did not open.
+        // An identical cap on a later seed reload keeps its learned depths.
+        Map<pointField> currentCaps;
+        boolList touched(mesh.nPoints(), false);
+        forAllConstIters(capWall, iter)
+        {
+            const label w = iter.val();
+            const face& cap = mesh.faces()[iter.key()];
+            pointField coordinates(cap.points(mesh.points()));
+            const auto previous = state.previousCaps.cfind(w);
+            if (!previous.good() || previous() != coordinates)
+            {
+                for (const label p : cap) touched[p] = true;
+                for (const label p : mesh.faces()[walls[w]]) touched[p] = true;
+            }
+            currentCaps.insert(w, std::move(coordinates));
+        }
+        forAllConstIters(state.previousCaps, iter)
+            if (!currentCaps.found(iter.key()))
+                for (const label p : mesh.faces()[walls[iter.key()]]) touched[p] = true;
+        state.previousCaps.transfer(currentCaps);
+        syncTools::syncPointList(mesh, touched, orEqOp<bool>(), false);
+        seedNeighbourhood = touched;
+        forAll(touched, p)
+            if (touched[p])
+                for (const label c : mesh.pointCells()[p])
+                    for (const label q : mesh.cellPoints()[c]) seedNeighbourhood[q] = true;
+        syncTools::syncPointList(mesh, seedNeighbourhood, orEqOp<bool>(), false);
+        forAll(walls, w)
+            for (const label p : mesh.faces()[walls[w]])
+                if (seedNeighbourhood[p]) { passLimit[w] = nPasses; break; }
+    }
+    passLimit.setSize(nColumns, nPasses);
+    if (rebuiltSeed)
+    {
+        state.originalPointCells.setSize(pointColumnCells.size());
+        forAll(pointColumnCells, k)
+        {
+            const label c = pointColumnCells[k];
+            const label original = originalCells.empty() ? c : originalCells[c];
+            state.originalPointCells[k] = original;
+            passLimit[nWalls + k] = state.pointPassLimits.lookup(original, nPasses);
+            for (const label p : mesh.cellPoints()[c])
+                if (seedNeighbourhood[p]) { passLimit[nWalls + k] = nPasses; break; }
+        }
+    }
     boolList eligible(nColumns, true);
     labelList origin(mesh.nCells(), -1);
     // Keep the repaired cap's seed-side identity even for a single uncut layer.
@@ -876,6 +933,41 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
     // so a difficult column still gets as many graded layers as the limits allow.
     labelHashSet badFaces;
     motionSmoother::checkMesh(false, mesh, quality, badFaces);
+    // Once only a handful of faces fail, retry only for hard violations.
+    // Keep all volume and other dictionary limits, including stricter user angles.
+    const label nReported = returnReduce(badFaces.size(), sumOp<label>());
+    const bool fewFailures = nReported > 0 && nReported <= maxMildFaces;
+    bool restoreSkewColumns = false;
+    if (!finalAttempt && fewFailures)
+    {
+        dictionary mild(quality);
+        for (const word& key : {word("maxInternalSkewness"), word("maxBoundarySkewness")})
+        {
+            const scalar skew = quality.get<scalar>(key, keyType::REGEX_RECURSIVE);
+            if (skew >= 4 && skew < 4.5) mild.set(key, 4.5);
+        }
+        const scalar angle = quality.get<scalar>("maxNonOrtho", keyType::REGEX_RECURSIVE);
+        if (angle >= 70 && angle < 75) mild.set("maxNonOrtho", 75.0);
+        const labelList reported(badFaces.toc());
+        badFaces.clear();
+        motionSmoother::checkMesh(false, mesh, mild, reported, badFaces);
+        label hard = returnReduce(badFaces.size(), sumOp<label>());
+        // Try retaining one cut, then the seed, near isolated skew faces.
+        // Bound this cleanup to two trials before accepting mild outliers.
+        if (!hard && state.mildSkewCorrections < 2)
+        {
+            dictionary nominalSkew(quality);
+            nominalSkew.set("maxNonOrtho", mild.get<scalar>("maxNonOrtho", keyType::REGEX_RECURSIVE));
+            motionSmoother::checkMesh(false, mesh, nominalSkew, reported, badFaces);
+            hard = returnReduce(badFaces.size(), sumOp<label>());
+            if (hard)
+                restoreSkewColumns = ++state.mildSkewCorrections == 2;
+        }
+        const label tolerated = nReported - hard;
+        if (tolerated > 0)
+            Info << "Tolerating " << tolerated << " mild quality face reports (budget "
+                 << maxMildFaces << ")" << endl;
+    }
     if (finalAttempt)
     {
         // After maxRetries, fall back to the seed only for severe faces: wrongly oriented,
@@ -920,13 +1012,11 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
             restoreSeed = true;
         }
     }
-    if (returnReduce(restoreSeed, orOp<bool>()))
-    {
-        passLimit.clear();
-        state.seedReady = false;
-        return false;
-    }
+    // Keep what this trial learned elsewhere before reopening a local seed.
+    const bool rebuild = returnReduce(restoreSeed, orOp<bool>());
+    if (rebuild) state.seedReady = false;
     const label badCount = returnReduce(badFaces.size(), sumOp<label>());
+    bool needsRetry = false;
     if (badCount || returnReduce(volumeLimited.any(), orOp<bool>()))
     {
         // Blame the columns on either side of a bad face. When neither side can lose a
@@ -970,13 +1060,13 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
                 implicated.set(nei);
             // A column on the other rank is blamed there through its own copy of the face.
             const bool remote = !mesh.isInternalFace(facei) && sideOrigin[facei - mesh.nInternalFaces()] >= 0;
-            if (!finalAttempt && (own >= 0 || nei >= 0 || remote))
+            if (!finalAttempt && !fewFailures && (own >= 0 || nei >= 0 || remote))
                 continue;
             const face& f = mesh.faces()[facei];
             bool nearCut = false;
             for (const label pointi : f)
                 nearCut = nearCut || cutPoint[pointi];
-            if (nearCut && !finalAttempt)
+            if (nearCut && !finalAttempt && !fewFailures)
             {
                 // Cuts touching the face points split its edges; blame those columns first.
                 for (const label pointi : f)
@@ -999,17 +1089,44 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
         {
             if (passLimit[w] > 0)
             {
-                passLimit[w] = finalAttempt ? 0 : passLimit[w] - 1;
+                // Near convergence, keep a first cut where possible instead of
+                // replaying every intermediate depth for a few hard failures.
+                --passLimit[w];
+                if (finalAttempt || (restoreSkewColumns && !volumeLimited[w]))
+                    passLimit[w] = 0;
+                else if (fewFailures && !volumeLimited[w])
+                    passLimit[w] = min(passLimit[w], label(1));
+                if (w >= nWalls)
+                {
+                    const label original = state.originalPointCells[w - nWalls];
+                    if (original >= 0) state.pointPassLimits.set(original, passLimit[w]);
+                }
                 ++lowered;
             }
         }
         reduce(lowered, sumOp<label>());
         if (lowered)
-            return false;
-        // No cut column can change these faces, so they already fail in the seed mesh.
-        WarningInFunction << "No cut column affects the " << badCount
-                          << " bad faces; keeping them from the seed mesh" << endl;
+        {
+            // Once an original wall column has exhausted its cuts, a new seed
+            // is necessary there. Finish quality convergence on that seed.
+            if (seed != 1 || state.repair)
+                return false;
+            bool exhaustedWall = false;
+            for (const label w : implicated)
+                exhaustedWall |= w < nWalls && unextruded[w] && passLimit[w] == 0;
+            if (!returnReduce(exhaustedWall, orOp<bool>()))
+                return false;
+            needsRetry = true;
+        }
+        else
+        {
+            // No cut column can change these faces, so they already fail in the seed mesh.
+            WarningInFunction << "No cut column affects the " << badCount
+                              << " bad faces; keeping them from the seed mesh" << endl;
+        }
     }
+
+    if (rebuild) return false;
 
     // Seed extrusion already counts as a layer. For an originally unextruded
     // face, verify an actual internal cut with both daughters from its column.
@@ -1019,7 +1136,8 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
     forAll(walls, w)
         if (unextruded[w] && !hasSeed[w])
         {
-            gaps[w] = !trace(mesh, walls[w], pair, bases)
+            gaps[w] = (needsRetry && passLimit[w] == 0)
+                || !trace(mesh, walls[w], pair, bases)
                 || origin[pair[0]] != w || origin[pair[1]] != w;
             zeroLayers += gaps[w];
         }
@@ -1031,10 +1149,13 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
         timing.finishStage("Prism subdivision");
         timing.startStage();
         state.repair = true;
+        state.mildSkewCorrections = 0;
         state.seedReady = false;
-        passLimit.clear();
         return false;
     }
+
+    // An unaccepted trial must never reach the write or final gap-repair path.
+    if (needsRetry) return false;
 
     reduce(worstJump, maxOp<scalar>());
     if (worstJump > 0)
@@ -1162,8 +1283,8 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
     {
         timing.startStage();
         reportPrismVolumeJump(mesh, "before final gap repair");
-        repairPrismGaps(mesh, walls, origin, nColumns, quality, maxVolumeJump, gapRepairMaxIter);
-        reportPrismVolumeJump(mesh, "after final gap repair");
+        repairPrismGaps(workingMesh, walls, origin, nColumns, quality, maxVolumeJump, gapRepairMaxIter);
+        reportPrismVolumeJump(workingMesh(), "after final gap repair");
         timing.finishStage("Final gap repair");
     }
     else
@@ -1172,8 +1293,8 @@ bool subdividePrisms(fvMesh& mesh, const layerParameters& parameters, const labe
             Info << "Final prism gap repair disabled" << endl;
         reportPrismVolumeJump(mesh, "after subdivision");
     }
-    mesh.setInstance(instance);
-    if (!mesh.write())
+    workingMesh().setInstance(instance);
+    if (!workingMesh().write())
         FatalErrorInFunction << "Mesh write failed" << exit(FatalError);
     return true;
 }

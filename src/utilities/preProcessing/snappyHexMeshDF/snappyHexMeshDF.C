@@ -1855,6 +1855,9 @@ int main(int argc, char* argv[])
         if (gapRepairMaxIter != -1 && gapRepairMaxIter < 1)
             FatalIOErrorInFunction(*subdivision) << "gapRepairMaxIter must be positive or -1 for unlimited sweeps"
                                                  << exit(FatalIOError);
+        const label maxMildFaces = subdivision->getOrDefault<label>("maxMildFaces", 16);
+        if (maxMildFaces < 0)
+            FatalIOErrorInFunction(*subdivision) << "maxMildFaces must be non-negative" << exit(FatalIOError);
         const label maxRetries = subdivision->getOrDefault<label>("maxRetries", 20);
         if (!(std::isfinite(growth) && growth > 0 && coverage >= 0 && coverage < 1 && maxRetries >= 0))
             FatalIOErrorInFunction(*subdivision) << "Invalid growthRatio, minimumCoverage or maxRetries"
@@ -1877,10 +1880,10 @@ int main(int argc, char* argv[])
             if (retry)
                 Info << " (quality retry " << retry << ", max " << maxRetries << ")";
             Info << nl << "-----------------------------------" << endl;
-            fvMesh trial(IOobject(mesh.name(), runTime.timeName(), runTime, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER));
+            auto trial = autoPtr<fvMesh>::New(IOobject(mesh.name(), runTime.timeName(), runTime, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER));
             // Past maxRetries, each attempt removes every pass near the remaining severe faces;
             // it ends once no cut column touches them, as each attempt uncuts at least one.
-            if (subdividePrisms(trial, params, target, growth, maxVolumeJump, gapRepair, gapRepairMaxIter, quality, coverage, seedCounts, subdivisionState, timing, retry >= maxRetries))
+            if (subdividePrisms(trial, params, target, growth, maxVolumeJump, gapRepair, gapRepairMaxIter, maxMildFaces, quality, coverage, seedCounts, subdivisionState, timing, retry >= maxRetries))
                 break;
             // Seed repairs use a fresh mesh without consuming subdivision retries.
             if (subdivisionState.seedReady)

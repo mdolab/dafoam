@@ -40,8 +40,9 @@ Description
     With a single seed layer, a cell that touches the wall only along edges
     or at points (where snappy stops extruding) is also cut, from its wall
     points, so the neighbouring layers carry through the corner.
-    The initial trial uses these face and edge fans. Only wall faces left
-    with zero layers after the quality retries request a seed opening.
+    The initial trial uses these face and edge fans. Wall faces left with
+    zero layers or whose cut passes are exhausted request a seed opening.
+    The repaired seed must pass the subdivision checks before it is written.
     Openings follow connected unextruded faces and preserve the fan
     around intersections of distinct selected patches.
     The initial cap displacement is half the local core depth (cell volume
@@ -50,9 +51,9 @@ Description
     or locally disabled. The cap between an opened stack and its
     core neighbour must meet prismSubdivision.minVolRatio. A partial stack
     or one recovered seed layer can satisfy this check. If a cut creates poor
-    cells, the cutter retries from the seed mesh with one bisection pass
-    fewer in the affected columns, so they keep a thinner graded wall cell
-    instead of the whole seed. After maxRetries, a face that is wrongly
+    cells, the cutter retries from the seed mesh with fewer bisection passes
+    in the affected columns. Near convergence it can go straight to a single
+    pass around a remaining hard failure. After maxRetries, a face that is wrongly
     oriented, non-orthogonal above 79 degrees or skewed above 6 makes every
     column that can change it fall back to its seed. Milder failures, faces
     already bad in the seed mesh and a coverage below minimumCoverage are
@@ -92,9 +93,15 @@ Case inputs (snappyHexMeshDict)
       minimumCoverage    Fraction of selected wall faces that should have
                          a complete column (default 0.90). Each face counts
                          once. A lower coverage gives a warning.
+      maxMildFaces       Early acceptance budget for mild non-orthogonality
+                         or skewness (default 16 face reports across all ranks).
+                         When within budget, limits of 70 to 75 degrees or 4
+                         to 4.5 skewness may relax to 75 or 4.5, respectively.
+                         Stricter limits and all volume checks still apply.
+                         Set to zero to disable early acceptance.
       maxRetries         Quality retries allowed after the first attempt
-                         (default 20). Each retry removes one bisection pass
-                         from the columns at bad faces. After that, columns
+                         (default 20). Retries reduce the cut depth of
+                         columns at bad faces. After that, columns
                          near severe faces (see above) return to the seed.
       meshQualityControls
                          Optional overrides for the inherited seed-mesh
@@ -102,18 +109,20 @@ Case inputs (snappyHexMeshDict)
                          maximum allowed face non-orthogonality in degrees.
 
 Function inputs
-    mesh             Working copy of the extruded mesh to cut.
+    workingMesh      Owned working mesh; accepted gap batches replace it.
     parameters       Resolved patch selection and seed counts from snappy.
     target           Value of targetLayers.
     requestedGrowth  Value of growthRatio.
     maxVolumeJump    Reciprocal of prismSubdivision.minVolRatio.
     gapRepair        Enable the final gap-filling pass.
+    gapRepairMaxIter Maximum number of gap-repair sweeps (-1 for unlimited).
+    maxMildFaces     Face-report budget for early quality acceptance.
     quality          Mesh quality limits after applying the overrides.
     minimumCoverage  Required full-column face fraction described above.
     seedCounts       Snappy's nSurfaceLayers field. It records the achieved
                      depth at each wall face and identifies extruded cells.
-    state            Per-column bisection limits, the uncovered-wall mask
-                     and point displacements carried across seed reloads.
+    state            Per-column bisection limits, original cell addressing
+                     and cap geometry carried across seed reloads.
     finalAttempt     Keep mild quality failures and remove every pass from
                      the columns that can change a severe face instead of
                      lowering them by one.
@@ -132,6 +141,7 @@ SourceFiles
 #include "volFields.H"
 #include "layerParameters.H"
 #include "bitSet.H"
+#include "Map.H"
 
 namespace Foam { class meshStageTiming; }
 
@@ -140,20 +150,25 @@ struct prismSubdivisionState
 {
     Foam::labelList passLimit;
     Foam::labelList openingReductions;
+    Foam::Map<Foam::label> pointPassLimits;
+    Foam::labelList originalPointCells;
+    Foam::label mildSkewCorrections = 0;
     Foam::boolList gaps;
+    Foam::Map<Foam::pointField> previousCaps;
     bool repair = false;
     bool seedReady = false;
 };
 
 // Subdivide complete snapped-wall prism columns without moving the wall mesh.
 bool subdividePrisms(
-    Foam::fvMesh& mesh,
+    Foam::autoPtr<Foam::fvMesh>& workingMesh,
     const Foam::layerParameters& parameters,
     const Foam::label target,
     const Foam::scalar requestedGrowth,
     const Foam::scalar maxVolumeJump,
     const bool gapRepair,
     const Foam::label gapRepairMaxIter,
+    const Foam::label maxMildFaces,
     const Foam::dictionary& quality,
     const Foam::scalar minimumCoverage,
     const Foam::volScalarField& seedCounts,

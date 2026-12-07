@@ -55,6 +55,7 @@ struct Gap
     label cell;
     labelList base;
     bool first;
+    label nextChoice;
 };
 
 // Follow the straight longitudinal edges left by the preceding cutter. A
@@ -356,41 +357,43 @@ void reportPrismVolumeJump(const fvMesh& mesh, const char* stage)
     Info << "Maximum adjacent cell volume ratio " << stage << ": " << global << " at " << where << endl;
 }
 
-void repairPrismGaps(fvMesh& mesh, const labelUList& walls, const labelList& origin, const label nColumns, const dictionary& quality, const scalar limit, const label maxIter)
+void repairPrismGaps(autoPtr<fvMesh>& workingMesh, const labelUList& walls, const labelList& origin, const label nColumns, const dictionary& quality, const scalar limit, const label maxIter)
 {
+    const fvMesh& initialMesh = workingMesh();
     labelList descendants(nColumns, Zero);
     for (const label w : origin)
         if (w >= 0)
             ++descendants[w];
-    boolList surface(mesh.nPoints(), false);
+    boolList surface(initialMesh.nPoints(), false);
     for (const label f : walls)
     {
-        for (const label p : mesh.faces()[f])
+        for (const label p : initialMesh.faces()[f])
             surface[p] = true;
     }
-    syncTools::syncPointList(mesh, surface, orEqOp<bool>(), false);
+    syncTools::syncPointList(initialMesh, surface, orEqOp<bool>(), false);
     DynamicList<Gap> pending;
     forAll (origin, c)
     {
         if (origin[c] >= 0 && descendants[origin[c]] > 1)
             continue;
         DynamicList<label> base;
-        for (const label p : mesh.cellPoints()[c])
+        for (const label p : initialMesh.cellPoints()[c])
             if (surface[p])
                 base.append(p);
         if (!base.empty())
-            pending.append(Gap {c, labelList(base), true});
+            pending.append(Gap {c, labelList(base), true, 0});
     }
 
     label initial = 0, fixed = 0, added = 0;
     scalar worst = 0;
     point worstAt(Zero);
     bool initialScan = true;
-    boolList originalPoints(mesh.nPoints(), true);
+    boolList originalPoints(initialMesh.nPoints(), true);
     // Count outer repair sweeps; candidate batches within a sweep share its number.
     label iteration = 0;
     while (returnReduce(pending.size(), sumOp<label>()))
     {
+        const fvMesh& mesh = workingMesh();
         if (iteration == maxIter)
         {
             Info << "Reached gapRepairMaxIter " << maxIter << endl;
@@ -405,6 +408,7 @@ void repairPrismGaps(fvMesh& mesh, const labelUList& walls, const labelList& ori
         labelList choice(pending.size(), Zero);
         forAll (pending, i)
         {
+            choice[i] = pending[i].nextChoice;
             bool hanging;
             options[i] = choices(mesh, pending[i], originalPoints, limit, hanging);
             if (initialScan && hanging)
@@ -412,39 +416,54 @@ void repairPrismGaps(fvMesh& mesh, const labelUList& walls, const labelList& ori
         }
         initialScan = false;
         DynamicList<Gap> next;
-        bool committed = false;
+        autoPtr<fvMesh> accepted;
+        // Revalidate the successful subset on its own before changing the mesh.
+        // A difficult cell must not hold the whole batch while it tries every ring.
+        boolList survivors(pending.size(), true);
+        globalIndex ids(mesh.nCells());
         for (;;)
         {
             // Two trial cuts sharing points could propose conflicting diagonals.
             // Select a global independent set; defer the others to the next round.
-            bool firstCuts = false;
-            forAll (pending, i)
-                firstCuts |= pending[i].first && choice[i] < options[i].size();
-            reduce(firstCuts, orOp<bool>());
-            globalIndex ids(mesh.nCells());
             labelList priority(mesh.nPoints(), labelMax);
-            forAll (pending, i)
-                if (choice[i] < options[i].size() && (!firstCuts || pending[i].first))
-                    for (const label p : mesh.cellPoints()[pending[i].cell])
-                        priority[p] = min(priority[p], ids.toGlobal(pending[i].cell));
-            syncTools::syncPointList(mesh, priority, minEqOp<label>(), labelMax);
+            DynamicList<label> localBatch;
+            // Reserve first cuts before extra layers on each shared point.
+            // A first cut on another part of the aircraft need not stall this batch.
+            for (const bool first : {true, false})
+            {
+                forAll (pending, i)
+                {
+                    if (!survivors[i] || choice[i] >= options[i].size() || pending[i].first != first)
+                        continue;
+                    const label c = pending[i].cell;
+                    const auto& points = mesh.cellPoints()[c];
+                    bool available = true;
+                    for (const label p : points)
+                        available &= priority[p] == labelMax;
+                    if (!available)
+                        continue;
+                    localBatch.append(i);
+                    for (const label p : points)
+                        priority[p] = ids.toGlobal(c);
+                }
+                syncTools::syncPointList(mesh, priority, minEqOp<label>(), labelMax);
+            }
             DynamicList<label> selected, cells;
             DynamicList<labelList> loops;
             DynamicList<scalarField> weights;
-            forAll (pending, i)
-                if (choice[i] < options[i].size() && (!firstCuts || pending[i].first))
-                {
-                    const label c = pending[i].cell;
-                    bool free = true;
-                    for (const label p : mesh.cellPoints()[c])
-                        free &= priority[p] == ids.toGlobal(c);
-                    if (!free)
-                        continue;
-                    selected.append(i);
-                    cells.append(c);
-                    loops.append(options[i][choice[i]].points);
-                    weights.append(options[i][choice[i]].weights);
-                }
+            for (const label i : localBatch)
+            {
+                const label c = pending[i].cell;
+                bool free = true;
+                for (const label p : mesh.cellPoints()[c])
+                    free &= priority[p] == ids.toGlobal(c);
+                if (!free)
+                    continue;
+                selected.append(i);
+                cells.append(c);
+                loops.append(options[i][choice[i]].points);
+                weights.append(options[i][choice[i]].weights);
+            }
             if (!returnReduce(cells.size(), sumOp<label>()))
                 break;
             autoPtr<fvMesh> trial;
@@ -503,8 +522,9 @@ void repairPrismGaps(fvMesh& mesh, const labelUList& walls, const labelList& ori
             }
             const auto remote = outsideVolumes(t);
             // Only commit a batch that passed together. Replacing a rejected
-            // neighbour can shift a shared face centre, so retry the full batch.
+            // neighbour can shift a shared face centre, so recheck the retained cuts.
             List<scalar> jump(cells.size(), 0);
+            boolList validCuts(pending.size(), false);
             label success = 0;
             forAll (cells, k)
             {
@@ -553,65 +573,65 @@ void repairPrismGaps(fvMesh& mesh, const labelUList& walls, const labelList& ori
                     valid = valid && conformingCap(t, f);
                 }
                 if (valid)
+                {
+                    validCuts[i] = true;
                     ++success;
+                }
                 else
                     ++choice[i];
             }
             if (returnReduce(success != cells.size(), orOp<bool>()))
+            {
+                if (returnReduce(success, sumOp<label>()))
+                    survivors.transfer(validCuts);
+                else
+                    survivors = true;
                 continue;
+            }
             forAll (cells, k)
                 if (jump[k] > worst)
                 {
                     worst = jump[k];
                     worstAt = t.faceCentres()[caps[k]];
                 }
-            mapping.clear();
-            trial.clear();
-            polyTopoChange changes(mesh);
-            cutRings(mesh, cells, loops, weights, changes);
-            autoPtr<mapPolyMesh> map = changes.changeMesh(mesh, false);
-            mesh.updateMesh(map());
-            if (map().hasMotionPoints())
-                mesh.movePoints(map().preMotionPoints());
-            boolList mappedPoints(mesh.nPoints(), false);
+            // The trial already owns the checked points, patches, zones and cell
+            // addressing. Keep that mesh instead of executing the same cuts twice.
+            boolList mappedPoints(t.nPoints(), false);
             forAll (originalPoints, p)
                 if (originalPoints[p])
-                    mappedPoints[map().reversePointMap()[p]] = true;
+                    mappedPoints[mapping().reversePointMap()[p]] = true;
             originalPoints.transfer(mappedPoints);
-            labelList newCap(index.size(), -1);
-            for (label f = 0; f < mesh.nInternalFaces(); ++f)
-            {
-                const label a = map().cellMap()[mesh.faceOwner()[f]], b = map().cellMap()[mesh.faceNeighbour()[f]];
-                if (a >= 0 && a == b && index[a] >= 0)
-                    newCap[a] = f;
-            }
             forAll (pending, i)
             {
                 Gap g = pending[i];
                 if (choice[i] >= options[i].size())
                     continue;
-                const label f = newCap[g.cell];
+                g.nextChoice = choice[i];
+                const label slot = index[g.cell];
+                const label f = slot >= 0 ? caps[slot] : -1;
                 for (label& p : g.base)
-                    p = map().reversePointMap()[p];
+                    p = mapping().reversePointMap()[p];
                 if (f < 0)
-                    g.cell = map().reverseCellMap()[g.cell];
+                    g.cell = mapping().reverseCellMap()[g.cell];
                 else
                 {
-                    const label a = mesh.faceOwner()[f], b = mesh.faceNeighbour()[f];
-                    const bool aLower = mesh.cellPoints()[a].found(g.base.first());
-                    next.append(Gap {aLower ? b : a, mesh.faces()[f], false});
+                    const label a = t.faceOwner()[f], b = t.faceNeighbour()[f];
+                    const bool aLower = t.cellPoints()[a].found(g.base.first());
+                    next.append(Gap {aLower ? b : a, t.faces()[f], false, 0});
                     g.cell = aLower ? a : b;
                     fixed += g.first;
                     g.first = false;
+                    g.nextChoice = 0;
                     ++added;
                 }
                 next.append(std::move(g));
             }
-            committed = true;
+            accepted = std::move(trial);
             break;
         }
-        if (!committed)
+        if (!accepted)
             break;
+        workingMesh = std::move(accepted);
         pending.transfer(next);
     }
     reduce(initial, sumOp<label>());
