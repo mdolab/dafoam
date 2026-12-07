@@ -1,3 +1,4 @@
+prismGapRepair.C
 prismSubdivision.C
 thinEdgeCapture.C
 snappyHexMeshDF.C
