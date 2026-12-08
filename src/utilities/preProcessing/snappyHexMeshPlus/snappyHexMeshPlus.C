@@ -760,7 +760,8 @@ int main(int argc, char* argv[])
     const dictionary* sector = meshDict.findDict("cyclicSector");
     if (args.found("prepareGeometry"))
     {
-        if (sector) prepareCyclicSector(mesh, *sector);
+        if (sector)
+            prepareCyclicSector(mesh, *sector);
         return 0;
     }
     if (sector)
@@ -772,7 +773,7 @@ int main(int argc, char* argv[])
         {
             const label id = mesh.boundaryMesh().findPatchID(names[side]);
             const auto* patch = id < 0 ? nullptr : isA<cyclicPolyPatch>(mesh.boundaryMesh()[id]);
-            if (!patch || patch->neighbPatchName() != names[1-side])
+            if (!patch || patch->neighbPatchName() != names[1 - side])
                 FatalIOErrorInFunction(*sector) << "Run -prepareGeometry on the cube before decomposition" << exit(FatalIOError);
         }
     }
@@ -1679,8 +1680,8 @@ int main(int argc, char* argv[])
             const label faces = returnReduce(id < 0 ? label(0) : mesh.boundaryMesh()[id].size(), sumOp<label>());
             if (faces)
                 FatalIOErrorInFunction(meshDict) << faces << " faces of cube patch " << name
-                    << " survived far-field clipping. Enclose the STL in the cube and place locationInMesh"
-                    << " at least one background cell inside the fluid." << exit(FatalIOError);
+                                                 << " survived far-field clipping. Enclose the STL in the cube and place locationInMesh"
+                                                 << " at least one background cell inside the fluid." << exit(FatalIOError);
         }
         // Remove zero sized patches originating from faceZones
         if (!keepPatches && !wantSnap && !wantLayers)

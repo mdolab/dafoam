@@ -393,7 +393,8 @@ bool openSeed(
     // Preserve the paired interface when repairing a tapered wall seed.
     for (const polyPatch& patch : mesh.boundaryMesh())
         if (isA<cyclicPolyPatch>(patch) || isA<processorCyclicPolyPatch>(patch))
-            for (label p : patch.meshPoints()) skip[p] = true;
+            for (label p : patch.meshPoints())
+                skip[p] = true;
     forAll(pp.edges(), i)
     {
         const edge& e = pp.edges()[i];
