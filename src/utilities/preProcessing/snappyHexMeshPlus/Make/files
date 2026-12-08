@@ -1,0 +1,9 @@
+cyclicLayerSides.C
+cyclicRefinement.C
+sectorGeometry.C
+prismGapRepair.C
+prismSubdivision.C
+thinEdgeCapture.C
+snappyHexMeshPlus.C
+
+EXE = $(DAFOAM_ROOT_PATH)/OpenFOAM/sharedBins/snappyHexMeshPlus

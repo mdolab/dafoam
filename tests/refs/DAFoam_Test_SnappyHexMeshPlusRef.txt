@@ -1,0 +1,18 @@
+Dictionary Key: cellCount
+@value      7736.0000000000000000 1e-08 1e-08
+Dictionary Key: cyc1LayerCoverage
+@value         1.0000000000000000 1e-08 1e-08
+Dictionary Key: cyc2LayerCoverage
+@value         1.0000000000000000 1e-08 1e-08
+Dictionary Key: cyclicFacePairs
+@value       272.0000000000000000 1e-08 1e-08
+Dictionary Key: maxNonOrtho
+@value        59.9509493610213724 1e-08 1e-08
+Dictionary Key: maxSkewness
+@value         2.7393970303074910 1e-08 1e-08
+Dictionary Key: maxVertexMismatch
+@value         0.0000000000000001 1e-08 1e-08
+Dictionary Key: obstacleWallFaces
+@value       404.0000000000000000 1e-08 1e-08
+Dictionary Key: volume
+@value         1.8363128789611249 1e-08 1e-08
