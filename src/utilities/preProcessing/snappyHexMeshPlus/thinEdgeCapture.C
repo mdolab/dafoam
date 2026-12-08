@@ -1,10 +1,32 @@
 /*---------------------------------------------------------------------------*\
-    DAFoam  : Discrete Adjoint with OpenFOAM
-    Version : v5
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     |
+    \\  /    A nd           | www.openfoam.com
+     \\/     M anipulation  |
+-------------------------------------------------------------------------------
+License
+    This file is part of OpenFOAM.
 
-    Description:
-        Detect thin blunt edges and refine around their caps.
-        See thinEdgeCapture.H for the inputs.
+    OpenFOAM is free software: you can redistribute it and/or modify it
+    under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    OpenFOAM is distributed in the hope that it will be useful, but WITHOUT
+    ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+    FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+    for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with OpenFOAM.  If not, see <http://www.gnu.org/licenses/>.
+
+Description
+    Detect thin blunt edges and refine around their caps.
+    See thinEdgeCapture.H for the inputs.
+
+Note
+    DAFoam v5.
 
 \*---------------------------------------------------------------------------*/
 

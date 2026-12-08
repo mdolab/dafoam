@@ -44,6 +44,8 @@ Description
 #include "meshStageTiming.H"
 #include "prismGapRepair.H"
 #include "motionSmoother.H"
+#include "cyclicPolyPatch.H"
+#include "processorCyclicPolyPatch.H"
 
 using namespace Foam;
 
@@ -388,6 +390,10 @@ bool openSeed(
     // several faces between the same cells. Keep the original fan on that
     // string, as well as at non-manifold or unsupported processor junctions.
     boolList skip(np, false);
+    // Preserve the paired interface when repairing a tapered wall seed.
+    for (const polyPatch& patch : mesh.boundaryMesh())
+        if (isA<cyclicPolyPatch>(patch) || isA<processorCyclicPolyPatch>(patch))
+            for (label p : patch.meshPoints()) skip[p] = true;
     forAll(pp.edges(), i)
     {
         const edge& e = pp.edges()[i];
@@ -396,6 +402,12 @@ bool openSeed(
             continue;
         bool unsupported = edgeFaces[i].size() > 2 || sidePatch[i] >= mesh.boundaryMesh().size()
             || (pp.edgeFaces()[i].size() == 1 && sidePatch[i] < 0);
+        // calcExtrudeInfo indexes remote patches by rank. When an ordinary
+        // and a processor-cyclic patch share a neighbour it can return the
+        // transformed patch for a physical edge. Keep that edge tapered.
+        if (!unsupported && sidePatch[i] >= 0
+            && isA<processorCyclicPolyPatch>(mesh.boundaryMesh()[sidePatch[i]]))
+            unsupported = true;
         if (edgeFaces[i].size() == 2)
         {
             const label w = pp.edgeFaces()[i][0];

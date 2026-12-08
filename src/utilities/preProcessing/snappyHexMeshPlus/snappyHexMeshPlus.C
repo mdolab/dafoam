@@ -25,7 +25,7 @@ License
     along with OpenFOAM.  If not, see <http://www.gnu.org/licenses/>.
 
 Application
-    snappyHexMeshDF
+    snappyHexMeshPlus
 
 Group
     grpMeshGenerationUtilities
@@ -33,7 +33,7 @@ Group
 Description
     DAFoam extension of snappyHexMesh for generating graded prism layers.
     Run blockMesh with system/blockMeshDict to create the background grid.
-    snappyHexMeshDF can then refine and snap it to the input surfaces,
+    snappyHexMeshPlus can then refine and snap it to the input surfaces,
     extrude seed layers on selected wall patches,
     and subdivide them in the wall-normal direction while preserving the
     wall faces.
@@ -50,6 +50,8 @@ Description
 
 #include "argList.H"
 #include "prismSubdivision.H"
+#include "sectorGeometry.H"
+#include "cyclicPolyPatch.H"
 #include "meshStageTiming.H"
 #include <limits>
 #include "thinEdgeCapture.H"
@@ -718,6 +720,7 @@ int main(int argc, char* argv[])
         "Name of the file to save the simplified surface to");
     argList::addOption("dict", "file", "Alternative snappyHexMeshDict");
 
+    argList::addBoolOption("prepareGeometry", "Generate far-field STL and prepare configured cyclic cube before decomposition");
     argList::noFunctionObjects(); // Never use function objects
 
 #include "setRootCase.H"
@@ -733,7 +736,9 @@ int main(int argc, char* argv[])
              << nl << endl;
     }
 
-#include "createNamedMesh.H"
+    const word regionName(args.getOrDefault<word>("region", polyMesh::defaultRegion));
+    sectorFvMesh mesh(IOobject(regionName, runTime.timeName(), runTime, IOobject::MUST_READ), false);
+    mesh.init(true);
     Info << "Read mesh in = "
          << runTime.cpuTimeIncrement() << " s" << endl;
 
@@ -751,6 +756,35 @@ int main(int argc, char* argv[])
     const word dictName("snappyHexMeshDict");
 #include "setSystemMeshDictionaryIO.H"
     IOdictionary meshDict(dictIO);
+    writeFarField(mesh, meshDict);
+    const dictionary* sector = meshDict.findDict("cyclicSector");
+    if (args.found("prepareGeometry"))
+    {
+        if (sector) prepareCyclicSector(mesh, *sector);
+        return 0;
+    }
+    if (sector)
+    {
+        const wordList names(sector->get<wordList>("patches"));
+        if (names.size() != 2 || names[0] == names[1])
+            FatalIOErrorInFunction(*sector) << "Expected two distinct cyclic patch names" << exit(FatalIOError);
+        forAll(names, side)
+        {
+            const label id = mesh.boundaryMesh().findPatchID(names[side]);
+            const auto* patch = id < 0 ? nullptr : isA<cyclicPolyPatch>(mesh.boundaryMesh()[id]);
+            if (!patch || patch->neighbPatchName() != names[1-side])
+                FatalIOErrorInFunction(*sector) << "Run -prepareGeometry on the cube before decomposition" << exit(FatalIOError);
+        }
+    }
+    DynamicList<word> backgroundPatches;
+    if (sector || meshDict.found("farField"))
+    {
+        // A closed STL must remove all original physical cube faces.
+        for (label i = 0; i < mesh.boundaryMesh().nNonProcessor(); ++i)
+            if (!mesh.boundaryMesh()[i].coupled())
+                backgroundPatches.append(mesh.boundaryMesh()[i].name());
+    }
+    mesh.setSector(sector);
     const dictionary* subdivision = meshDict.findDict("prismSubdivision");
     const bool overwrite = args.found("overwrite") || subdivision;
     if (subdivision && !meshDict.get<bool>("addLayers"))
@@ -822,7 +856,9 @@ int main(int argc, char* argv[])
             dryRun),
         dryRun);
 
-    const bool keepPatches(meshDict.getOrDefault("keepPatches", false));
+    // Processor-cyclic patches cache their reference patch index. Prune empty
+    // patches after reconstruction, when no processor addressing remains.
+    const bool keepPatches((sector && Pstream::parRun()) || meshDict.getOrDefault("keepPatches", false));
 
     // Writer for writing lines
     autoPtr<coordSetWriter> setFormatter;
@@ -1637,6 +1673,15 @@ int main(int argc, char* argv[])
             mergeType,
             motionDict);
 
+        for (const word& name : backgroundPatches)
+        {
+            const label id = mesh.boundaryMesh().findPatchID(name);
+            const label faces = returnReduce(id < 0 ? label(0) : mesh.boundaryMesh()[id].size(), sumOp<label>());
+            if (faces)
+                FatalIOErrorInFunction(meshDict) << faces << " faces of cube patch " << name
+                    << " survived far-field clipping. Enclose the STL in the cube and place locationInMesh"
+                    << " at least one background cell inside the fluid." << exit(FatalIOError);
+        }
         // Remove zero sized patches originating from faceZones
         if (!keepPatches && !wantSnap && !wantLayers)
         {
