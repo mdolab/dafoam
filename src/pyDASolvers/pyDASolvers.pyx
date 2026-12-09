@@ -47,6 +47,10 @@ cdef extern from "DASolvers.H" namespace "Foam":
         DASolvers(char *, object) except +
         void initSolver()
         int solvePrimal()
+        int setupEigenOperator(double, double)
+        int applyEigenOperator(PetscVec, PetscVec, int)
+        void writeEigenMode(PetscVec, const char *)
+        void finishEigenOperator()
         void runColoring()
         void calcJacTVecProduct(char *, char *, double *, char *, char *, double *, double *)
         void getResiduals(double *)
@@ -235,6 +239,18 @@ cdef class pyDASolvers:
             seeds_data, 
             product_data)
     
+    def setupEigenOperator(self, shift, linearTol):
+        return self._thisptr.setupEigenOperator(shift, linearTol)
+
+    def applyEigenOperator(self, Vec x, Vec y, inverse):
+        return self._thisptr.applyEigenOperator(x.vec, y.vec, inverse)
+
+    def writeEigenMode(self, Vec direction, suffix):
+        self._thisptr.writeEigenMode(direction.vec, suffix.encode())
+
+    def finishEigenOperator(self):
+        self._thisptr.finishEigenOperator()
+
     def calcdRdWT(self, isPC, Mat dRdWT):
         self._thisptr.calcdRdWT(isPC, dRdWT.mat)
     

@@ -165,6 +165,15 @@ public:
         DASolverPtr_->runColoring();
     }
 
+    /// DARhoJSTFoam physical-time stability analysis on the primal solver.
+    /// NOTE: these are defined in DASolvers.C, not inline here like the other functions, because
+    /// they are not DASolver virtual functions and must cast to DARhoJSTFoam, which needs
+    /// DARhoJSTFoam.H. See DASolvers.C for details.
+    label setupEigenOperator(const double shift, const double linearTol);
+    label applyEigenOperator(Vec x, Vec y, const label inverse);
+    void writeEigenMode(Vec direction, const word& suffix);
+    void finishEigenOperator();
+
     /// compute dRdWT
     void calcdRdWT(
         const label isPC,
