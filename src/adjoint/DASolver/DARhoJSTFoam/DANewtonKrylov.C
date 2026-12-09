@@ -27,6 +27,10 @@ namespace Foam
 typedef DAResidualRhoJSTFoam::JacBlock JacBlock;
 typedef DAResidualRhoJSTFoam::CellState CellState;
 
+// Number of shift-invert GMRES solves in the current eigenvalue computation, printed by
+// applyEigenOperator so the user can follow the progress; reset by setupEigenOperator
+static label eigenSolveCount = 0;
+
 // * * * * * * * * * * * * * * * * Constructors  * * * * * * * * * * * * * * //
 
 DANewtonKrylov::DANewtonKrylov(
@@ -2214,6 +2218,273 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     this->destroyPETScObjects();
 
     return iter;
+}
+
+void DANewtonKrylov::applyEigenMass(Vec x, Vec y, bool inverse) const
+{
+    /*
+    Description:
+        Apply the mass matrix M (or its inverse) of the linearized time-dependent equations
+            M * dq/dt + J * q = 0
+        in the NK state variables. J is the Jacobian of the scaled NK residual, so M is
+        the cell volume times resScale_ (the same scaling as the residual). The flow
+        variables are conservative, but the turbulence variables are primitive (e.g.,
+        nuTilda), while their transport equations are written for rho*nuTilda. Therefore,
+        each turbulence row has an extra coupling term with the density (state 0):
+            d(rho*nuTilda) = rho*d(nuTilda) + nuTilda*d(rho)
+        M is block lower-triangular, so its inverse is computed directly cell by cell.
+
+    Input:
+        x: the input vector in the scaled NK state variables
+
+        inverse: false: y = M*x; true: y = M^-1*x
+
+    Output:
+        y: the output vector (must not be x)
+    */
+
+    const PetscScalar *in, *base;
+    PetscScalar* out;
+    VecGetArrayRead(wVec0_, &base);
+    VecGetArrayRead(x, &in);
+    VecGetArray(y, &out);
+    forAll(rho_, cellI)
+    {
+        const label i = nVars_ * cellI;
+        const scalar m = mesh_.V()[cellI] * resScale_[cellI];
+        const scalar factor = inverse ? 1.0 / m : m;
+        for (label k = 0; k < nVars_; k++)
+        {
+            scalar value = in[i + k];
+            if (k >= 5)
+            {
+                const scalar coupling = base[i + k] / base[i] * in[i];
+                value += inverse ? -coupling : coupling;
+            }
+            out[i + k] = factor * value;
+        }
+    }
+    VecRestoreArray(y, &out);
+    VecRestoreArrayRead(x, &in);
+    VecRestoreArrayRead(wVec0_, &base);
+}
+
+PetscErrorCode DANewtonKrylov::eigenMatMult(Mat mat, Vec x, Vec y)
+{
+    /*
+    Description:
+        Matrix-free product for the PETSc shell matrix dRdW_ used in the eigenanalysis:
+            y = (J + shift*M) * x
+        J*x is computed by a central finite difference of the NK residual about the base
+        flow wVec0_, with step h = 1e-6/max|x|:
+            J*x = (R(w0 + h*x) - R(w0 - h*x)) / (2*h)
+        Central differencing is second-order accurate, which matters here because the
+        eigensolver calls this many times for the same fixed linearization (the
+        one-sided difference in the regular NK solve is only first-order).
+
+    Input:
+        mat: the shell matrix; its context is the DANewtonKrylov object
+
+        x: the input vector in the scaled NK state variables
+
+    Output:
+        y: the matrix-vector product
+    */
+
+    DANewtonKrylov* nk;
+    MatShellGetContext(mat, &nk);
+    PetscReal norm;
+    VecNorm(x, NORM_INFINITY, &norm);
+    if (norm == 0)
+    {
+        return VecSet(y, 0);
+    }
+    const scalar h = 1e-6 / norm;
+    VecWAXPY(nk->wVec1_, h, x, nk->wVec0_);
+    nk->calcResidualVec(nk->wVec1_, y);
+    VecWAXPY(nk->wVec1_, -h, x, nk->wVec0_);
+    nk->calcResidualVec(nk->wVec1_, nk->rVec1_);
+    VecAXPY(y, -1.0, nk->rVec1_);
+    VecScale(y, 0.5 / h);
+    if (nk->eigenShift_ != 0)
+    {
+        nk->applyEigenMass(x, nk->rVec1_, false);
+        VecAXPY(y, nk->eigenShift_, nk->rVec1_);
+    }
+    return 0;
+}
+
+label DANewtonKrylov::setupEigenOperator(scalar shift, scalar linearTol)
+{
+    /*
+    Description:
+        Prepare the linear operators for the shift-invert eigenanalysis about the current
+        fields, which must be the converged steady solution (base flow). This:
+        1. Creates the PETSc vectors and stores the base flow in wVec0_
+        2. Uses the exact second-order residual (no approximate residual, frozen
+           turbulence, or CTS) and the frozen inflow/outflow boundary choices from NK
+        3. Builds the NK preconditioner of (J + shift*M), with shift*M on the diagonal
+        4. Replaces dRdW_ with a matrix-free shell matrix (eigenMatMult) and creates the
+           GMRES solver with the NK KSP options and relative tolerance linearTol
+        Call finishEigenOperator when done.
+
+    Input:
+        shift: real shift in 1/s; applyEigenOperator(inverse=1) applies (L - shift*I)^-1
+
+        linearTol: relative tolerance of the GMRES solve in each inverse application
+
+    Output:
+        return: the local length of the state vectors (nVars*nCells on this rank)
+    */
+
+    if (unsteady_ || wVec0_)
+    {
+        FatalErrorInFunction << "Eigenanalysis requires an idle, steady DARhoJSTFoam solver"
+                             << abort(FatalError);
+    }
+    this->createPETScObjects();
+    this->calcWRef();
+    useApproxRes_ = false;
+    turbFrozen_ = false;
+    useCTS_ = false;
+    eigenShift_ = shift;
+    eigenSolveCount = 0;
+    this->setStateVec(wVec0_, "Var2Vec");
+    // A completed NK solve has already frozen its inflow/outflow decisions.
+    if (!phiBC_.size())
+    {
+        this->calcResiduals();
+        this->freezeBCFlux();
+    }
+    this->restoreEigenBase();
+    this->updateResScale();
+
+    // Assemble the usual NK preconditioner with the physical shift on its diagonal.
+    PetscScalar* diag;
+    VecGetArray(dTInv_, &diag);
+    forAll(rho_, cellI)
+    {
+        for (label k = 0; k < nVars_; k++)
+        {
+            diag[nVars_ * cellI + k] = shift * mesh_.V()[cellI] * resScale_[cellI];
+        }
+    }
+    VecRestoreArray(dTInv_, &diag);
+    this->calcPCMat(false, nullptr);
+
+    const label n = nVars_ * nCells_;
+    MatDestroy(&dRdW_);
+    MatCreateShell(PETSC_COMM_WORLD, n, n, PETSC_DETERMINE, PETSC_DETERMINE, this, &dRdW_);
+    MatShellSetOperation(dRdW_, MATOP_MULT, reinterpret_cast<void (*)()>(eigenMatMult));
+    KSPOptions opts = nkKSP_;
+    opts.GMRESRelTol = linearTol;
+    this->createKSP(opts);
+    return n;
+}
+
+label DANewtonKrylov::applyEigenOperator(Vec x, Vec y, label inverse)
+{
+    /*
+    Description:
+        Apply the linearized flow operator L or its shift-invert form. From
+            M * dq/dt + J * q = 0
+        the operator is L = -M^-1 * J, so that dq/dt = L*q and the eigenvalues of L
+        are the growth rates/frequencies of the perturbations. Then:
+            inverse = 1: y = (L - shift*I)^-1 * x, i.e., solve (J + shift*M)*y = -M*x
+                         with preconditioned GMRES
+            inverse = 0: y = L*x = -M^-1 * (J + shift*M)*x + shift*x
+
+    Input:
+        x: the input vector in the scaled NK state variables
+
+        inverse: 0 to apply L, 1 to apply (L - shift*I)^-1
+
+    Output:
+        y: the output vector
+
+        return: 0 on success, or the negative KSP converged reason if GMRES fails
+    */
+
+    if (inverse)
+    {
+        this->applyEigenMass(x, rVecBase_, false);
+        VecScale(rVecBase_, -1);
+        // initial residual of GMRES (zero initial guess) is the norm of the right-hand side
+        PetscReal residual0;
+        VecNorm(rVecBase_, NORM_2, &residual0);
+        double startTime = MPI_Wtime();
+        KSPSolve(ksp_, rVecBase_, y);
+        KSPConvergedReason reason;
+        KSPGetConvergedReason(ksp_, &reason);
+        PetscInt its;
+        PetscReal residual;
+        KSPGetIterationNumber(ksp_, &its);
+        KSPGetResidualNorm(ksp_, &residual);
+        eigenSolveCount++;
+        std::ostringstream os;
+        os << "Eigen GMRES solve " << std::setw(4) << eigenSolveCount
+           << ": iterations " << std::setw(4) << its
+           << ", initial residual " << std::scientific << std::setprecision(3) << residual0
+           << ", final residual " << residual
+           << ", time " << std::fixed << std::setprecision(2) << MPI_Wtime() - startTime << " s";
+        Info << os.str().c_str() << endl;
+        if (reason < 0)
+        {
+            Info << "Eigenanalysis GMRES failed, reason " << reason << endl;
+            return reason;
+        }
+    }
+    else
+    {
+        // Undo the spectral shift to return the original physical generator.
+        MatMult(dRdW_, x, rVecBase_);
+        this->applyEigenMass(rVecBase_, y, true);
+        VecScale(y, -1);
+        VecAXPY(y, eigenShift_, x);
+    }
+    return 0;
+}
+
+void DANewtonKrylov::perturbEigenBase(Vec direction, scalar amplitude)
+{
+    /*
+    Description:
+        Set the OpenFOAM fields to the perturbed state w0 + amplitude*direction. The
+        residual evaluation is used to do this so that the same conservative-to-primitive
+        conversion and boundary condition updates as in the Jacobian product are applied.
+        Used by DARhoJSTFoam::writeEigenMode to compute the primitive-variable mode shapes.
+        Call restoreEigenBase afterward.
+
+    Input:
+        direction: perturbation direction in the scaled NK state variables
+
+        amplitude: perturbation size
+    */
+
+    VecWAXPY(wVec1_, amplitude, direction, wVec0_);
+    this->calcResidualVec(wVec1_, rVec1_);
+}
+
+void DANewtonKrylov::restoreEigenBase()
+{
+    /*
+    Description:
+        Reset the OpenFOAM fields (including boundary values) to the base flow wVec0_.
+    */
+
+    this->calcResidualVec(wVec0_, rVec0_);
+}
+
+void DANewtonKrylov::finishEigenOperator()
+{
+    /*
+    Description:
+        End the eigenanalysis: reset the fields to the base flow and destroy the PETSc
+        objects created in setupEigenOperator.
+    */
+
+    this->restoreEigenBase();
+    this->destroyPETScObjects();
 }
 
 void DANewtonKrylov::advanceTime(const scalar deltaT, const bool firstStep)

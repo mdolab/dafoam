@@ -370,6 +370,147 @@ label DARhoJSTFoam::solveUnsteady()
 #endif
 }
 
+label DARhoJSTFoam::setupEigenOperator(const scalar shift, const scalar linearTol)
+{
+    /*
+    Description:
+        Set up the linear stability operator about the converged steady solution. Only
+        available for the original (non-AD) steady solver. See
+        DANewtonKrylov::setupEigenOperator for details.
+
+    Input:
+        shift: real shift in 1/s used in the shift-invert operator (L - shift*I)^-1
+
+        linearTol: relative tolerance of the GMRES solve in each inverse application
+
+    Output:
+        return: the local length of the state vectors on this rank
+    */
+
+#if defined(CODI_ADF) || defined(CODI_ADR)
+    FatalErrorInFunction << "Use the original primal solver for stability analysis" << abort(FatalError);
+    return 0;
+#else
+    if (unsteady_)
+    {
+        FatalErrorInFunction << "Stability analysis requires a steady base flow" << abort(FatalError);
+    }
+    return daNewtonKrylovPtr_->setupEigenOperator(shift, linearTol);
+#endif
+}
+
+label DARhoJSTFoam::applyEigenOperator(Vec x, Vec y, const label inverse)
+{
+    /*
+    Description:
+        Apply y = L*x (inverse = 0) or y = (L - shift*I)^-1 * x (inverse = 1), where L is
+        the linearized flow operator. See DANewtonKrylov::applyEigenOperator.
+
+    Input:
+        x: the input vector in the scaled NK state variables
+
+        inverse: 0 to apply L, 1 to apply the shift-invert operator
+
+    Output:
+        y: the output vector
+
+        return: 0 on success, or the negative KSP converged reason if GMRES fails
+    */
+
+#if defined(CODI_ADF) || defined(CODI_ADR)
+    FatalErrorInFunction << "Use the original primal solver for stability analysis" << abort(FatalError);
+    return -1;
+#else
+    return daNewtonKrylovPtr_->applyEigenOperator(x, y, inverse);
+#endif
+}
+
+#if !defined(CODI_ADF) && !defined(CODI_ADR)
+// Write the central difference (plus - minus)/(2*step) of a field, including its patch
+// values, as a new field named <field name><suffix> in the current time folder. The
+// written field uses calculated patches, so it is only for visualization.
+template<class FieldType>
+static void writeModeDifference(
+    const FieldType& plus,
+    const FieldType& minus,
+    const scalar step,
+    const word& suffix)
+{
+    const fvMesh& mesh = plus.mesh();
+    FieldType mode(
+        IOobject(plus.name() + suffix, mesh.time().timeName(), mesh, IOobject::NO_READ, IOobject::NO_WRITE, false),
+        (plus - minus) / (2 * step));
+    if (!mode.write())
+    {
+        FatalErrorInFunction << "Could not write mode field " << mode.name() << abort(FatalError);
+    }
+}
+#endif
+
+void DARhoJSTFoam::writeEigenMode(Vec direction, const word& suffix)
+{
+#if defined(CODI_ADF) || defined(CODI_ADR)
+    FatalErrorInFunction << "Use the original primal solver for stability analysis" << abort(FatalError);
+#else
+    /*
+    Description:
+        Convert one part (real or imaginary) of an eigenvector from the scaled NK state
+        variables to perturbations of the primitive variables U, p, T, rho, and the
+        turbulence variables, and write them as OpenFOAM fields for visualization.
+        The conversion is a central difference about the base flow w0:
+            q' = (q(w0 + h*v) - q(w0 - h*v)) / (2*h),  h = 1e-6/max|v|
+        where q(w) gives the primitive fields (with boundary values) from the state w,
+        using the same thermo model and boundary conditions as the solver.
+        The fields are reset to the base flow at the end.
+
+    Input:
+        direction: the real or imaginary part of the eigenvector v
+
+        suffix: appended to each field name, e.g., "Mode1Real" gives UMode1Real,
+        pMode1Real, TMode1Real, rhoMode1Real, nuTildaMode1Real
+
+    Output:
+        The fields written in the current time folder
+    */
+
+    PetscReal norm;
+    VecNorm(direction, NORM_INFINITY, &norm);
+    const scalar step = norm > 0.0 ? 1e-6 / norm : 1.0;
+    DANewtonKrylov& nk = daNewtonKrylovPtr_();
+    nk.perturbEigenBase(direction, -step);
+
+    const volVectorField uMinus(UPtr_());
+    wordList names({"p", "T", "rho"});
+    names.append(stateInfo_["modelStates"]);
+    PtrList<volScalarField> minus(names.size());
+    forAll(names, i)
+    {
+        minus.set(i, new volScalarField(meshPtr_->lookupObject<volScalarField>(names[i])));
+    }
+
+    nk.perturbEigenBase(direction, step);
+    writeModeDifference(UPtr_(), uMinus, step, suffix);
+    forAll(names, i)
+    {
+        writeModeDifference(meshPtr_->lookupObject<volScalarField>(names[i]), minus[i], step, suffix);
+    }
+    nk.restoreEigenBase();
+#endif
+}
+
+void DARhoJSTFoam::finishEigenOperator()
+{
+    /*
+    Description:
+        Reset the fields to the steady base flow and free the PETSc objects created
+        in setupEigenOperator.
+    */
+
+#if !defined(CODI_ADF) && !defined(CODI_ADR)
+    daNewtonKrylovPtr_->finishEigenOperator();
+#endif
+}
+
 void DARhoJSTFoam::calcdRdWT(
     const label isPC,
     Mat dRdWT)

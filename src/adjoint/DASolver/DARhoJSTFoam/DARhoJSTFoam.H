@@ -133,6 +133,18 @@ public:
     /// solve the primal equations
     virtual label solvePrimal();
 
+    /// Prepare the steady stability operator and return its local PETSc vector size.
+    label setupEigenOperator(const scalar shift, const scalar linearTol);
+
+    /// Apply the physical operator or its shifted inverse to a distributed vector.
+    label applyEigenOperator(Vec x, Vec y, const label inverse);
+
+    /// Write primitive perturbations, including patch values, for one real-valued mode component.
+    void writeEigenMode(Vec direction, const word& suffix);
+
+    /// Restore the steady solution and release the stability operator.
+    void finishEigenOperator();
+
     /// compute the adjoint preconditioner dRdWTPC from DANewtonKrylov (only isPC = 1 is supported)
     virtual void calcdRdWT(
         const label isPC,

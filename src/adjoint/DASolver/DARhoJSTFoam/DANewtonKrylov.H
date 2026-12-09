@@ -278,6 +278,15 @@ private:
     KSP ksp_;
     //@}
 
+    /// Real shift in inverse seconds used by the physical stability operator.
+    scalar eigenShift_ = 0;
+
+    /// Apply the scaled physical mass matrix (or its inverse), including d(rho*turb)/dt.
+    void applyEigenMass(Vec x, Vec y, bool inverse) const;
+
+    /// Centered directional derivative of the exact NK residual plus shift*M.
+    static PetscErrorCode eigenMatMult(Mat mat, Vec x, Vec y);
+
     // Private Member Functions
 
     /// create the PETSc vectors and matrices used by solve()
@@ -408,6 +417,21 @@ public:
     /// relResNorm: the final residual norm relative to resNormRef
     /// Return the number of nonlinear iterations
     label solve(scalar& resNormRef, scalar& relResNorm);
+
+    /// Linearize at the current steady solution, returning the local vector length.
+    label setupEigenOperator(scalar shift, scalar linearTol);
+
+    /// Apply L or (L-shift I)^-1. Return zero or the negative GMRES convergence reason.
+    label applyEigenOperator(Vec x, Vec y, label inverse);
+
+    /// Restore the base state before converting eigenvectors to physical variables.
+    void restoreEigenBase();
+
+    /// Restore the flow and release PETSc objects used for the spectral solve.
+    void finishEigenOperator();
+
+    /// Evaluate primitive fields and boundary conditions at base + amplitude*direction.
+    void perturbEigenBase(Vec direction, scalar amplitude);
 
     /// unsteady: start a new physical time step of size deltaT from the current fields. The current conservative
     /// states become time level n (the old n becomes n-1). The first step uses BDF1, later steps BDF2

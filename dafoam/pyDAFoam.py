@@ -1022,6 +1022,277 @@ class PYDAFOAM(object):
 
         return
 
+    def computeEigenvalues(self, nModes=None, shift=0.0, tol=1e-4, linearTol=1e-7, oscillatory=False, maxIters=20):
+        """
+        Global linear stability analysis of a steady DARhoJSTFoam flow: compute the
+        eigenvalues and eigenvectors of the flow Jacobian at the converged steady solution.
+
+        What is computed: the eigenvalue problem
+            L * v = lambda * v,   L = -M^-1 * J,   J = dR/dW
+        where R is the flow residual (the same residual as the primal and adjoint, including
+        the turbulence equations), W is the flow state (rho, rhoU, rhoE, and the turbulence
+        variables in all cells), J = dR/dW is the Jacobian of the residual with respect to the
+        state at the steady solution W0, and M is the mass matrix of the time derivative
+        (the cell volumes, which converts the residual into dW/dt). This comes from
+        linearizing the unsteady equations M*dW/dt + R(W) = 0 about W0, i.e.,
+        dW'/dt = L*W' for a small perturbation W' = W - W0. The Jacobian is applied
+        matrix-free (finite differences of R), so it is never assembled.
+
+        A small perturbation W' of the base flow then evolves as
+
+            W'(x, t) = Re[ v(x) * exp(lambda * t) ],  lambda = sigma + i*omega
+
+        where lambda is an eigenvalue and v is its eigenvector (mode shape):
+            sigma = Re(lambda): growth rate in 1/s. sigma > 0 means the base flow is unstable
+                    (the perturbation grows), sigma < 0 means it decays.
+            omega = Im(lambda): angular frequency in rad/s. The frequency in Hz is omega/(2*pi),
+                    and the Strouhal number is omega*D/(2*pi*U) for a length D and velocity U.
+        The values are dimensional (1/s). Multiply by D/U to get convective time units.
+
+        Only a few eigenvalues near a target (the shift) are computed, using the
+        shift-invert Krylov-Schur method in SLEPc. Each shift-invert step is one GMRES solve
+        with the NK Jacobian, so the linear solver uses the rhoJST-NK options (GMRESMaxIters,
+        GMRESRestart, ASMOverlap, PCFillLevel).
+
+        Requirements:
+            - solverName = DARhoJSTFoam with rhoJST-unsteady-active = False
+            - call the primal solver (DASolver()) first; it must converge (primalFail = 0)
+            - useAD-mode must not be "forward"
+            - slepc4py must be installed
+            - call this function on all MPI ranks
+
+        Parameters
+        ----------
+        nModes : int or None
+            Number of eigenvalues to compute, must be >= 1. If None, rank 0 asks for it
+            from the keyboard (only for interactive runs; batch jobs must give nModes).
+            For an oscillating mode, a complex-conjugate pair (omega and -omega) counts as
+            two eigenvalues, so use nModes=2 to get one pair.
+
+        shift : float
+            A real number in 1/s that sets which eigenvalues are computed. How it is used
+            depends on the oscillatory flag:
+            - oscillatory=False: the eigenvalues closest to the shift are computed. Use
+              shift=0 (default) to get the modes with the smallest |lambda|, i.e., the
+              slowest decaying or growing non-oscillating modes.
+            - oscillatory=True: set the shift to the expected angular frequency of the
+              unsteady flow (rad/s), e.g., 2*pi*St*U/D for vortex shedding. Modes whose
+              omega is close to this value and whose sigma is close to zero are favored.
+
+        tol : float
+            Accuracy of the eigenvalues, between 0 and 1. After the computation, the
+            residual ||L*v - lambda*v|| / (|lambda|*||v||) of each mode is checked
+            (L is the linearized flow operator); a warning is printed if it exceeds tol.
+
+        linearTol : float
+            Relative tolerance of each GMRES solve in the shift-invert step, between 0
+            and 1. Keep it well below tol, because GMRES errors are amplified when the
+            eigenvalue is shifted back. Reduce it if the eigenvalue residual check fails.
+
+        oscillatory : bool
+            False: target eigenvalues nearest to the shift (largest |1/(lambda-shift)|).
+            True: target oscillating modes (largest |Im(1/(lambda-shift))|). Use this for
+            periodic instabilities such as vortex shedding, where non-oscillating modes
+            with larger |1/(lambda-shift)| would otherwise be found first.
+
+        maxIters : int
+            Maximum number of Krylov-Schur iterations (restarts). Each iteration costs up
+            to one GMRES solve per subspace vector (64 for the first one, about half that
+            afterward). If not all nModes converge within maxIters, a warning is printed
+            and only the converged modes are returned and written.
+
+        Returns
+        -------
+        eigenvalues : numpy.ndarray of complex, length nModes (or the number converged within maxIters)
+            Eigenvalues lambda in 1/s, in the order SLEPc converged them.
+
+        Outputs
+        -------
+        eigenvalues.csv
+            Written by rank 0 in the current working directory. Columns: mode index,
+            Re(lambda) in 1/s, Im(lambda) in 1/s, and the relative residual.
+
+        Eigenvector fields
+            Written in the time folder of the converged primal solution, for each mode
+            i = 1..nModes, as OpenFOAM fields for visualization (e.g., in ParaView):
+                UMode<i>Real, pMode<i>Real, TMode<i>Real, rhoMode<i>Real, plus one field
+                per turbulence variable (e.g., nuTildaMode<i>Real), and the same fields
+                with the Imag suffix.
+            The mode shape is v = Real + i*Imag. The amplitude is arbitrary (the eigenvector
+            is normalized to unit norm in the solver's scaled variables), so only the
+            relative distribution and the phase between Real and Imag are meaningful.
+            For a non-oscillating mode (omega = 0), the Imag fields are zero.
+
+        Examples
+        --------
+        Vortex shedding behind a cylinder (DevTests/Cylinder_Stability/runScript.py)::
+
+            DASolver()
+            eigenvalues = DASolver.computeEigenvalues(nModes=2, shift=50.0, oscillatory=True)
+        """
+        if self.getOption("solverName") != "DARhoJSTFoam" or self.getOption("rhoJST")["unsteady"]["active"]:
+            raise ValueError("computeEigenvalues requires a steady DARhoJSTFoam case")
+        if self.nSolvePrimals <= 1 or self.primalFail or self.getOption("useAD")["mode"] == "forward":
+            raise ValueError("computeEigenvalues requires a successful primal on the original solver")
+        if nModes is None:
+            # Broadcast the input before parsing so an invalid entry fails collectively.
+            entry = None
+            if self.comm.rank == 0:
+                try:
+                    entry = input("Number of eigenvalues to compute: ")
+                except EOFError:
+                    pass
+            entry = self.comm.bcast(entry, root=0)
+            if entry is None:
+                raise ValueError("Supply nModes when standard input is unavailable")
+            nModes = int(entry)
+        if not isinstance(nModes, (int, np.integer)) or nModes < 1:
+            raise ValueError("nModes must be a positive integer")
+        if not np.isrealobj(shift) or not np.isfinite(shift) or not 0 < linearTol < 1 or not 0 < tol < 1:
+            raise ValueError("Specify a finite real shift and tolerances between 0 and 1")
+        if not isinstance(maxIters, (int, np.integer)) or maxIters < 1:
+            raise ValueError("maxIters must be a positive integer")
+        from slepc4py import SLEPc
+
+        solver = self.solver
+        # wall-clock timing: number of shift-invert GMRES solves and their total time
+        timing = {"start": MPI.Wtime(), "nSolves": 0, "solveTime": 0.0}
+
+        class InverseJacobian:
+            """
+            PETSc python-matrix context for the shift-invert operator (L - shift*I)^-1.
+            SLEPc only needs the matrix-vector product, so the matrix is never formed.
+            """
+
+            def mult(context, matrix, x, y):
+                """
+                y = (L - shift*I)^-1 * x, computed by one preconditioned GMRES solve
+                with the NK Jacobian. Raise an error if GMRES does not converge.
+                """
+                t0 = MPI.Wtime()
+                reason = solver.applyEigenOperator(x, y, 1)
+                timing["nSolves"] += 1
+                timing["solveTime"] += MPI.Wtime() - t0
+                if reason < 0:
+                    raise RuntimeError(f"Eigenvalue shift-invert GMRES failed (KSP reason {reason})")
+
+        def report(eps, iteration, converged, eigenvalues, errors):
+            """
+            SLEPc monitor called at each Krylov-Schur restart. Print, on rank 0, the
+            number of converged modes and the current estimate of the first eigenvalue
+            (converted back from 1/(lambda-shift) to lambda).
+            """
+            if self.comm.rank == 0:
+                estimate = shift + 1.0 / eigenvalues[0] if len(eigenvalues) and eigenvalues[0] != 0 else np.nan
+                print(
+                    f"Krylov-Schur iteration {iteration}: {converged}/{nModes} converged, "
+                    f"first Ritz estimate {estimate:.7g} 1/s, GMRES solves {timing['nSolves']}, "
+                    f"ExecTime {MPI.Wtime() - timing['start']:.1f} s",
+                    flush=True,
+                )
+
+        Info(" ")
+        Info("********* Computing the eigenvalues of the flow Jacobian (global stability) *********")
+        Info(" ")
+        nLocal = solver.setupEigenOperator(shift, linearTol)
+        objects = []
+        try:
+            layout = (nLocal, PETSc.DECIDE)
+            mat = PETSc.Mat().createPython([layout, layout], InverseJacobian(), comm=self.comm)
+            objects.append(mat)
+            mat.setUp()
+            if nModes >= mat.getSize()[0]:
+                raise ValueError("nModes must be smaller than the global state dimension")
+            eps = SLEPc.EPS().create(self.comm)
+            objects.append(eps)
+            eps.setOperators(mat)
+            eps.setProblemType(SLEPc.EPS.ProblemType.NHEP)
+            eps.setType(SLEPc.EPS.Type.KRYLOVSCHUR)
+            which = SLEPc.EPS.Which.LARGEST_IMAGINARY if oscillatory else SLEPc.EPS.Which.LARGEST_MAGNITUDE
+            eps.setWhichEigenpairs(which)
+            # The nonnormal wake spectrum needs room for nearby convective modes.
+            eps.setDimensions(nModes, min(mat.getSize()[0], max(64, 2 * nModes + 1)))
+            # A small error in the inverse Ritz value is amplified when undoing the shift.
+            eps.setTolerances(min(tol, linearTol), maxIters)
+            nState = mat.getSize()[0]
+            Info(f"Number of modes (nModes):          {nModes}")
+            Info(f"Shift (1/s):                       {shift:g}")
+            if oscillatory:
+                Info("Mode selection:                    oscillatory, largest |Im(1/(lambda-shift))|")
+            else:
+                Info("Mode selection:                    nearest the shift, largest |1/(lambda-shift)|")
+            Info(f"Eigenvalue tolerance (tol):        {tol:g}")
+            Info(f"GMRES tolerance (linearTol):       {linearTol:g}")
+            Info(f"Krylov-Schur subspace size:        {eps.getDimensions()[1]}")
+            Info(f"Max Krylov-Schur iterations:       {maxIters}")
+            Info(f"Global state size:                 {nState}")
+            Info(" ")
+            eps.setMonitor(report)
+            eps.solve()
+            Info(
+                f"Krylov-Schur done: {eps.getIterationNumber()} iterations, {timing['nSolves']} GMRES solves "
+                f"({timing['solveTime']:.1f} s, {timing['solveTime'] / max(timing['nSolves'], 1):.2f} s per solve), "
+                f"ExecTime {MPI.Wtime() - timing['start']:.1f} s"
+            )
+            nConverged = min(eps.getConverged(), nModes)
+            if nConverged == 0:
+                raise RuntimeError(f"No eigenvalue converged in {maxIters} Krylov-Schur iterations")
+            if nConverged < nModes:
+                Info(f"WARNING: only {nConverged} of {nModes} modes converged in {maxIters} Krylov-Schur iterations")
+
+            # Check each back-transformed eigenpair against the physical operator,
+            # including both halves of a complex eigenvector in a real PETSc build.
+            vr, vi, rr, ri = [mat.createVecRight() for _ in range(4)]
+            objects.extend([vr, vi, rr, ri])
+            values = []
+            rows = []
+            for i in range(nConverged):
+                mu = eps.getEigenpair(i, vr, vi)
+                lam = shift + 1.0 / mu
+                # One inverse iteration suppresses stiff components of the Ritz vector
+                # before testing the residual of the original physical eigenproblem.
+                mat.mult(vr, rr)
+                mat.mult(vi, ri)
+                scale = 1.0 / np.hypot(rr.norm(), ri.norm())
+                rr.copy(vr)
+                ri.copy(vi)
+                vr.scale(scale)
+                vi.scale(scale)
+                solver.applyEigenOperator(vr, rr, 0)
+                solver.applyEigenOperator(vi, ri, 0)
+                rr.axpy(-lam.real, vr)
+                rr.axpy(lam.imag, vi)
+                ri.axpy(-lam.real, vi)
+                ri.axpy(-lam.imag, vr)
+                norm = np.hypot(vr.norm(), vi.norm())
+                error = np.hypot(rr.norm(), ri.norm()) / max(abs(lam) * norm, np.finfo(float).tiny)
+                # Report a poorly converged mode instead of aborting, so the other modes and
+                # eigenvalues.csv (which records each residual) are still written.
+                if not np.isfinite(error) or error > tol:
+                    Info(
+                        f"WARNING: mode {i + 1} at {lam:.9g}: physical relative residual {error:.3e} exceeds {tol:.3e}"
+                    )
+                solver.writeEigenMode(vr, f"Mode{i + 1}Real")
+                solver.writeEigenMode(vi, f"Mode{i + 1}Imag")
+                rows.append((i + 1, lam.real, lam.imag, error))
+                values.append(lam)
+                Info(f"Mode {i + 1}: lambda = {lam:.9g} 1/s, relative residual = {error:.3e}")
+            if self.comm.rank == 0:
+                np.savetxt(
+                    "eigenvalues.csv",
+                    rows,
+                    fmt=["%d", "%.16e", "%.16e", "%.8e"],
+                    delimiter=",",
+                    header="mode,real_per_s,imag_per_s,relative_residual",
+                    comments="",
+                )
+            Info(f"Eigenvalue computation total ExecTime {MPI.Wtime() - timing['start']:.1f} s")
+            return np.asarray(values)
+        finally:
+            for obj in reversed(objects):
+                obj.destroy()
+            solver.finishEigenOperator()
+
     def _getDefOptions(self):
         """
         Setup default options

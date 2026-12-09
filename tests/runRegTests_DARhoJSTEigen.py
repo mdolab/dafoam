@@ -1,0 +1,95 @@
+#!/usr/bin/env python
+"""
+Check the global stability analysis of DARhoJSTFoam: converge the steady subsonic NACA0012 flow,
+then compute the two eigenvalues of the flow Jacobian nearest a real shift with computeEigenvalues.
+Verify the steady CD and CL, and the real and imaginary parts of the eigenvalues.
+"""
+
+from mpi4py import MPI
+import os
+import numpy as np
+from testFuncs import reg_write_dict
+from dafoam import PYDAFOAM
+
+gcomm = MPI.COMM_WORLD
+
+os.chdir("./reg_test_files-main/NACA0012V4")
+if gcomm.rank == 0:
+    os.system("rm -rf 0 system processor* *.bin eigenvalues.csv")
+    os.system("cp -r 0.compressible 0")
+    os.system("cp -r system.rhoJST system")
+    os.system("cp -r constant/turbulenceProperties.sa constant/turbulenceProperties")
+gcomm.Barrier()
+
+# Mach 0.5 freestream at 300 K and 3 deg angle of attack
+T0 = 300.0
+U0 = float(0.5 * np.sqrt(1.4 * 287.0 * T0))
+p0 = 101325.0
+rho0 = p0 / (287.0 * T0)
+A0 = 0.1
+alpha = 3.0 * np.pi / 180.0
+# plain floats: the DAFoam options do not accept numpy types
+cosA, sinA = float(np.cos(alpha)), float(np.sin(alpha))
+UInf = [U0 * cosA, U0 * sinA, 0.0]
+nuTilda0 = 4.5e-5
+
+daOptions = {
+    "designSurfaces": ["wing"],
+    "solverName": "DARhoJSTFoam",
+    # primal and eigenvalues only
+    "useAD": {"mode": "none"},
+    "rhoJST": {
+        "shockSensor": "entropy",
+        "jst_coeffs": {"jst_k2": 0.25, "jst_k4": 0.0156},
+        "ANK": {"maxIters": 300, "relTol": 1e-3, "turbDecoupledIters": 100},
+        # the eigenvalue problem is linearized about the steady state, so converge it tightly
+        "NK": {"active": True, "maxIters": 100, "relTol": 1e-10},
+    },
+    "primalInitCondition": {"U": UInf},
+    "primalBC": {
+        "U0": {"variable": "U", "patches": ["inout"], "value": UInf},
+        "T0": {"variable": "T", "patches": ["inout"], "value": [T0]},
+        "p0": {"variable": "p", "patches": ["inout"], "value": [p0]},
+        "nuTilda0": {"variable": "nuTilda", "patches": ["inout"], "value": [nuTilda0]},
+        "useWallFunction": False,
+        "thermo:mu": 1.8e-5,
+    },
+    "function": {
+        "CD": {
+            "type": "force",
+            "source": "patchToFace",
+            "patches": ["wing"],
+            "directionMode": "fixedDirection",
+            "direction": [cosA, sinA, 0.0],
+            "scale": 1.0 / (0.5 * rho0 * U0 * U0 * A0),
+        },
+        "CL": {
+            "type": "force",
+            "source": "patchToFace",
+            "patches": ["wing"],
+            "directionMode": "fixedDirection",
+            "direction": [-sinA, cosA, 0.0],
+            "scale": 1.0 / (0.5 * rho0 * U0 * U0 * A0),
+        },
+    },
+}
+
+DASolver = PYDAFOAM(options=daOptions, comm=gcomm)
+DASolver()
+if DASolver.primalFail:
+    raise RuntimeError("The steady flow failed to converge")
+
+funcs = {}
+DASolver.evalFunctions(funcs)
+
+# two eigenvalues nearest the shift (1/s), at most 20 Krylov-Schur iterations
+eigenvalues = DASolver.computeEigenvalues(2, shift=100.0, oscillatory=False, maxIters=20)
+
+if gcomm.rank == 0:
+    funcDict = {"CD": funcs["CD"], "CL": funcs["CL"]}
+    # sort so that the order of a conjugate pair does not matter
+    eigenvalues = np.sort_complex(eigenvalues)
+    eigenDict = {"eigenReal": eigenvalues.real, "eigenImag": eigenvalues.imag}
+    reg_write_dict(funcDict, 1e-8, 1e-12)
+    # the eigenvalues converge to the Krylov-Schur tolerance only
+    reg_write_dict(eigenDict, 1e-5, 1e-8)
