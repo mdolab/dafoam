@@ -11,7 +11,7 @@ solvers and external modules for design optimization
 
 """
 
-__version__ = "5.2.0"
+__version__ = "5.2.1"
 
 import subprocess
 import os
