@@ -121,6 +121,19 @@ amaxSfPtr_.reset(
         mesh,
         dimensionedScalar("amaxSf", dimVelocity* dimArea, 0.0)));
 
+// alpha porosity term (1/s), the momentum sink alphaPorosity*rhoU
+alphaPorosityPtr_.reset(
+    new volScalarField(
+        IOobject(
+            "alphaPorosity",
+            runTime.timeName(),
+            mesh,
+            IOobject::READ_IF_PRESENT,
+            IOobject::AUTO_WRITE),
+        mesh,
+        dimensionedScalar("alphaPorosity", dimensionSet(0, 0, -1, 0, 0, 0, 0), pTraits<scalar>::zero),
+        zeroGradientFvPatchField<scalar>::typeName));
+
 // fvSource terms (e.g., actuator disk), computed by DAFvSource
 fvSourcePtr_.reset(
     new volVectorField(

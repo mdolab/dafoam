@@ -83,6 +83,9 @@ protected:
     /// MRF (rotating zones) pointer
     autoPtr<IOMRFZoneListDF> MRFPtr_;
 
+    /// alpha porosity term
+    autoPtr<volScalarField> alphaPorosityPtr_;
+
     /// fvSource term
     autoPtr<volVectorField> fvSourcePtr_;
 
