@@ -101,6 +101,9 @@ protected:
     /// rotating zones (MRF) from constant/MRFProperties
     const IOMRFZoneListDF& MRF_;
 
+    /// alpha porosity term (1/s), the momentum sink alphaPorosity*rhoU
+    volScalarField& alphaPorosity_;
+
     /// fvSource term (momentum source per unit volume, from DAFvSource)
     volVectorField& fvSource_;
 

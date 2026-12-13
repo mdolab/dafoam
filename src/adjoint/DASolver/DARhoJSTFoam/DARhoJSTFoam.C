@@ -33,6 +33,7 @@ DARhoJSTFoam::DARhoJSTFoam(
       phiEpPtr_(nullptr),
       amaxSfPtr_(nullptr),
       MRFPtr_(nullptr),
+      alphaPorosityPtr_(nullptr),
       fvSourcePtr_(nullptr),
       fvSourceEnergyPtr_(nullptr),
       daFvSourcePtr_(nullptr),

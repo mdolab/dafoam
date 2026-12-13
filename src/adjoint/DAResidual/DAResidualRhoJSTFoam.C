@@ -44,6 +44,7 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
       psi_(thermo_.psi()),
       turbulence_(mesh.thisDb().lookupObjectRef<compressible::turbulenceModel>("turbulenceProperties")),
       MRF_(mesh.thisDb().lookupObject<IOMRFZoneListDF>("MRFProperties")),
+      alphaPorosity_(mesh.lookupObjectRef<volScalarField>("alphaPorosity")),
       fvSource_(mesh.lookupObjectRef<volVectorField>("fvSource")),
       fvSourceEnergy_(mesh.lookupObjectRef<volScalarField>("fvSourceEnergy")),
       smallP_("smallP", dimPressure, 1e-16)
@@ -170,6 +171,11 @@ void DAResidualRhoJSTFoam::calcResiduals(const dictionary& options)
     {
         URes_ += MRF_.DDt(rho_, U_);
     }
+
+    // porosity: momentum sink alphaPorosity*rho*U, same as fvm::Sp(alphaPorosity, U)
+    // of DASimpleFoam. No energy term: the drag of the stationary solid does no
+    // work (its dissipation stays in the total energy)
+    URes_ += alphaPorosity_ * rhoU_;
 
     // fvSource: momentum source and its work in the energy equation, same as
     // DARhoSimpleFoam. It is computed by DAFvSource (e.g., actuator disk) if
@@ -1078,6 +1084,7 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock)
         - boundaries: chained through the BC valueInternalCoeffs (inviscid)
           and gradientInternalCoeffs (viscous)
         - MRF: the momentum source V*(Omega x rhoU)
+        - porosity: the momentum sink V*alphaPorosity*rhoU
         The fields must be at the base state, and the residuals computed
         there (BC coefficients and JST fluxes up to date).
 
@@ -1497,6 +1504,20 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock)
         for (const label P : mesh_.cellZones()[zone.cellZoneID()])
         {
             addBlock(P, P, -1, -1, cellState(P), rotation, V[P]);
+        }
+    }
+
+    // --- porosity: the momentum sink V*alphaPorosity*rhoU, d/d(rhoU) = V*alphaPorosity*I
+    JacBlock porosity;
+    zeroBlock(porosity);
+    porosity[1][1] = 1.0;
+    porosity[2][2] = 1.0;
+    porosity[3][3] = 1.0;
+    forAll(alphaPorosity_, P)
+    {
+        if (alphaPorosity_[P] != 0.0)
+        {
+            addBlock(P, P, -1, -1, cellState(P), porosity, V[P] * alphaPorosity_[P]);
         }
     }
 }
