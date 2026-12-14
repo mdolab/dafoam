@@ -593,32 +593,32 @@ class DAOPTION(object):
         #   globalPCIters: Increase for more Schwarz sweeps per GMRES iteration at higher parallel cost.
         #   localPCIters: Increase for a more accurate subdomain solve at higher local cost.
         #   pcFillLevel: Increase ILU fill if GMRES stalls and more memory is available.
-        #   jacMatReOrdering: Keep mesh ordering on boundary-layer grids. Try "rcm" or "nd" if ILU is weak.
+        #   jacMatReOrdering (optional, default "natural"): Keep mesh ordering on boundary-layer grids. Try "rcm" or "nd" if ILU is weak.
         #   nuTildaRef, kRef, omegaRef (optional): Override with a representative magnitude in the variable's units
         #     if it is poorly scaled. Defaults are 1000 * mean(mu/rho), 0.01 * (mean(|rhoU|)/mean(rho))**2,
         #     and max(omega), respectively.
         #
         # Advanced ANK controls (ANKD, ANK, ANKE)
-        #   ANK_CFL0: Starting CFL for a cold flow. ANK-only warm solves reuse the last converged CFL.
-        #   ANK_CFLMin0: Lower the initial CFL floor if steps are still rejected at minimum CFL.
-        #   ANK_CFLMax: Lower the maximum CFL if instability appears late in the ramp.
-        #   ANK_CFLFactor: Reduce toward 1 for slower CFL growth after a residual decrease.
-        #   ANK_CFLExponent: Lower if the minimum CFL rises too quickly as the residual falls.
-        #   ANK_CFLCutback: Lower for a larger CFL reduction after a small or rejected step.
-        #   ANK_stepMin: Raise to reject smaller step fractions and cut CFL sooner above its floor.
-        #   ANK_constCFLStep: Raise to require a larger accepted step before ramping CFL.
-        #   ANK_physicalLSTol: Lower to limit fractional changes in density and total energy per step.
-        #   ANK_physicalLSTolTurb: Lower to limit fractional decreases in turbulence variables per step.
-        #   ANK_unsteadyLSTol: Lower below 1 to require more residual decrease in the pseudo-time line search.
-        #   ANK_PCUpdateTol: Raise toward 1 to rebuild after a smaller residual drop since the last rebuild.
-        #   ANK_PCLag: Max iterations between preconditioner rebuilds. Lower if GMRES slows between rebuilds.
-        #   ANK_linResMax: Lower to trigger CFL cutback and a rebuild for smaller linear residual ratios.
+        #   ANK_CFL0 (optional, default 5.0): Starting CFL for a cold flow. ANK-only warm solves reuse the last converged CFL.
+        #   ANK_CFLMin0 (optional, default 1.0): Lower the initial CFL floor if steps are still rejected at minimum CFL.
+        #   ANK_CFLMax (optional, default 1e5): Lower the maximum CFL if instability appears late in the ramp.
+        #   ANK_CFLFactor (optional, default 10.0): Reduce toward 1 for slower CFL growth after a residual decrease.
+        #   ANK_CFLExponent (optional, default 0.5): Lower if the minimum CFL rises too quickly as the residual falls.
+        #   ANK_CFLCutback (optional, default 0.5): Lower for a larger CFL reduction after a small or rejected step.
+        #   ANK_stepMin (optional, default 0.01): Raise to reject smaller step fractions and cut CFL sooner above its floor.
+        #   ANK_constCFLStep (optional, default 0.4): Raise to require a larger accepted step before ramping CFL.
+        #   ANK_physicalLSTol (optional, default 0.2): Lower to limit fractional changes in density and total energy per step.
+        #   ANK_physicalLSTolTurb (optional, default 0.99): Lower to limit fractional decreases in turbulence variables per step.
+        #   ANK_unsteadyLSTol (optional, default 1.0): Lower below 1 to require more residual decrease in the pseudo-time line search.
+        #   ANK_PCUpdateTol (optional, default 0.5): Raise toward 1 to rebuild after a smaller residual drop since the last rebuild.
+        #   ANK_PCLag (optional, default 10): Max iterations between preconditioner rebuilds. Lower if GMRES slows between rebuilds.
+        #   ANK_linResMax (optional, default 0.1): Lower to trigger CFL cutback and a rebuild for smaller linear residual ratios.
         #   ANK_MachInf (optional, low-Mach ANK): Defaults to MachRef. Override for a separate time-step reference.
-        #   ANK_charTimeStepPhi: Raise to increase the local Mach-number floor (sqrt(phi) * ANK_MachInf) near stagnation.
+        #   ANK_charTimeStepPhi (optional, default 0.1): Raise to increase the local Mach-number floor (sqrt(phi) * ANK_MachInf) near stagnation.
         #
         # Advanced NK controls
-        #   NK_CFLMax: Lower to cap CFL growth if large NK steps are repeatedly rejected.
-        #   NK_PCLag: Raise to reuse the preconditioner for more steps if rebuilds dominate runtime.
+        #   NK_CFLMax (optional, default 1e8): Lower to cap CFL growth if large NK steps are repeatedly rejected.
+        #   NK_PCLag (optional, default 1): Raise to reuse the preconditioner for more steps if rebuilds dominate runtime.
         self.rhoJST = {
             "unsteady": {
                 "active": False,
@@ -658,24 +658,6 @@ class DAOPTION(object):
                 "globalPCIters": 2,
                 "localPCIters": 3,
                 "pcFillLevel": 2,
-                "jacMatReOrdering": "natural",
-                "ANK_CFL0": 5.0,
-                "ANK_CFLMin0": 1.0,
-                "ANK_CFLMax": 1e5,
-                "ANK_CFLFactor": 10.0,
-                "ANK_CFLExponent": 0.5,
-                "ANK_CFLCutback": 0.5,
-                "ANK_stepMin": 0.01,
-                "ANK_constCFLStep": 0.4,
-                "ANK_physicalLSTol": 0.2,
-                "ANK_physicalLSTolTurb": 0.99,
-                "ANK_unsteadyLSTol": 1.0,
-                "ANK_PCUpdateTol": 0.5,
-                "ANK_PCLag": 10,
-                "ANK_linResMax": 0.1,
-                "ANK_charTimeStepPhi": 0.1,
-                "NK_CFLMax": 1e8,
-                "NK_PCLag": 1,
             },
         }
 
