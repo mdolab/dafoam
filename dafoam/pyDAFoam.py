@@ -548,12 +548,12 @@ class DAOPTION(object):
         ## debugging the accuracy of partial computation, always set it to True
         self.adjUseColoring = True
 
-        # DARhoJSTFoam runs ANK first, followed by NK when enabled.
+        # DARhoJSTFoam runs the NewtonKrylov modes ANKD, ANK, ANKE, and NK in order (see below).
         #
         # Flow and JST settings
         #   unsteady: Time-accurate primal with dual time stepping and the second order backward time derivative
-        #     (backward Euler for the first step). Each time step runs ANK (and NK if active) until their relTol,
-        #     relative to the initial residual of that step (e.g., ANK.relTol 1e-4). Keep ddtSchemes steadyState.
+        #     (backward Euler for the first step). Each time step runs the NewtonKrylov modes until finalRelTol,
+        #     relative to the initial residual of that step (e.g., finalRelTol 1e-4). Keep ddtSchemes steadyState.
         #     The time controls below are used instead of system/controlDict. The unsteady adjoint is not supported.
         #     active: Set True to run unsteady.
         #     deltaT, endTime: The physical time step and end time in seconds (required when active).
@@ -567,56 +567,58 @@ class DAOPTION(object):
         #     jst_k4: Increase to damp high-frequency oscillations in smooth regions.
         #     jst_sigma: Increase for more damping in the approximate linear solves if GMRES struggles.
         #
-        # Convergence controls
-        #   ANK.maxIters, NK.maxIters: Raise the stage limit if the residual is still falling when the limit is reached.
-        #   ANK.relTol: Lower for a tighter ANK solve. With NK enabled, raise it to hand off earlier.
-        #   NK.active: Enable to refine the ANK solution with Newton iterations.
-        #   NK.relTol: Lower for a tighter final solve. Both stages measure relTol against the first cold-start residual.
-        #   ANK.turbDecoupledIters: Set > 0 if the coupled ANK stalls at the start (e.g., the turbulence variables limit
-        #     the step). ANK then starts turbulence decoupled: each iteration updates the flow variables, then the
-        #     turbulence variables with the turbulence model's own solve (needs solvers and relaxationFactors entries for
-        #     the turbulence variables in system/fvSolution). -1 runs the coupled ANK only.
-        #   ANK.turbDecoupledTol: The decoupled ANK switches to the coupled ANK (one way) after turbDecoupledIters
-        #     iterations or once the relative residual is <= turbDecoupledTol. Warm starts below it run coupled at once.
+        # NewtonKrylov: the solver runs four modes in order: ANKD (ANK with the turbulence decoupled), ANK, ANKE (ANK
+        # exact: exact Jacobian-vector products, as in NK), and NK. A mode ends at its maxIters or once the residual relative to the first
+        # cold-start residual is <= its exitTol, whichever comes first. maxIters 0 skips a mode. The last mode that runs
+        # ignores its exitTol and runs to finalRelTol. By default, ANK runs to 1e-4, then NK to finalRelTol.
         #
-        # Advanced ANK controls
-        #   handoffTolFactor: After maxIters, NK may start within this multiple of relTol. Set to 1 for a strict handoff.
-        #   CFL0: Starting CFL for a cold flow. ANK-only warm solves reuse the last converged CFL.
-        #   CFLMin0: Lower the initial CFL floor if steps are still rejected at minimum CFL.
-        #   CFLLimit: Lower the maximum CFL if instability appears late in the ramp.
-        #   CFLFactor: Reduce toward 1 for slower CFL growth after a residual decrease.
-        #   CFLExponent: Lower if the minimum CFL rises too quickly as the residual falls.
-        #   CFLCutback: Lower for a larger CFL reduction after a small or rejected step.
-        #   stepMin: Raise to reject smaller step fractions and cut CFL sooner above its floor.
-        #   constCFLStep: Raise to require a larger accepted step before ramping CFL.
-        #   physicalLSTol: Lower to limit fractional changes in density and total energy per step.
-        #   physicalLSTolTurb: Lower to limit fractional decreases in turbulence variables per step.
-        #   unsteadyLSTol: Lower below 1 to require more residual decrease in the pseudo-time line search.
-        #   PCUpdateTol: Raise toward 1 to rebuild after a smaller residual drop since the last rebuild.
-        #   JacobianLag: Lower to rebuild more often if GMRES slows between preconditioner updates.
-        #   linResMax: Lower to trigger CFL cutback and a rebuild for smaller linear residual ratios.
-        #   secondOrdSwitchTol: Raise to switch earlier to full JST linearization if late ANK progress stalls.
-        #   MachInf (optional, low-Mach ANK): Defaults to MachRef. Override for a separate time-step reference.
-        #   charTimeStepPhi: Raise to increase the local Mach-number floor (sqrt(charTimeStepPhi) * MachInf) near stagnation.
+        # Mode controls
+        #   ANKD_maxIters, ANKD_exitTol: Set ANKD_maxIters > 0 if ANK stalls at the start (e.g., the turbulence
+        #     variables limit the step). Each ANKD iteration updates the flow variables, then the turbulence variables
+        #     with the turbulence model's own solve (needs solvers and relaxationFactors entries for the turbulence
+        #     variables in system/fvSolution). Skipped for laminar and unsteady cases. Set ANKD_exitTol to 0 to run
+        #     exactly ANKD_maxIters iterations.
+        #   ANK_maxIters, ANK_exitTol: Raise maxIters if the residual is still falling when the limit is reached.
+        #   ANKE_maxIters, ANKE_exitTol: Set ANKE_maxIters > 0 to use the exact Jacobian-vector products if late ANK
+        #     progress stalls.
+        #   NK_maxIters: Newton iterations to refine the solution. NK starts only if the previous mode ended at its
+        #     exitTol. Set to 0 for ANK only, e.g., for loose tolerances or unsteady cases.
+        #   finalRelTol, finalAbsTol: The final CFD convergence tolerances. The solver stops at either one in any mode.
         #
-        # Advanced NK controls
-        #   absTol: Raise to stop at a larger absolute residual norm even if relTol is unmet.
-        #   CFL0: Lower if NK needs smaller recovery steps. The cutback floor is 0.001 * CFL0.
-        #   CFLMax: Lower to cap CFL growth if large NK steps are repeatedly rejected.
-        #   PCLag: Raise to reuse the preconditioner for more steps if rebuilds dominate runtime.
-        #
-        # Advanced settings shared by ANK and NK
-        #   GMRESRelTol: Lower for a more accurate linear update at higher cost per nonlinear step.
-        #   GMRESMaxIters: Raise if GMRES hits its limit while the linear residual is still decreasing.
-        #   GMRESRestart (optional): Defaults to GMRESMaxIters. Lower to save memory at the cost of more restarts.
-        #   ASMOverlap: Increase overlap if GMRES slows with more MPI ranks. Larger overlaps cost memory.
-        #   GlobalPCIters: Increase for more Schwarz sweeps per GMRES iteration at higher parallel cost.
-        #   LocalPCIters: Increase for a more accurate subdomain solve at higher local cost.
-        #   PCFillLevel: Increase ILU fill if GMRES stalls and more memory is available.
-        #   JacMatReOrdering: Keep mesh ordering on boundary-layer grids. Try "rcm" or "nd" if ILU is weak.
+        # Settings shared by all modes (same names as adjEqnOption)
+        #   gmresRelTol: Lower for a more accurate linear update at higher cost per nonlinear step.
+        #   gmresMaxIters: Raise if GMRES hits its limit while the linear residual is still decreasing.
+        #   gmresRestart (optional): Defaults to gmresMaxIters. Lower to save memory at the cost of more restarts.
+        #   asmOverlap: Increase overlap if GMRES slows with more MPI ranks. Larger overlaps cost memory.
+        #   globalPCIters: Increase for more Schwarz sweeps per GMRES iteration at higher parallel cost.
+        #   localPCIters: Increase for a more accurate subdomain solve at higher local cost.
+        #   pcFillLevel: Increase ILU fill if GMRES stalls and more memory is available.
+        #   jacMatReOrdering: Keep mesh ordering on boundary-layer grids. Try "rcm" or "nd" if ILU is weak.
         #   nuTildaRef, kRef, omegaRef (optional): Override with a representative magnitude in the variable's units
         #     if it is poorly scaled. Defaults are 1000 * mean(mu/rho), 0.01 * (mean(|rhoU|)/mean(rho))**2,
-        #     and max(omega), respectively. If specified in both stages, the ANK value takes precedence.
+        #     and max(omega), respectively.
+        #
+        # Advanced ANK controls (ANKD, ANK, ANKE)
+        #   ANK_CFL0: Starting CFL for a cold flow. ANK-only warm solves reuse the last converged CFL.
+        #   ANK_CFLMin0: Lower the initial CFL floor if steps are still rejected at minimum CFL.
+        #   ANK_CFLMax: Lower the maximum CFL if instability appears late in the ramp.
+        #   ANK_CFLFactor: Reduce toward 1 for slower CFL growth after a residual decrease.
+        #   ANK_CFLExponent: Lower if the minimum CFL rises too quickly as the residual falls.
+        #   ANK_CFLCutback: Lower for a larger CFL reduction after a small or rejected step.
+        #   ANK_stepMin: Raise to reject smaller step fractions and cut CFL sooner above its floor.
+        #   ANK_constCFLStep: Raise to require a larger accepted step before ramping CFL.
+        #   ANK_physicalLSTol: Lower to limit fractional changes in density and total energy per step.
+        #   ANK_physicalLSTolTurb: Lower to limit fractional decreases in turbulence variables per step.
+        #   ANK_unsteadyLSTol: Lower below 1 to require more residual decrease in the pseudo-time line search.
+        #   ANK_PCUpdateTol: Raise toward 1 to rebuild after a smaller residual drop since the last rebuild.
+        #   ANK_PCLag: Max iterations between preconditioner rebuilds. Lower if GMRES slows between rebuilds.
+        #   ANK_linResMax: Lower to trigger CFL cutback and a rebuild for smaller linear residual ratios.
+        #   ANK_MachInf (optional, low-Mach ANK): Defaults to MachRef. Override for a separate time-step reference.
+        #   ANK_charTimeStepPhi: Raise to increase the local Mach-number floor (sqrt(phi) * ANK_MachInf) near stagnation.
+        #
+        # Advanced NK controls
+        #   NK_CFLMax: Lower to cap CFL growth if large NK steps are repeatedly rejected.
+        #   NK_PCLag: Raise to reuse the preconditioner for more steps if rebuilds dominate runtime.
         self.rhoJST = {
             "unsteady": {
                 "active": False,
@@ -627,7 +629,7 @@ class DAOPTION(object):
             "lowMach": False,
             "MachRef": -1.0,
             "shockSensor": "pressure",
-            # Dimensional [min, max] bounds shared by ANK and NK.
+            # Dimensional [min, max] bounds shared by all NewtonKrylov modes.
             # rho: kg/m^3. U: m/s, applied to each signed velocity component.
             # T: K. Both temperature limits apply to the conservative update.
             "stateBounds": {
@@ -640,51 +642,40 @@ class DAOPTION(object):
                 "jst_k4": 0.02,
                 "jst_sigma": 6.0,
             },
-            "ANK": {
-                "maxIters": 200,
-                "relTol": 1e-5,
-                "turbDecoupledIters": -1,
-                "turbDecoupledTol": 1e-2,
-                "handoffTolFactor": 10.0,
-                "CFL0": 5.0,
-                "CFLMin0": 1.0,
-                "CFLLimit": 1e5,
-                "CFLFactor": 10.0,
-                "CFLExponent": 0.5,
-                "CFLCutback": 0.5,
-                "stepMin": 0.01,
-                "constCFLStep": 0.4,
-                "physicalLSTol": 0.2,
-                "physicalLSTolTurb": 0.99,
-                "unsteadyLSTol": 1.0,
-                "PCUpdateTol": 0.5,
-                "JacobianLag": 10,
-                "linResMax": 0.1,
-                "secondOrdSwitchTol": 1e-16,
-                "charTimeStepPhi": 0.1,
-                "GMRESRelTol": 0.01,
-                "GMRESMaxIters": 100,
-                "ASMOverlap": 2,
-                "GlobalPCIters": 2,
-                "LocalPCIters": 3,
-                "PCFillLevel": 2,
-                "JacMatReOrdering": "natural",
-            },
-            "NK": {
-                "active": False,
-                "maxIters": 100,
-                "relTol": 1e-8,
-                "absTol": 1e-16,
-                "CFL0": 10.0,
-                "CFLMax": 1e8,
-                "PCLag": 1,
-                "GMRESRelTol": 0.01,
-                "GMRESMaxIters": 100,
-                "ASMOverlap": 2,
-                "GlobalPCIters": 2,
-                "LocalPCIters": 3,
-                "PCFillLevel": 2,
-                "JacMatReOrdering": "natural",
+            "NewtonKrylov": {
+                "ANKD_maxIters": 0,
+                "ANKD_exitTol": 1e-2,
+                "ANK_maxIters": 200,
+                "ANK_exitTol": 1e-4,
+                "ANKE_maxIters": 0,
+                "ANKE_exitTol": 0.0,
+                "NK_maxIters": 100,
+                "finalRelTol": 1e-8,
+                "finalAbsTol": 1e-16,
+                "gmresRelTol": 0.01,
+                "gmresMaxIters": 100,
+                "asmOverlap": 2,
+                "globalPCIters": 2,
+                "localPCIters": 3,
+                "pcFillLevel": 2,
+                "jacMatReOrdering": "natural",
+                "ANK_CFL0": 5.0,
+                "ANK_CFLMin0": 1.0,
+                "ANK_CFLMax": 1e5,
+                "ANK_CFLFactor": 10.0,
+                "ANK_CFLExponent": 0.5,
+                "ANK_CFLCutback": 0.5,
+                "ANK_stepMin": 0.01,
+                "ANK_constCFLStep": 0.4,
+                "ANK_physicalLSTol": 0.2,
+                "ANK_physicalLSTolTurb": 0.99,
+                "ANK_unsteadyLSTol": 1.0,
+                "ANK_PCUpdateTol": 0.5,
+                "ANK_PCLag": 10,
+                "ANK_linResMax": 0.1,
+                "ANK_charTimeStepPhi": 0.1,
+                "NK_CFLMax": 1e8,
+                "NK_PCLag": 1,
             },
         }
 
@@ -1049,8 +1040,8 @@ class PYDAFOAM(object):
 
         Only a few eigenvalues near a target (the shift) are computed, using the
         shift-invert Krylov-Schur method in SLEPc. Each shift-invert step is one GMRES solve
-        with the NK Jacobian, so the linear solver uses the rhoJST-NK options (GMRESMaxIters,
-        GMRESRestart, ASMOverlap, PCFillLevel).
+        with the NK Jacobian, so the linear solver uses the rhoJST-NewtonKrylov options (gmresMaxIters,
+        gmresRestart, asmOverlap, pcFillLevel).
 
         Requirements:
             - solverName = DARhoJSTFoam with rhoJST-unsteady-active = False
@@ -2579,7 +2570,7 @@ class PYDAFOAM(object):
             if isinstance(value, dict):
                 for subKey in value:
                     # no need to set self.options[name][0] since it has the right type
-                    if name == "rhoJST" and subKey in ("unsteady", "jst_coeffs", "ANK", "NK", "stateBounds"):
+                    if name == "rhoJST" and subKey in ("unsteady", "jst_coeffs", "NewtonKrylov", "stateBounds"):
                         # Keep defaults when a case overrides individual coefficients or solver controls.
                         self.options[name][1][subKey].update(value[subKey])
                     else:

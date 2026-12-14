@@ -41,9 +41,14 @@ daOptions = {
     "rhoJST": {
         "shockSensor": "entropy",
         "jst_coeffs": {"jst_k2": 0.25, "jst_k4": 0.0156},
-        "ANK": {"maxIters": 300, "relTol": 1e-3, "turbDecoupledIters": 100},
         # the eigenvalue problem is linearized about the steady state, so converge it tightly
-        "NK": {"active": True, "maxIters": 100, "relTol": 1e-10},
+        "NewtonKrylov": {
+            "ANKD_maxIters": 100,
+            "ANK_maxIters": 300,
+            "ANK_exitTol": 1e-3,
+            "NK_maxIters": 100,
+            "finalRelTol": 1e-10,
+        },
     },
     "primalInitCondition": {"U": UInf},
     "primalBC": {

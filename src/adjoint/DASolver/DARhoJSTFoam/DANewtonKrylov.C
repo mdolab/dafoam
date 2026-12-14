@@ -63,8 +63,7 @@ DANewtonKrylov::DANewtonKrylov(
       turbVars_(turbNames.size()),
       turbRes_(turbNames.size()),
       turbResPerVol_(turbNames.size(), 0),
-      nkDict_(daOption.getAllOptions().subDict("rhoJST").subDict("NK")),
-      ankDict_(daOption.getAllOptions().subDict("rhoJST").subDict("ANK")),
+      nkDict_(daOption.getAllOptions().subDict("rhoJST").subDict("NewtonKrylov")),
       turbFrozen_(false),
       unsteady_(daOption.getAllOptions().subDict("rhoJST").subDict("unsteady").getOrDefault<label>("active", 0)),
       dtPhys_(1.0),
@@ -254,126 +253,99 @@ void DANewtonKrylov::readOptions()
 {
     /*
     Description:
-        Read the NK and ANK subdictionaries of the rhoJST option.
+        Read the NewtonKrylov subdictionary of the rhoJST option.
         ANK defaults are from
         Yildirim et al. 2019 Table 2 and ADflow
     */
 
-    // --- NK
-    // convergence: relTol is relative to the reference residual norm
-    nkMaxIters_ = nkDict_.getOrDefault<label>("maxIters", 100);
-    nkRelTol_ = nkDict_.getOrDefault<scalar>("relTol", 1e-8);
-    nkAbsTol_ = nkDict_.getOrDefault<scalar>("absTol", 1e-16);
-    // pseudo-time CFL: reference for the cutback floor and maximum value
-    nkCFL0_ = nkDict_.getOrDefault<scalar>("CFL0", 10.0);
-    nkCFLMax_ = nkDict_.getOrDefault<scalar>("CFLMax", 1e8);
-    // recompute the PC matrix every PCLag iterations
-    nkPCLag_ = nkDict_.getOrDefault<label>("PCLag", 1);
-    nkKSP_ = this->readKSPOptions(nkDict_, 100, 1);
-
-    // --- ANK
-    ankMaxIters_ = ankDict_.getOrDefault<label>("maxIters", 200);
-    // relative tolerance to stop ANK (and switch to NK if active)
-    ankRelTol_ = ankDict_.getOrDefault<scalar>("relTol", 1e-8);
-    // CFL: initial, SER minimum base, max, mRDM factor, SER exponent, cutback
-    ankCFL0_ = ankDict_.getOrDefault<scalar>("CFL0", 5.0);
-    ankCFLMin0_ = ankDict_.getOrDefault<scalar>("CFLMin0", 1.0);
-    ankCFLLimit_ = ankDict_.getOrDefault<scalar>("CFLLimit", 1e5);
-    ankCFLFactor_ = ankDict_.getOrDefault<scalar>("CFLFactor", 10.0);
-    ankCFLExponent_ = ankDict_.getOrDefault<scalar>("CFLExponent", 0.5);
-    ankCFLCutback_ = ankDict_.getOrDefault<scalar>("CFLCutback", 0.5);
-    // step size: min step, CFL ramp step, physicality and line search tols
-    ankStepMin_ = ankDict_.getOrDefault<scalar>("stepMin", 0.01);
-    ankConstCFLStep_ = ankDict_.getOrDefault<scalar>("constCFLStep", 0.4);
-    ankPhysicalLSTol_ = ankDict_.getOrDefault<scalar>("physicalLSTol", 0.2);
-    // max relative decrease of the turbulence variables
-    ankPhysicalLSTolTurb_ = ankDict_.getOrDefault<scalar>("physicalLSTolTurb", 0.99);
-    ankUnsteadyLSTol_ = ankDict_.getOrDefault<scalar>("unsteadyLSTol", 1.0);
-    // adaptive PC lagging and the max linear residual
-    ankPCUpdateTol_ = ankDict_.getOrDefault<scalar>("PCUpdateTol", 0.5);
-    ankJacobianLag_ = ankDict_.getOrDefault<label>("JacobianLag", 10);
-    ankLinResMax_ = ankDict_.getOrDefault<scalar>("linResMax", 0.1);
-    // use the exact residual R_0 below this relative tolerance
-    ankSecondOrdSwitchTol_ = ankDict_.getOrDefault<scalar>("secondOrdSwitchTol", 0.0);
-    ankCharTimeStepPhi_ = ankDict_.getOrDefault<scalar>("charTimeStepPhi", 0.1);
-    ankMachInf_ = ankDict_.getOrDefault<scalar>("MachInf", daResidual_.machRef());
-    ankKSP_ = this->readKSPOptions(ankDict_, 40, 2);
-    // turbulence decoupled ANK (Yildirim et al. 2019 Algorithm 3, ADflow's
-    // decoupled ANK) until turbDecoupledIters iterations or the relative
-    // residual turbDecoupledTol, then coupled. The default -1 runs the
-    // coupled ANK from the first iteration
-    ankTurbDecoupledIters_ = ankDict_.getOrDefault<label>("turbDecoupledIters", -1);
-    ankTurbDecoupledTol_ = ankDict_.getOrDefault<scalar>("turbDecoupledTol", 1e-3);
-
-    auto printKSP = [](const KSPOptions& opt) {
-        Info << "    GMRESRelTol " << opt.GMRESRelTol
-             << ", GMRESMaxIters " << opt.GMRESMaxIters
-             << ", GMRESRestart " << opt.GMRESRestart << nl
-             << "    ASMOverlap " << opt.ASMOverlap
-             << ", GlobalPCIters " << opt.globalPCIters
-             << ", LocalPCIters " << opt.localPCIters
-             << ", PCFillLevel " << opt.PCFillLevel
-             << ", JacMatReOrdering " << opt.matOrdering << endl;
-    };
-
-    Info << "ANK convergence controls:" << nl
-         << "    maxIters " << ankMaxIters_ << ", relTol " << ankRelTol_ << nl
-         << "    turbDecoupledIters " << ankTurbDecoupledIters_
-         << ", turbDecoupledTol " << ankTurbDecoupledTol_ << nl
-         << "Advanced ANK controls:" << nl
-         << "    handoffTolFactor " << ankDict_.getOrDefault<scalar>("handoffTolFactor", 10.0) << nl
-         << "    CFL0 " << ankCFL0_ << ", CFLMin0 " << ankCFLMin0_
-         << ", CFLLimit " << ankCFLLimit_
-         << ", CFLFactor " << ankCFLFactor_
-         << ", CFLExponent " << ankCFLExponent_
-         << ", CFLCutback " << ankCFLCutback_ << nl
-         << "    stepMin " << ankStepMin_
-         << ", constCFLStep " << ankConstCFLStep_
-         << ", physicalLSTol " << ankPhysicalLSTol_
-         << ", physicalLSTolTurb " << ankPhysicalLSTolTurb_
-         << ", unsteadyLSTol " << ankUnsteadyLSTol_ << nl
-         << "    PCUpdateTol " << ankPCUpdateTol_
-         << ", JacobianLag " << ankJacobianLag_
-         << ", linResMax " << ankLinResMax_
-         << ", secondOrdSwitchTol " << ankSecondOrdSwitchTol_ << nl
-         << "    VLR time stepping " << (daResidual_.machRef() > 0 ? "on" : "off")
-         << ", MachInf " << ankMachInf_
-         << ", charTimeStepPhi " << ankCharTimeStepPhi_ << endl;
-    printKSP(ankKSP_);
-
-    if (nkDict_.getOrDefault<label>("active", 0))
+    // --- modes: ANKD, ANK, ANKE, then NK. A mode ends at maxIters or exitTol (relative to the reference
+    // residual norm), whichever comes first; maxIters 0 skips it
+    const wordList ankModes({"ANKD", "ANK", "ANKE"});
+    const FixedList<scalar, 3> defaultExitTol({1e-2, 1e-4, 0.0});
+    forAll(ankModes, modeI)
     {
-        Info << "NK convergence controls:" << nl
-             << "    active 1, maxIters " << nkMaxIters_ << ", relTol " << nkRelTol_
-             << nl << "Advanced NK controls:" << nl
-             << "    absTol " << nkAbsTol_ << nl
-             << "    CFL0 " << nkCFL0_ << ", CFLMax " << nkCFLMax_
-             << ", PCLag " << nkPCLag_ << endl;
-        printKSP(nkKSP_);
+        ankModeMaxIters_[modeI] = nkDict_.getOrDefault<label>(ankModes[modeI] + "_maxIters", modeI == 1 ? 200 : 0);
+        ankModeExitTol_[modeI] = nkDict_.getOrDefault<scalar>(ankModes[modeI] + "_exitTol", defaultExitTol[modeI]);
     }
-}
+    nkMaxIters_ = nkDict_.getOrDefault<label>("NK_maxIters", 100);
+    // CFD convergence in any mode: finalRelTol is relative to the reference residual norm
+    finalRelTol_ = nkDict_.getOrDefault<scalar>("finalRelTol", 1e-8);
+    finalAbsTol_ = nkDict_.getOrDefault<scalar>("finalAbsTol", 1e-16);
 
-DANewtonKrylov::KSPOptions DANewtonKrylov::readKSPOptions(
-    const dictionary& dict,
-    const label defaultMaxIters,
-    const label defaultFillLevel) const
-{
-    /*
-    Description:
-        Read the GMRES and PC options from dict
-    */
-    KSPOptions opt;
-    opt.GMRESRelTol = dict.getOrDefault<scalar>("GMRESRelTol", 0.05);
-    opt.GMRESMaxIters = dict.getOrDefault<label>("GMRESMaxIters", defaultMaxIters);
-    opt.GMRESRestart = dict.getOrDefault<label>("GMRESRestart", opt.GMRESMaxIters);
-    opt.ASMOverlap = dict.getOrDefault<label>("ASMOverlap", 1);
-    opt.globalPCIters = dict.getOrDefault<label>("GlobalPCIters", 1);
-    opt.localPCIters = dict.getOrDefault<label>("LocalPCIters", 1);
-    opt.PCFillLevel = dict.getOrDefault<label>("PCFillLevel", defaultFillLevel);
+    // --- GMRES and PC, same names as adjEqnOption
+    kspOpts_.GMRESRelTol = nkDict_.getOrDefault<scalar>("gmresRelTol", 0.01);
+    kspOpts_.GMRESMaxIters = nkDict_.getOrDefault<label>("gmresMaxIters", 100);
+    kspOpts_.GMRESRestart = nkDict_.getOrDefault<label>("gmresRestart", kspOpts_.GMRESMaxIters);
+    kspOpts_.ASMOverlap = nkDict_.getOrDefault<label>("asmOverlap", 2);
+    kspOpts_.globalPCIters = nkDict_.getOrDefault<label>("globalPCIters", 2);
+    kspOpts_.localPCIters = nkDict_.getOrDefault<label>("localPCIters", 3);
+    kspOpts_.PCFillLevel = nkDict_.getOrDefault<label>("pcFillLevel", 2);
     // natural keeps the OpenFOAM cell order, which is more robust for the
     // ILU of boundary layer meshes than rcm
-    opt.matOrdering = dict.getOrDefault<word>("JacMatReOrdering", "natural");
-    return opt;
+    kspOpts_.matOrdering = nkDict_.getOrDefault<word>("jacMatReOrdering", "natural");
+
+    // --- NK: max pseudo-time CFL, recompute the PC matrix every PCLag iterations
+    nkCFLMax_ = nkDict_.getOrDefault<scalar>("NK_CFLMax", 1e8);
+    nkPCLag_ = nkDict_.getOrDefault<label>("NK_PCLag", 1);
+
+    // --- ANK (ANKD, ANK, ANKE)
+    // CFL: initial, SER minimum base, max, mRDM factor, SER exponent, cutback
+    ankCFL0_ = nkDict_.getOrDefault<scalar>("ANK_CFL0", 5.0);
+    ankCFLMin0_ = nkDict_.getOrDefault<scalar>("ANK_CFLMin0", 1.0);
+    ankCFLMax_ = nkDict_.getOrDefault<scalar>("ANK_CFLMax", 1e5);
+    ankCFLFactor_ = nkDict_.getOrDefault<scalar>("ANK_CFLFactor", 10.0);
+    ankCFLExponent_ = nkDict_.getOrDefault<scalar>("ANK_CFLExponent", 0.5);
+    ankCFLCutback_ = nkDict_.getOrDefault<scalar>("ANK_CFLCutback", 0.5);
+    // step size: min step, CFL ramp step, physicality and line search tols
+    ankStepMin_ = nkDict_.getOrDefault<scalar>("ANK_stepMin", 0.01);
+    ankConstCFLStep_ = nkDict_.getOrDefault<scalar>("ANK_constCFLStep", 0.4);
+    ankPhysicalLSTol_ = nkDict_.getOrDefault<scalar>("ANK_physicalLSTol", 0.2);
+    // max relative decrease of the turbulence variables
+    ankPhysicalLSTolTurb_ = nkDict_.getOrDefault<scalar>("ANK_physicalLSTolTurb", 0.99);
+    ankUnsteadyLSTol_ = nkDict_.getOrDefault<scalar>("ANK_unsteadyLSTol", 1.0);
+    // adaptive PC lagging and the max linear residual
+    ankPCUpdateTol_ = nkDict_.getOrDefault<scalar>("ANK_PCUpdateTol", 0.5);
+    ankPCLag_ = nkDict_.getOrDefault<label>("ANK_PCLag", 10);
+    ankLinResMax_ = nkDict_.getOrDefault<scalar>("ANK_linResMax", 0.1);
+    ankCharTimeStepPhi_ = nkDict_.getOrDefault<scalar>("ANK_charTimeStepPhi", 0.1);
+    ankMachInf_ = nkDict_.getOrDefault<scalar>("ANK_MachInf", daResidual_.machRef());
+
+    Info << "NewtonKrylov mode controls (maxIters, exitTol):" << nl
+         << "    ANKD " << ankModeMaxIters_[0] << ", " << ankModeExitTol_[0] << nl
+         << "    ANK " << ankModeMaxIters_[1] << ", " << ankModeExitTol_[1] << nl
+         << "    ANKE " << ankModeMaxIters_[2] << ", " << ankModeExitTol_[2] << nl
+         << "    NK " << nkMaxIters_ << nl
+         << "    finalRelTol " << finalRelTol_ << ", finalAbsTol " << finalAbsTol_ << nl
+         << "    gmresRelTol " << kspOpts_.GMRESRelTol
+         << ", gmresMaxIters " << kspOpts_.GMRESMaxIters
+         << ", gmresRestart " << kspOpts_.GMRESRestart << nl
+         << "    asmOverlap " << kspOpts_.ASMOverlap
+         << ", globalPCIters " << kspOpts_.globalPCIters
+         << ", localPCIters " << kspOpts_.localPCIters
+         << ", pcFillLevel " << kspOpts_.PCFillLevel
+         << ", jacMatReOrdering " << kspOpts_.matOrdering << nl
+         << "Advanced ANK controls:" << nl
+         << "    ANK_CFL0 " << ankCFL0_ << ", ANK_CFLMin0 " << ankCFLMin0_
+         << ", ANK_CFLMax " << ankCFLMax_
+         << ", ANK_CFLFactor " << ankCFLFactor_
+         << ", ANK_CFLExponent " << ankCFLExponent_
+         << ", ANK_CFLCutback " << ankCFLCutback_ << nl
+         << "    ANK_stepMin " << ankStepMin_
+         << ", ANK_constCFLStep " << ankConstCFLStep_
+         << ", ANK_physicalLSTol " << ankPhysicalLSTol_
+         << ", ANK_physicalLSTolTurb " << ankPhysicalLSTolTurb_
+         << ", ANK_unsteadyLSTol " << ankUnsteadyLSTol_ << nl
+         << "    ANK_PCUpdateTol " << ankPCUpdateTol_
+         << ", ANK_PCLag " << ankPCLag_
+         << ", ANK_linResMax " << ankLinResMax_ << nl
+         << "    VLR time stepping " << (daResidual_.machRef() > 0 ? "on" : "off")
+         << ", ANK_MachInf " << ankMachInf_
+         << ", ANK_charTimeStepPhi " << ankCharTimeStepPhi_ << endl;
+    if (nkMaxIters_ > 0)
+    {
+        Info << "Advanced NK controls:" << nl
+             << "    NK_CFLMax " << nkCFLMax_ << ", NK_PCLag " << nkPCLag_ << endl;
+    }
 }
 
 void DANewtonKrylov::calcNbrIndices()
@@ -479,9 +451,7 @@ void DANewtonKrylov::calcWRef()
         {
             defaultRef = max(gMax(turbVars_[idxI].primitiveField()), SMALL);
         }
-        WRef_[5 + idxI] = ankDict_.getOrDefault<scalar>(
-            name + "Ref",
-            nkDict_.getOrDefault<scalar>(name + "Ref", defaultRef));
+        WRef_[5 + idxI] = nkDict_.getOrDefault<scalar>(name + "Ref", defaultRef);
     }
 
     // unsteady: not printed at every time step to keep the log compact
@@ -823,7 +793,7 @@ void DANewtonKrylov::setCTSBlocks()
         P_VLR^-1 = S*Pbar^-1*S^-1 in conservative variables. The solver variables must be at the base state
     */
 
-    const scalar b = min(CFL_ / ankCFLLimit_, 1.0);
+    const scalar b = min(CFL_ / ankCFLMax_, 1.0);
     const scalar phi = ankCharTimeStepPhi_;
     const scalar eps = 1e-4;
     const scalar dtInv = 1.0 / (2.0 * CFL_);
@@ -1572,7 +1542,7 @@ scalar DANewtonKrylov::updateCFL(
     }
     else
     {
-        return max(0.5 * CFL0, 1e-3 * nkCFL0_);
+        return max(0.5 * CFL0, 1e-3 * ankCFL0_);
     }
 }
 
@@ -1582,7 +1552,8 @@ void DANewtonKrylov::printConvergenceInfo(
     const scalar stepSize,
     const scalar linRes,
     const scalar linRelTol,
-    const scalar totalResNorm)
+    const scalar totalResNorm,
+    const bool updatePC)
 {
     /*
     Description:
@@ -1627,18 +1598,19 @@ void DANewtonKrylov::printConvergenceInfo(
     // Right-align each heading and value within their shared width. Write the
     // separator explicitly so wide labels or numbers cannot merge columns.
     std::ostringstream headings, values;
-    auto column = [&](const std::string& heading, const std::string& value) {
+    auto column = [&](const std::string& heading, const std::string& value, const size_t minWidth = 0) {
         if (headings.tellp() > 0)
         {
             headings << "  ";
             values << "  ";
         }
-        const auto width = static_cast<int>(std::max(heading.size(), value.size()));
+        const auto width = static_cast<int>(std::max({heading.size(), value.size(), minWidth}));
         headings << std::setw(width) << heading;
         values << std::setw(width) << value;
     };
 
-    column("Iter", std::to_string(iterI));
+    // a star before the iteration number marks a PC update
+    column("Iter", (updatePC ? "*" : "") + std::to_string(iterI), 5);
     column("Type", solverType);
     column("REval", std::to_string(nFuncEvals_));
     column("CFL", sci(CFL_, 1));
@@ -1679,13 +1651,15 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
     /*
     Description:
         Approximate Newton-Krylov solver, Yildirim et al. 2019 Algorithm 3
-        and ADflow's ANKStep. If turbDecoupledIters > 0, the iterations are
-        turbulence decoupled at first: the flow variables are updated with
-        the turbulence frozen, then the turbulence variables with the flow
-        frozen (solveTurbStep). After turbDecoupledIters iterations, or once
-        the relative residual is <= turbDecoupledTol (e.g., at once for a warm
-        start near convergence), the turbulence is fully coupled for the rest
-        of the solve. Return true if the final iterate is suitable for NK.
+        and ADflow's ANKStep. It runs the modes ANKD, ANK, and ANKE in order.
+        A mode ends at its maxIters or once the relative residual is <= its
+        exitTol, whichever comes first (one way). ANKD is turbulence
+        decoupled: the flow variables are updated with the turbulence frozen,
+        then the turbulence variables with the flow frozen (solveTurbStep).
+        ANK is coupled with the Jacobian-vector products of the approximate
+        residual R_1, ANKE (ANK exact) with the exact ones of R_0, as in NK. Return true if NK should start: the CFD
+        tolerances are not met and the last mode that ran ended at its
+        exitTol.
     */
 
     if (!unsteady_)
@@ -1706,7 +1680,7 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
     // initialize the CFL, step, and PC lagging variables
     // Resume the pseudo-time scale learned by ANK together with the converged flow.
     // Resetting only the CFL restarts a low-CFL transient after each design change.
-    CFL_ = warmStart ? min(lastConvergedANKCFL_, ankCFLLimit_) : ankCFL0_;
+    CFL_ = warmStart ? min(lastConvergedANKCFL_, ankCFLMax_) : ankCFL0_;
     if (warmStart && !unsteady_)
     {
         Info << "Resuming ANK at the last converged CFL " << CFL_ << endl;
@@ -1719,19 +1693,40 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
     label iterPC = 0;
 
     // GMRES residual history
-    List<PetscReal> linResHist(ankKSP_.GMRESMaxIters + 1, 0.0);
+    List<PetscReal> linResHist(kspOpts_.GMRESMaxIters + 1, 0.0);
 
-    // turbulence decoupled until the one-way switch to the coupled update below
-    // unsteady: always coupled, because the decoupled turbulence update (solveTurbStep) has no physical time term
-    bool decoupled = nTurb_ > 0 && ankTurbDecoupledIters_ > 0 && !unsteady_;
+    // ANK modes: 0 ANKD, 1 ANK, 2 ANKE. ANKD is skipped for laminar and unsteady cases, because the
+    // decoupled turbulence update (solveTurbStep) has no physical time term
+    const wordList modeNames({"ANKD", "ANK", "ANKE"});
+    FixedList<label, 3> modeMaxIters = ankModeMaxIters_;
+    if (nTurb_ == 0 || unsteady_)
+    {
+        modeMaxIters[0] = 0;
+    }
+    // exitTol only applies if a later mode runs, so the last mode runs to finalRelTol
+    FixedList<scalar, 3> exitTol = ankModeExitTol_;
+    bool laterMode = nkMaxIters_ > 0;
+    for (label modeI = 2; modeI >= 0; modeI--)
+    {
+        if (!laterMode)
+        {
+            exitTol[modeI] = 0.0;
+        }
+        laterMode = laterMode || modeMaxIters[modeI] > 0;
+    }
+    label mode = 0;
+    label modeIters = 0;
+    // NK starts only if the last mode that ran ended at its exitTol
+    bool readyForNK = true;
+    bool converged = false;
 
     const label iterStart = iter;
     if (iterStart == 0)
     {
-        this->printConvergenceInfo("Init", iter, 0.0, 0.0, ankKSP_.GMRESRelTol, resNorm);
+        this->printConvergenceInfo("Init", iter, 0.0, 0.0, kspOpts_.GMRESRelTol, resNorm);
     }
 
-    for (label iterI = iterStart + 1; iterI <= iterStart + ankMaxIters_; iterI++)
+    for (label iterI = iterStart + 1;; iterI++)
     {
         // freeze the BC flux at the base state (the last evaluation), and
         // recompute the base residuals with it
@@ -1743,42 +1738,49 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
         this->getResidualVec(rVec0_);
         VecNorm(rVec0_, NORM_2, &resNorm);
 
-        if (resNorm <= ankRelTol_ * resNormRef)
+        if (resNorm <= finalRelTol_ * resNormRef || resNorm < finalAbsTol_)
         {
-            // Only NK needs a handoff floor. For ANK-only solves keep the CFL
-            // actually used at convergence so the next design can resume it.
-            if (nkDict_.getOrDefault<label>("active", 0))
-            {
-                CFL_ = max(CFL_, min(ankCFLLimit_, CFLMinBase * Foam::pow(resNormRef / max(resNorm, VSMALL), ankCFLExponent_)));
-            }
+            converged = true;
             if (!unsteady_)
             {
-                Info << "ANK: relative tolerance " << resNorm / resNormRef
-                     << " <= relTol " << ankRelTol_ << ". ANK completed!" << endl;
+                Info << "ANK: relative residual " << resNorm / resNormRef
+                     << " <= finalRelTol " << finalRelTol_ << ". CFD converged!" << endl;
             }
             break;
         }
 
-        iter = iterI;
-
-        // --- one-way switch to the turbulence coupled update after
-        // turbDecoupledIters iterations or below turbDecoupledTol (total residual)
-        if (decoupled && (iterI - iterStart > ankTurbDecoupledIters_ || resNorm <= ankTurbDecoupledTol_ * resNormRef))
+        // --- one-way switch to the next mode at its maxIters or exitTol
+        while (mode < 3 && (modeIters >= modeMaxIters[mode] || resNorm <= exitTol[mode] * resNormRef))
         {
-            decoupled = false;
-            Info << "ANK: switching to the turbulence coupled update at relative residual "
-                 << resNorm / resNormRef << endl;
+            if (modeMaxIters[mode] > 0)
+            {
+                readyForNK = (resNorm <= exitTol[mode] * resNormRef);
+            }
+            mode++;
+            modeIters = 0;
+            if (mode < 3 && modeMaxIters[mode] > 0 && !unsteady_)
+            {
+                Info << "Switching to " << modeNames[mode] << " at relative residual " << resNorm / resNormRef << endl;
+            }
         }
+        if (mode == 3)
+        {
+            break;
+        }
+
+        iter = iterI;
+        modeIters++;
+        const bool decoupled = (mode == 0);
 
         // --- adaptive PC lagging
         const bool updatePC =
-            (iterPC % ankJacobianLag_ == 0)
+            (iterPC % ankPCLag_ == 0)
             || (resNorm / resNormPC < ankPCUpdateTol_);
 
         if (updatePC)
         {
             // SER minimum CFL
-            CFLMin = min(ankCFLLimit_, CFLMinBase * Foam::pow(resNormRef / resNorm, ankCFLExponent_));
+            CFLMin = min(ankCFLMax_, CFLMinBase * Foam::pow(resNormRef / resNorm, ankCFLExponent_));
 
             // mRDM CFL update
             if (lambda < ankStepMin_)
@@ -1790,7 +1792,7 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
                 CFL_ = max(
                     min(
                         CFL_ * Foam::pow(ankCFLFactor_, (resNormPC - resNorm) / resNormPC),
-                        ankCFLLimit_),
+                        ankCFLMax_),
                     CFLMin);
             }
             else
@@ -1803,7 +1805,7 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
             // time step and PC with the new CFL and states
             this->setdTInv(true);
             this->calcPCMat(false, nullptr);
-            this->createKSP(ankKSP_);
+            this->createKSP(kspOpts_);
             iterPC = 0;
         }
         else
@@ -1813,8 +1815,8 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
         }
 
         // --- linear solve with the approximate residual R_1 (frozen shock
-        // sensor at the base state), or R_0 below secondOrdSwitchTol
-        useApproxRes_ = (resNorm > ankSecondOrdSwitchTol_ * resNormRef);
+        // sensor at the base state), or the exact residual R_0 in ANKE
+        useApproxRes_ = (mode != 2);
         if (useApproxRes_)
         {
             frozenSensor_.reset(new surfaceScalarField(daResidual_.calcJSTShockSensor()));
@@ -1911,22 +1913,20 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
         this->calcResidualVec(wVec1_, rVec1_);
 
         // decoupled: then update the turbulence with the new flow frozen
-        word solverType = "ANK";
         if (decoupled)
         {
             this->solveTurbStep();
-            solverType = "DANK";
         }
 
         VecCopy(wVec1_, wVec0_);
         VecCopy(rVec1_, rVec0_);
         VecNorm(rVec0_, NORM_2, &resNorm);
 
-        this->printConvergenceInfo(updatePC ? "*" + solverType : solverType, iterI, lambda, linRes, ankKSP_.GMRESRelTol, resNorm);
+        this->printConvergenceInfo(modeNames[mode], iterI, lambda, linRes, kspOpts_.GMRESRelTol, resNorm, updatePC);
 
         // --- update the PC in the next iteration if the linear solve failed
         // with a lagged PC or the step was rejected
-        if ((linRes >= ankKSP_.GMRESRelTol && linResOld <= ankKSP_.GMRESRelTol) || lambda == 0)
+        if ((linRes >= kspOpts_.GMRESRelTol && linResOld <= kspOpts_.GMRESRelTol) || lambda == 0)
         {
             iterPC = -1;
         }
@@ -1943,19 +1943,24 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
         iterPC++;
     }
 
-    const scalar relativeNorm = resNorm / resNormRef;
-    const bool converged = (resNorm <= ankRelTol_ * resNormRef);
-    if (!converged)
-    {
-        Info << "ANK: relative tolerance " << relativeNorm
-             << " > relTol " << ankRelTol_ << " after " << ankMaxIters_
-             << " iterations. ANK not converged!" << endl;
-    }
-
     useCTS_ = false;
-    // Only the handoff uses the relaxed tolerance after ANK exhausts its budget.
-    const scalar factor = ankDict_.getOrDefault<scalar>("handoffTolFactor", 10.0);
-    return std::isfinite(relativeNorm) && (converged || relativeNorm <= ankRelTol_ * factor);
+    if (converged)
+    {
+        return false;
+    }
+    readyForNK = readyForNK && std::isfinite(resNorm) && nkMaxIters_ > 0;
+    if (readyForNK)
+    {
+        // NK handoff floor. ANK-only solves keep the CFL actually used so the next design can resume it
+        CFL_ = max(CFL_, min(ankCFLMax_, CFLMinBase * Foam::pow(resNormRef / max(resNorm, VSMALL), ankCFLExponent_)));
+    }
+    else
+    {
+        Info << "ANK: relative residual " << resNorm / resNormRef << " > finalRelTol " << finalRelTol_
+             << (nkMaxIters_ > 0 ? " and the last ANK mode ended at its maxIters. NK skipped," : ".")
+             << " CFD not converged!" << endl;
+    }
+    return readyForNK;
 }
 
 void DANewtonKrylov::solveNK(
@@ -1989,12 +1994,12 @@ void DANewtonKrylov::solveNK(
     scalar resNormOld = resNorm;
     scalar stepSize = 1.0;
 
-    List<PetscReal> linResHist(nkKSP_.GMRESMaxIters + 1, 0.0);
+    List<PetscReal> linResHist(kspOpts_.GMRESMaxIters + 1, 0.0);
 
     const label iterStart = iter;
     if (iterStart == 0)
     {
-        this->printConvergenceInfo("Init", iter, 0.0, 0.0, nkKSP_.GMRESRelTol, resNorm);
+        this->printConvergenceInfo("Init", iter, 0.0, 0.0, kspOpts_.GMRESRelTol, resNorm);
     }
 
     for (label iterI = iterStart + 1; iterI <= iterStart + nkMaxIters_; iterI++)
@@ -2004,21 +2009,21 @@ void DANewtonKrylov::solveNK(
         this->getResidualVec(rVec0_);
         VecNorm(rVec0_, NORM_2, &resNorm);
 
-        if (resNorm < nkAbsTol_)
+        if (resNorm < finalAbsTol_)
         {
             if (!unsteady_)
             {
-                Info << "NK: absolute tolerance " << resNorm << " < absTol "
-                     << nkAbsTol_ << ". NK completed!" << endl;
+                Info << "NK: residual " << resNorm << " < finalAbsTol "
+                     << finalAbsTol_ << ". CFD converged!" << endl;
             }
             break;
         }
-        if (resNorm / resNormRef < nkRelTol_)
+        if (resNorm / resNormRef < finalRelTol_)
         {
             if (!unsteady_)
             {
-                Info << "NK: relative tolerance " << resNorm / resNormRef
-                     << " < relTol " << nkRelTol_ << ". NK completed!" << endl;
+                Info << "NK: relative residual " << resNorm / resNormRef
+                     << " < finalRelTol " << finalRelTol_ << ". CFD converged!" << endl;
             }
             break;
         }
@@ -2036,7 +2041,7 @@ void DANewtonKrylov::solveNK(
         if (updatePC)
         {
             this->calcPCMat(false, nullptr);
-            this->createKSP(nkKSP_);
+            this->createKSP(kspOpts_);
         }
 
         MatMFFDSetBase(dRdW_, wVec0_, rVec0_);
@@ -2055,7 +2060,7 @@ void DANewtonKrylov::solveNK(
         resNormOld = resNorm;
         VecNorm(rVec0_, NORM_2, &resNorm);
 
-        this->printConvergenceInfo(updatePC ? "*NK" : "NK", iterI, stepSize, linRes, nkKSP_.GMRESRelTol, resNorm);
+        this->printConvergenceInfo("NK", iterI, stepSize, linRes, kspOpts_.GMRESRelTol, resNorm, updatePC);
     }
 }
 
@@ -2127,7 +2132,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
         fields. NK inherits the final ANK CFL after a successful handoff.
 
     Input/Output:
-        resNormRef: the reference residual norm for relTol. If <= 0, the
+        resNormRef: the reference residual norm for finalRelTol and exitTol. If <= 0, the
         residual norm of the current fields is used and returned. This
         allows to keep the reference of the first (cold start) primal
         solution for the later warm starts in optimization
@@ -2138,8 +2143,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
         the number of nonlinear iterations across all active stages
     */
 
-    const dictionary& rhoJST = daOption_.getAllOptions().subDict("rhoJST");
-    const bool nkActive = rhoJST.subDict("NK").getOrDefault<label>("active", 0);
+    const bool nkActive = nkMaxIters_ > 0;
 
     nFuncEvals_ = 0;
     this->readStateBounds();
@@ -2177,7 +2181,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
         if (!unsteady_ || nTimeSteps_ <= 1)
         {
             lastConvergedANKCFL_ = 0.0;
-            Info << "A double exclamation mark before LinRes indicates a missed GMRES relative tolerance." << endl;
+            Info << "A star before Iter indicates a PC update. A double exclamation mark before LinRes indicates a missed GMRES relative tolerance." << endl;
         }
     }
     if (!unsteady_)
@@ -2188,14 +2192,9 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
 
     label iter = 0;
 
-    // NK inherits the final ANK state and CFL when the handoff criteria are met.
+    // NK inherits the final ANK state and CFL when the last ANK mode ended at its exitTol.
     const bool resumeANK = (!firstPrimal || unsteady_) && !nkActive && lastConvergedANKCFL_ > 0;
-    const bool readyForNK = this->solveANK(resNormRef, iter, resumeANK);
-    if (nkActive && !readyForNK)
-    {
-        Info << "NK skipped because the ANK state did not meet the handoff criteria" << endl;
-    }
-    else if (nkActive)
+    if (this->solveANK(resNormRef, iter, resumeANK))
     {
         this->solveNK(resNormRef, iter);
     }
@@ -2208,7 +2207,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     VecNorm(rVec0_, NORM_2, &resNorm);
     relResNorm = resNorm / resNormRef;
 
-    if (!nkActive && relResNorm <= ankRelTol_)
+    if (!nkActive && relResNorm <= finalRelTol_)
     {
         lastConvergedANKCFL_ = CFL_;
     }
@@ -2376,7 +2375,7 @@ label DANewtonKrylov::setupEigenOperator(scalar shift, scalar linearTol)
     MatDestroy(&dRdW_);
     MatCreateShell(PETSC_COMM_WORLD, n, n, PETSC_DETERMINE, PETSC_DETERMINE, this, &dRdW_);
     MatShellSetOperation(dRdW_, MATOP_MULT, reinterpret_cast<void (*)()>(eigenMatMult));
-    KSPOptions opts = nkKSP_;
+    KSPOptions opts = kspOpts_;
     opts.GMRESRelTol = linearTol;
     this->createKSP(opts);
     return n;

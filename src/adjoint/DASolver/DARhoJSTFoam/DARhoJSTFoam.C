@@ -58,12 +58,10 @@ void DARhoJSTFoam::initSolver()
     Time& runTime = runTimePtr_();
     fvMesh& mesh = meshPtr_();
 
-    // the primal convergence tolerance is the one of the last nonlinear solver: NK relTol if NK is active, otherwise
-    // ANK relTol (not primalMinResTol). checkPrimalFailure compares the final relative residual with it
+    // the primal convergence tolerance is NewtonKrylov finalRelTol (not primalMinResTol). checkPrimalFailure compares
+    // the final relative residual with it
     const dictionary& rhoJST = daOptionPtr_->getAllOptions().subDict("rhoJST");
-    primalMinResTol_ = rhoJST.subDict("NK").getOrDefault<label>("active", 0)
-        ? rhoJST.subDict("NK").getOrDefault<scalar>("relTol", 1e-8)
-        : rhoJST.subDict("ANK").getOrDefault<scalar>("relTol", 1e-8);
+    primalMinResTol_ = rhoJST.subDict("NewtonKrylov").getOrDefault<scalar>("finalRelTol", 1e-8);
 
     // unsteady: all the time controls are from rhoJST.unsteady, not from system/controlDict. Set the time step
     // and end time in runTime before createAdjoint.H, which sizes the function lists of each time step with them
@@ -209,7 +207,7 @@ label DARhoJSTFoam::solvePrimal()
             }
         });
 
-    // run ANK first, followed by optional NK. The reference residual norm for relTol is the one
+    // run the ANKD, ANK, ANKE, and NK modes. The reference residual norm for finalRelTol is the one
     // of the first (cold start) primal solution
     scalar relResNorm = 1.0;
     label nIters = daNewtonKrylovPtr_->solve(nkResNormRef_, relResNorm);
@@ -273,7 +271,7 @@ label DARhoJSTFoam::solveUnsteady()
         Unsteady primal with dual time stepping. For each physical time step (rhoJST.unsteady deltaT, up to
         endTime), DANewtonKrylov::advanceTime stores the current conservative states as the old time level, then
         ANK/NK (DANewtonKrylov::solve) converge the unsteady residuals R(W) + V*dW/dt = 0 with the second order
-        backward scheme (BDF1 for the first step). The convergence (ANK/NK relTol) of each step is relative to the
+        backward scheme (BDF1 for the first step). The convergence (finalRelTol) of each step is relative to the
         initial residual of that step. The functions are computed at every time step, and the fields are written
         every rhoJST.unsteady writeInterval time steps and at the last step, with the old time level (rho_0,
         rhoU_0, rhoE_0, <turb>_0). Restart: start from a written time folder copied to 0 (with its _0 files and
@@ -296,7 +294,7 @@ label DARhoJSTFoam::solveUnsteady()
     // the functions are computed once per time step below, not after each nonlinear iteration
     daNewtonKrylovPtr_->setIterCallback(nullptr);
 
-    // the max relative residual and the number of time steps that did not reach ANK/NK relTol (primalMinResTol_)
+    // the max relative residual and the number of time steps that did not reach finalRelTol (primalMinResTol_)
     const scalar relTol = primalMinResTol_;
     scalar maxRelResNorm = 0.0;
     label nNotConverged = 0;
