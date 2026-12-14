@@ -88,11 +88,10 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
     jst_k2_ = coeffs.get<scalar>("jst_k2");
     jst_k4_ = coeffs.get<scalar>("jst_k4");
     jst_sigma_ = coeffs.get<scalar>("jst_sigma");
-    jst_w0_ = coeffs.get<scalar>("jst_w0");
     jst_zeta_ = lowMach ? machRef_ : scalar(1.0);
 
     Info << "DAResidualRhoJSTFoam: jst_k2: " << jst_k2_ << ", jst_k4: " << jst_k4_
-         << ", shockSensor: " << sensor << ", jst_sigma: " << jst_sigma_ << ", jst_w0: " << jst_w0_
+         << ", shockSensor: " << sensor << ", jst_sigma: " << jst_sigma_
          << ", jst_zeta: " << jst_zeta_ << ", inviscid: " << inviscid_ << endl;
 }
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -232,126 +231,6 @@ tmp<surfaceScalarField> DAResidualRhoJSTFoam::calcJSTShockSensor() const
     return tsensor;
 }
 
-tmp<surfaceScalarField> DAResidualRhoJSTFoam::calcJSTWeightDissipation() const
-{
-    /*
-    Description:
-        Extra 2nd order dissipation coefficient for the cells with asymmetric
-        face interpolation weights.
-
-        Why it is needed: the classic JST central flux uses the arithmetic
-        face average (w = 0.5), but OpenFOAM's linear interpolation uses the
-        distance weights w != 0.5 where the neighbour cells have different
-        sizes. The weighted central flux then adds A_P*sum_f (w_f - 0.5)*S_f
-        to the cell Jacobian (A_P: Euler flux Jacobian of the cell). This
-        term has eigenvalues of both signs, so it is unstable and gives
-        cell-to-cell oscillations where the mesh changes size quickly (e.g.,
-        snappyHexMesh tets, fine-to-coarse transitions), unless extra
-        dissipation is added there. On good meshes epsW = 0.
-
-        The weight asymmetry of a cell is a = |sum_f (w_f - 0.5)*S_f| /
-        sum_f |S_f| (zero for w = 0.5), and the face coefficient is
-        epsW = max(max(a_P, a_N) - jst_w0, 0): only the cells with a > jst_w0
-        get the extra dissipation (jst_w0 = 1 switches it off). It is added to
-        the 2nd order JST coefficient jst_k2*sensor + epsW in the fluxes and
-        in the approximate Jacobian
-
-    Output:
-        the face coefficient field epsW (zero on non-coupled boundaries,
-        which have no dissipation flux)
-    */
-
-    const surfaceScalarField& w = mesh_.weights();
-    const surfaceVectorField& Sf = mesh_.Sf();
-    const surfaceScalarField& magSf = mesh_.magSf();
-    const labelUList& owner = mesh_.owner();
-    const labelUList& neighbour = mesh_.neighbour();
-
-    // sum_f (w_Pf - 0.5)*S_Pf and sum_f |S_Pf| of each cell. The neighbour
-    // weight is 1 - w and its outward area vector is -Sf
-    vectorField sumWS(mesh_.nCells(), vector::zero);
-    scalarField sumMagS(mesh_.nCells(), scalar(0));
-    forAll(owner, faceI)
-    {
-        const vector ws((w[faceI] - 0.5) * Sf[faceI]);
-        sumWS[owner[faceI]] += ws;
-        sumWS[neighbour[faceI]] += ws;
-        sumMagS[owner[faceI]] += magSf[faceI];
-        sumMagS[neighbour[faceI]] += magSf[faceI];
-    }
-    forAll(mesh_.boundary(), patchI)
-    {
-        const fvPatch& patch = mesh_.boundary()[patchI];
-        const labelUList& faceCells = patch.faceCells();
-        const scalarField& wP = w.boundaryField()[patchI];
-        const vectorField& SfP = Sf.boundaryField()[patchI];
-        const scalarField& magSfP = magSf.boundaryField()[patchI];
-        forAll(faceCells, faceI)
-        {
-            // only coupled (processor) faces contribute to the asymmetry
-            if (patch.coupled())
-            {
-                sumWS[faceCells[faceI]] += (wP[faceI] - 0.5) * SfP[faceI];
-            }
-            sumMagS[faceCells[faceI]] += magSfP[faceI];
-        }
-    }
-
-    // weight asymmetry a of the cells, with the processor neighbour values
-    volScalarField a(
-        IOobject(
-            "weightAsymmetry",
-            mesh_.time().timeName(),
-            mesh_,
-            IOobject::NO_READ,
-            IOobject::NO_WRITE,
-            false),
-        mesh_,
-        dimensionedScalar("a", dimless, 0.0));
-    forAll(a, cellI)
-    {
-        a[cellI] = mag(sumWS[cellI]) / max(sumMagS[cellI], scalar(VSMALL));
-    }
-    a.correctBoundaryConditions();
-
-    // face coefficient max(max(a_P, a_N) - jst_w0_, 0), zero on non-coupled
-    // boundaries (no dissipation flux there)
-    tmp<surfaceScalarField> tepsW(
-        new surfaceScalarField(
-            IOobject(
-                "epsW",
-                mesh_.time().timeName(),
-                mesh_,
-                IOobject::NO_READ,
-                IOobject::NO_WRITE,
-                false),
-            mesh_,
-            dimensionedScalar("epsW", dimless, 0.0)));
-    surfaceScalarField& epsW = tepsW.ref();
-    forAll(owner, faceI)
-    {
-        epsW[faceI] =
-            max(max(a[owner[faceI]], a[neighbour[faceI]]) - jst_w0_, scalar(0));
-    }
-    forAll(mesh_.boundary(), patchI)
-    {
-        const fvPatch& patch = mesh_.boundary()[patchI];
-        if (patch.coupled())
-        {
-            const scalarField aN(a.boundaryField()[patchI].patchNeighbourField());
-            const labelUList& faceCells = patch.faceCells();
-            scalarField& epsWP = epsW.boundaryFieldRef()[patchI];
-            forAll(epsWP, faceI)
-            {
-                epsWP[faceI] =
-                    max(max(a[faceCells[faceI]], aN[faceI]) - jst_w0_, scalar(0));
-            }
-        }
-    }
-
-    return tepsW;
-}
-
 void DAResidualRhoJSTFoam::calcJSTFluxes()
 {
     /*
@@ -362,8 +241,8 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
         DANewtonKrylov (not in the AD modes, which do not use it):
         - central flux with the interpolation weights blended toward 0.5 by
           jst_zeta
-        - 2nd/4th order scalar dissipation with the selected shock sensor and
-          the weight dissipation, switched off on non-coupled boundaries
+        - 2nd/4th order scalar dissipation with the selected shock sensor,
+          switched off on non-coupled boundaries
         - low Mach number (Turkel) preconditioned dissipation if jst_zeta < 1
         - approximate residual R1 if frozenSensorPtr_ is set (ANK): frozen
           shock sensor and the 4th order dissipation lumped into the 2nd one
@@ -468,12 +347,10 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     // approximate (R1) fluxes for ANK
     const bool approxJST = (frozenSensorPtr_ != nullptr);
 
-    // shock sensor, frozen at the ANK base state for R1, and the weight
-    // dissipation
+    // shock sensor, frozen at the ANK base state for R1
     const surfaceScalarField sensor(
         "sensor",
         approxJST ? *frozenSensorPtr_ : calcJSTShockSensor()());
-    const surfaceScalarField epsW(calcJSTWeightDissipation());
 
     // undivided Laplacians d2W of the cells for the 4th order dissipation,
     // zero for R1 (no 4th order dissipation)
@@ -553,7 +430,7 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     forAll(owner, faceI)
     {
         calcJSTFaceFlux(
-            w[faceI], wC[faceI], Sf[faceI], magSf[faceI], Vf[faceI], cellSide(owner[faceI]), cellSide(neighbour[faceI]), sensor[faceI], epsW[faceI], lowMachFace(-1, faceI), phi_[faceI], phiUp_[faceI], phiEp_[faceI]);
+            w[faceI], wC[faceI], Sf[faceI], magSf[faceI], Vf[faceI], cellSide(owner[faceI]), cellSide(neighbour[faceI]), sensor[faceI], lowMachFace(-1, faceI), phi_[faceI], phiUp_[faceI], phiEp_[faceI]);
     }
 
     // boundary faces
@@ -585,7 +462,7 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
                 const JSTSide N {
                     rhoN[faceI], rhoUN[faceI], UN[faceI], pN[faceI], rhoHN[faceI], cN[faceI], d2RhoN[faceI], d2RhoUN[faceI], d2RhoHN[faceI]};
                 calcJSTFaceFlux(
-                    w.boundaryField()[patchI][faceI], wC.boundaryField()[patchI][faceI], SfP[faceI], magSf.boundaryField()[patchI][faceI], VfP[faceI], cellSide(faceCells[faceI]), N, sensor.boundaryField()[patchI][faceI], epsW.boundaryField()[patchI][faceI], lowMachFace(patchI, faceI), phiP[faceI], phiUpP[faceI], phiEpP[faceI]);
+                    w.boundaryField()[patchI][faceI], wC.boundaryField()[patchI][faceI], SfP[faceI], magSf.boundaryField()[patchI][faceI], VfP[faceI], cellSide(faceCells[faceI]), N, sensor.boundaryField()[patchI][faceI], lowMachFace(patchI, faceI), phiP[faceI], phiUpP[faceI], phiEpP[faceI]);
             }
         }
         else
@@ -624,7 +501,6 @@ void DAResidualRhoJSTFoam::calcJSTFaceFlux(
     const JSTSide& P,
     const JSTSide& N,
     const scalar& sensor,
-    const scalar& epsW,
     const LowMachFace& lowMachF,
     scalar& phi,
     vector& phiUp,
@@ -650,14 +526,14 @@ void DAResidualRhoJSTFoam::calcJSTFaceFlux(
         Sf, magSf: face area vector and its magnitude
         Vf: MRF frame volume flux (Omega x r) & Sf, zero outside the zones
         P, N: owner and neighbour side values
-        sensor, epsW: shock sensor and weight dissipation of the face
+        sensor: shock sensor of the face
         lowMachF: face values of the low Mach number preconditioner
 
     Output:
         phi, phiUp, phiEp: mass, momentum, and energy fluxes of the face
     */
 
-    localJacobian_.start(w, wC, Sf, magSf, Vf, sensor, epsW, lowMachF.gamma, lowMachF.c2, lowMachF.e0);
+    localJacobian_.start(w, wC, Sf, magSf, Vf, sensor, lowMachF.gamma, lowMachF.c2, lowMachF.e0);
     P.addInputs(localJacobian_);
     N.addInputs(localJacobian_);
 
@@ -667,9 +543,9 @@ void DAResidualRhoJSTFoam::calcJSTFaceFlux(
     const vector UF = w * P.U + wN * N.U;
     const scalar specRMagSf = (w * P.c + wN * N.c) * magSf + mag((UF & Sf) - Vf);
 
-    // JST dissipation coefficients plus the weight dissipation. R1 lumps
-    // the 4th order dissipation into the 2nd order one
-    scalar eps2 = jst_k2_ * sensor + epsW;
+    // JST dissipation coefficients. R1 lumps the 4th order dissipation into
+    // the 2nd order one
+    scalar eps2 = jst_k2_ * sensor;
     scalar eps4 = max(scalar(0), jst_k4_ - eps2);
     if (frozenSensorPtr_ != nullptr)
     {
@@ -1076,7 +952,7 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock)
         preconditioner of DANewtonKrylov and the adjoint, so update it
         together with calcResiduals when the flow equations change:
         - inviscid: central Euler flux Jacobian with the JST scalar
-          dissipation lumped to 2nd order, eps = jst_k2*sensor + epsW +
+          dissipation lumped to 2nd order, eps = jst_k2*sensor +
           jst_sigma*jst_k4 (the R_2 approximation of Yildirim et al. 2019),
           plus the low Mach number preconditioned dissipation if jst_zeta < 1
         - viscous: thin layer Jacobian of laplacian(muEff, U) and
@@ -1246,11 +1122,9 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock)
         }
     };
 
-    // JST dissipation coefficient with the lumped 4th order term, plus the
-    // weight dissipation of the residual
-    const surfaceScalarField epsW(this->calcJSTWeightDissipation());
-    auto dissCoeff = [&](scalar sensorf, scalar epsWf) {
-        return jst_k2 * sensorf + epsWf + jst_sigma * jst_k4;
+    // JST dissipation coefficient with the lumped 4th order term
+    auto dissCoeff = [&](scalar sensorf) {
+        return jst_k2 * sensorf + jst_sigma * jst_k4;
     };
 
     // --- interior faces
@@ -1265,7 +1139,7 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock)
 
         JacBlock dFdWP, dFdWN;
         faceJacobian(
-            wC[faceI], Sf[faceI], magSf[faceI], Vf[faceI], deltaCoeffs[faceI], dissCoeff(sensor[faceI], epsW[faceI]), sP, sN, dFdWP, dFdWN);
+            wC[faceI], Sf[faceI], magSf[faceI], Vf[faceI], deltaCoeffs[faceI], dissCoeff(sensor[faceI]), sP, sN, dFdWP, dFdWN);
 
         // F_f leaves P and enters N
         addBlock(P, P, -1, -1, sP, dFdWP, 1.0);
@@ -1307,7 +1181,6 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock)
             const scalarField CvN(Cv.boundaryField()[patchI].patchNeighbourField());
             const scalarField& dCoeffP = deltaCoeffs.boundaryField()[patchI];
             const scalarField& sensorP = sensor.boundaryField()[patchI];
-            const scalarField& epsWP = epsW.boundaryField()[patchI];
 
             // rotational cyclic: patchNeighbourField rotates the neighbour
             // vectors by Tc (forwardT), so the momentum columns of the
@@ -1327,7 +1200,7 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock)
 
                 JacBlock dFdWP, dFdWN;
                 faceJacobian(
-                    wC.boundaryField()[patchI][faceI], SfP[faceI], magSfP[faceI], Vf.boundaryField()[patchI][faceI], dCoeffP[faceI], dissCoeff(sensorP[faceI], epsWP[faceI]), sP, sN, dFdWP, dFdWN);
+                    wC.boundaryField()[patchI][faceI], SfP[faceI], magSfP[faceI], Vf.boundaryField()[patchI][faceI], dCoeffP[faceI], dissCoeff(sensorP[faceI]), sP, sN, dFdWP, dFdWN);
 
                 // neighbour block wrt the unrotated neighbour states, and the
                 // unrotated neighbour state for the adjoint dW/dW_prim

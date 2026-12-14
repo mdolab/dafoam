@@ -566,7 +566,6 @@ class DAOPTION(object):
         #     jst_k2: Increase to damp oscillations near shocks.
         #     jst_k4: Increase to damp high-frequency oscillations in smooth regions.
         #     jst_sigma: Increase for more damping in the approximate linear solves if GMRES struggles.
-        #     jst_w0: Lower to add damping if cell-to-cell oscillations appear where the mesh transitions from fine to coarse.
         #
         # Convergence controls
         #   ANK.maxIters, NK.maxIters: Raise the stage limit if the residual is still falling when the limit is reached.
@@ -640,7 +639,6 @@ class DAOPTION(object):
                 "jst_k2": 0.5,
                 "jst_k4": 0.02,
                 "jst_sigma": 6.0,
-                "jst_w0": 0.1,
             },
             "ANK": {
                 "maxIters": 200,

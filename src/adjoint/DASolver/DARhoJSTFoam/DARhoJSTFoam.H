@@ -15,7 +15,7 @@
           DANewtonKrylov (calcdRdWT with isPC = 1), so no coloring is needed
 
         Options: JST coefficients in rhoJST.jst_coeffs (jst_k2, jst_k4,
-        jst_sigma, jst_w0), stage options in rhoJST.ANK
+        jst_sigma), stage options in rhoJST.ANK
         and rhoJST.NK. NK is disabled by default.
 
         Unsteady (rhoJST.unsteady.active = True, primal only): dual time
