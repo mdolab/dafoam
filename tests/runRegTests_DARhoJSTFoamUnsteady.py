@@ -47,7 +47,11 @@ daOptions = {
         "shockSensor": "entropy",
         "jst_coeffs": {"jst_k2": 0.25, "jst_k4": 0.0156},
         # each time step: ANK until the residual drops 1e-5 relative to the initial residual of that step
-        "ANK": {"maxIters": 50, "relTol": 1e-5},
+        "NewtonKrylov": {
+            "ANK_maxIters": 50,
+            "NK_maxIters": 0,
+            "finalRelTol": 1e-5,
+        },
     },
     "primalInitCondition": {"U": UInf},
     "primalBC": {

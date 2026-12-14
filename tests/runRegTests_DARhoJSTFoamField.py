@@ -42,8 +42,12 @@ daOptions = {
         "MachRef": 0.15,
         "shockSensor": "pressure",
         "jst_coeffs": {"jst_k2": 0.5, "jst_k4": 0.02},
-        "ANK": {"maxIters": 300, "relTol": 1e-4},
-        "NK": {"active": True, "maxIters": 100, "relTol": 1e-12},
+        "NewtonKrylov": {
+            "ANK_maxIters": 300,
+            "ANK_exitTol": 1e-4,
+            "NK_maxIters": 100,
+            "finalRelTol": 1e-12,
+        },
     },
     "primalBC": {
         "U0": {"variable": "U", "patches": ["inlet"], "value": [U0, 0.0, 0.0]},

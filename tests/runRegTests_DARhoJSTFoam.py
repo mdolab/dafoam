@@ -41,9 +41,17 @@ daOptions = {
         # Use the original pressure sensor and dissipation coefficients for this airfoil.
         "shockSensor": "entropy",
         "jst_coeffs": {"jst_k2": 0.25, "jst_k4": 0.0156},
-        # Start ANK turbulence decoupled (flow update, then the SA model's own nuTilda solve), then coupled.
-        "ANK": {"maxIters": 300, "relTol": 1e-3, "turbDecoupledIters": 100},
-        "NK": {"active": True, "maxIters": 100, "relTol": 1e-13},
+        # Run all four modes: ANKD (flow update, then the SA model's own nuTilda solve), ANK, ANKE (exact
+        # Jacobian-vector products), then NK.
+        "NewtonKrylov": {
+            "ANKD_maxIters": 100,
+            "ANK_maxIters": 300,
+            "ANK_exitTol": 1e-3,
+            "ANKE_maxIters": 100,
+            "ANKE_exitTol": 1e-4,
+            "NK_maxIters": 100,
+            "finalRelTol": 1e-13,
+        },
     },
     "primalInitCondition": {"U": [U0, 0.0, 0.0]},
     "primalBC": {

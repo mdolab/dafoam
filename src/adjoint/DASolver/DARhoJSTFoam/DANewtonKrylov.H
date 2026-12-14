@@ -12,15 +12,20 @@
         computed by DAResidualRhoJSTFoam (flow) and DAModel (turbulence),
         i.e., exactly the residuals used by the adjoint.
 
-        ANK is fully coupled by default. With ANK.turbDecoupledIters > 0, ANK
-        starts turbulence decoupled (Yildirim et al. 2019, ADflow's decoupled
-        ANK): each iteration updates the flow variables with the turbulence
-        frozen (ANK step with its physicality check and line search), then the
-        turbulence variables with the flow frozen (the turbulence model's own
-        under-relaxed implicit solve, as in DARhoSimpleFoam). It switches to
-        the coupled ANK, one way, after turbDecoupledIters iterations or once
-        the relative residual is <= turbDecoupledTol. NK is always fully
-        coupled.
+        The solver runs four modes in order: ANKD, ANK, ANKE, and NK. A mode
+        ends at its maxIters or once the relative residual is <= its exitTol,
+        whichever comes first; maxIters 0 skips it. The solver stops in any
+        mode at finalRelTol or finalAbsTol.
+        ANKD is the turbulence decoupled ANK (Yildirim et al. 2019, ADflow's
+        decoupled ANK): each iteration updates the flow variables with the
+        turbulence frozen (ANK step with its physicality check and line
+        search), then the turbulence variables with the flow frozen (the
+        turbulence model's own under-relaxed implicit solve, as in
+        DARhoSimpleFoam). ANK is the coupled ANK with the Jacobian-vector
+        products of the approximate residual R_1. ANKE (ANK exact) is the
+        coupled ANK with the exact Jacobian-vector products of R_0, as in NK. NK is
+        always fully coupled, and it starts only if the previous mode ended
+        at its exitTol.
 
         Both ANK and NK solve pseudo-transient Newton updates
 
@@ -28,7 +33,7 @@
 
         with PETSc GMRES and a matrix-free (finite difference) Jacobian.
         R_m is the approximate residual R_1 (frozen sensor, lumped
-        dissipation) in ANK and the exact residual R_0 in NK. The
+        dissipation) in ANKD and ANK and the exact residual R_0 in ANKE and NK. The
         preconditioner is an approximate Jacobian: the flow blocks from
         DAResidualRhoJSTFoam::calcApproxJacobian (next to the residual, so
         an equation change only touches DAResidualRhoJSTFoam) and the
@@ -41,8 +46,8 @@
         (calcAdjointPCMat). So DARhoJSTFoam does not need the coloring-based
         dRdWTPC.
 
-        Options are read from the rhoJST DAOption: the ANK and NK
-        dicts, see readOptions for all options and their defaults.
+        Options are read from the rhoJST DAOption: the NewtonKrylov
+        dict, see readOptions for all options and their defaults.
 
         Unsteady (rhoJST.unsteady): dual time stepping. advanceTime stores the
         conservative states of the old time levels, and getResidualVec adds the
@@ -153,23 +158,26 @@ private:
     label pResPerVol_, UResPerVol_, TResPerVol_;
     labelList turbResPerVol_;
 
-    /// NK options, read from rhoJST.NK
+    /// solver options, read from rhoJST.NewtonKrylov
     const dictionary nkDict_;
+    /// maxIters and exitTol of the ANK modes: ANKD, ANK, ANKE
+    FixedList<label, 3> ankModeMaxIters_;
+    FixedList<scalar, 3> ankModeExitTol_;
     label nkMaxIters_;
-    scalar nkRelTol_;
-    scalar nkAbsTol_;
-    scalar nkCFL0_;
+    /// CFD convergence tolerances, used by all modes
+    scalar finalRelTol_;
+    scalar finalAbsTol_;
+    /// GMRES and PC options, used by all modes
+    KSPOptions kspOpts_;
+
+    /// NK only options
     scalar nkCFLMax_;
     label nkPCLag_;
-    KSPOptions nkKSP_;
 
-    /// ANK options, read from rhoJST.ANK
-    const dictionary ankDict_;
-    label ankMaxIters_;
-    scalar ankRelTol_;
+    /// ANK only options (ANKD, ANK, ANKE)
     scalar ankCFL0_;
     scalar ankCFLMin0_;
-    scalar ankCFLLimit_;
+    scalar ankCFLMax_;
     scalar ankCFLFactor_;
     scalar ankCFLExponent_;
     scalar ankCFLCutback_;
@@ -179,17 +187,10 @@ private:
     scalar ankPhysicalLSTolTurb_;
     scalar ankUnsteadyLSTol_;
     scalar ankPCUpdateTol_;
-    label ankJacobianLag_;
+    label ankPCLag_;
     scalar ankLinResMax_;
-    scalar ankSecondOrdSwitchTol_;
     scalar ankMachInf_;
     scalar ankCharTimeStepPhi_;
-    KSPOptions ankKSP_;
-    /// max number of turbulence decoupled ANK iterations (flow then turbulence updates) before the coupled ANK;
-    /// <= 0: coupled only
-    label ankTurbDecoupledIters_;
-    /// switch to the coupled ANK once the relative (total) residual is <= this
-    scalar ankTurbDecoupledTol_;
 
     /// if true (decoupled ANK flow update), getResidualVec sets the turbulence entries to zero
     bool turbFrozen_;
@@ -295,14 +296,8 @@ private:
     /// destroy the PETSc objects of solve() to free their memory
     void destroyPETScObjects();
 
-    /// read the ANK and NK options
+    /// read the NewtonKrylov options
     void readOptions();
-
-    /// read the GMRES and PC options from dict with the given defaults
-    KSPOptions readKSPOptions(
-        const dictionary& dict,
-        const label defaultMaxIters,
-        const label defaultFillLevel) const;
 
     /// compute the global cell and adjoint state indices of the neighbour cells on coupled patches
     void calcNbrIndices();
@@ -374,7 +369,7 @@ private:
         const scalar resNormOld,
         const scalar stepSize);
 
-    /// run the ANK iterations, return true if the final iterate is suitable for NK
+    /// run the ANKD, ANK, and ANKE iterations, return true if NK should start
     bool solveANK(const scalar resNormRef, label& iter, const bool warmStart);
 
     /// run the NK iterations
@@ -387,7 +382,8 @@ private:
         const scalar stepSize,
         const scalar linRes,
         const scalar linRelTol,
-        const scalar totalResNorm);
+        const scalar totalResNorm,
+        const bool updatePC = false);
 
 public:
     // Constructors

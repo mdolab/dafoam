@@ -51,8 +51,13 @@ daOptions = {
     "rhoJST": {
         "shockSensor": "entropy",
         "jst_coeffs": {"jst_k2": 0.25, "jst_k4": 0.04},
-        "ANK": {"maxIters": 300, "relTol": 1e-5, "turbDecoupledIters": 100},
-        "NK": {"active": True, "maxIters": 100, "relTol": 1e-12},
+        "NewtonKrylov": {
+            "ANKD_maxIters": 100,
+            "ANK_maxIters": 300,
+            "ANK_exitTol": 1e-5,
+            "NK_maxIters": 100,
+            "finalRelTol": 1e-12,
+        },
     },
     "primalBC": {
         "useWallFunction": True,

@@ -7,23 +7,23 @@
         Child class for DARhoJSTFoam: a steady, density-based, compressible
         RANS solver with the JST scheme.
 
-        - primal: run ANK first and optionally continue with NK. ANK and NK solve
-          the flow and turbulence equations fully coupled.
+        - primal: run the modes ANKD, ANK, ANKE, and NK in order. ANK, ANKE, and NK
+          solve the flow and turbulence equations fully coupled, ANKD decoupled.
         - adjoint: the standard DAFoam reverse-mode AD matrix-free adjoint
           with the primitive states U, p, T and the turbulence variables. The
           adjoint preconditioner is the approximate Jacobian of
           DANewtonKrylov (calcdRdWT with isPC = 1), so no coloring is needed
 
         Options: JST coefficients in rhoJST.jst_coeffs (jst_k2, jst_k4,
-        jst_sigma, jst_w0), stage options in rhoJST.ANK
-        and rhoJST.NK. NK is disabled by default.
+        jst_sigma), solver options in rhoJST.NewtonKrylov. ANKD and ANKE are
+        disabled by default.
 
         Unsteady (rhoJST.unsteady.active = True, primal only): dual time
         stepping. All time controls are in rhoJST.unsteady (deltaT, endTime,
         writeInterval in time steps), not in system/controlDict. Each time step
         converges the unsteady residuals (the steady residuals plus the second
         order backward time derivative, BDF1 at the first step) with ANK/NK,
-        with the ANK/NK relTol relative to the initial residual of that step.
+        with finalRelTol relative to the initial residual of that step.
         ddtSchemes must stay steadyState because DANewtonKrylov adds the time
         derivative itself.
 
