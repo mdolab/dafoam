@@ -346,6 +346,25 @@ void DANewtonKrylov::readOptions()
         Info << "Advanced NK controls:" << nl
              << "    NK_CFLMax " << nkCFLMax_ << ", NK_PCLag " << nkPCLag_ << endl;
     }
+
+    // warn if a turbulence variable has no equation relaxation factor in fvSolution: then
+    // fvMatrix::relax() does nothing, so the ANKD turbulence solve is not relaxed and the
+    // turbulence block of the ANK/ANKE/NK and adjoint preconditioners loses its diagonal dominance
+    forAll(turbNames_, idxI)
+    {
+        if (!mesh_.relaxEquation(turbNames_[idxI]))
+        {
+            Info << nl
+                 << "**************************************************************************" << nl
+                 << "WARNING: no equation relaxation factor for " << turbNames_[idxI] << " found in" << nl
+                 << "system/fvSolution relaxationFactors/equations! The ANKD turbulence solve" << nl
+                 << "is NOT relaxed and the turbulence preconditioner of ANKD/ANK/ANKE/NK and" << nl
+                 << "the adjoint is NOT made diagonally dominant. This may hurt convergence." << nl
+                 << "Add e.g. \"(nuTilda|k|omega)\" 0.7; to relaxationFactors/equations." << nl
+                 << "**************************************************************************" << nl
+                 << endl;
+        }
+    }
 }
 
 void DANewtonKrylov::calcNbrIndices()
