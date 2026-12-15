@@ -571,6 +571,7 @@ class DAOPTION(object):
         # exact: exact Jacobian-vector products, as in NK), and NK. A mode ends at its maxIters or once the residual relative to the first
         # cold-start residual is <= its exitTol, whichever comes first. maxIters 0 skips a mode. The last mode that runs
         # ignores its exitTol and runs to finalRelTol. By default, ANK runs to 1e-4, then NK to finalRelTol.
+        # Steady runs do not use the time controls in system/controlDict.
         #
         # Mode controls
         #   ANKD_maxIters, ANKD_exitTol: Set ANKD_maxIters > 0 if ANK stalls at the start (e.g., the turbulence
