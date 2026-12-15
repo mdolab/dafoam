@@ -81,6 +81,19 @@ void DARhoJSTFoam::initSolver()
         runTime.setDeltaT(deltaT);
         runTime.setEndTime(endTime);
     }
+    else
+    {
+        // steady: the time index is the nonlinear iteration index, and the end time is the total maxIters
+        // of all NewtonKrylov modes, not from system/controlDict
+        const dictionary& nkDict = rhoJST.subDict("NewtonKrylov");
+        label maxIters = 0;
+        for (const word& mode : {"ANKD", "ANK", "ANKE", "NK"})
+        {
+            maxIters += nkDict.get<label>(mode + "_maxIters");
+        }
+        runTime.setDeltaT(1.0);
+        runTime.setEndTime(max(maxIters, 1));
+    }
 
 #include "createFieldsRhoJST.H"
 
@@ -219,13 +232,6 @@ label DARhoJSTFoam::solvePrimal()
     // final functions and solution at the time of the last iteration (at
     // least 1, so that the function value list is not empty)
     const label finalIndex = max(nIters, 1);
-    if (finalIndex > nSteps)
-    {
-        FatalErrorIn("DARhoJSTFoam::solvePrimal")
-            << "The number of nonlinear iterations " << finalIndex
-            << " is larger than endTime/deltaT " << nSteps
-            << " in system/controlDict! Increase endTime." << abort(FatalError);
-    }
     runTime.setTime(scalar(finalIndex), finalIndex);
     Info << "Final functions:" << endl;
     this->calcAllFunctions(1);
