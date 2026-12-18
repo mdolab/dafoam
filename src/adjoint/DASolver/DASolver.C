@@ -9,6 +9,8 @@
 #include "DASolver.H"
 #include "functionObject.H"
 #include "wordReList.H"
+#include "wallPolyPatch.H"
+#include "fixedValueFvPatchFields.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 // initialize the static variable, which will be used in forward mode AD
@@ -3726,12 +3728,13 @@ void DASolver::potentialFlowInit()
         does not start from a uniform field. This avoids the violent startup transient that can
         push cells near junctions onto the primalVarBounds. Everything is hard-coded here, so no
         fvSchemes/fvSolution/0 entries are needed:
-        - Phi is zeroGradient wherever U is not zeroGradient (walls and farfield, so the boundary
-          flux comes from U), fixedValue 0 where U is zeroGradient (outlets), and keeps constraint
-          patch types (symmetry, processor, etc.). If no patch fixes Phi, cell 0 is the reference.
+        - Phi is zeroGradient on walls and where U prescribes the velocity (fixedValue-type U,
+          e.g., velocity inlets), so the boundary flux comes from U. On every other open patch
+          (farfield, outlets, pressure inlets) Phi is fixedValue 0, so the boundary flux adjusts.
+          Constraint patch types (symmetry, processor, etc.) are kept. If no patch fixes Phi
+          (closed domain), cell 0 is the reference.
         - |U| is capped at UMax (magnitude, direction kept) to remove corner singularities.
-        - Skipped (initial field kept) if there is no U field or if no patch fixes Phi and the
-          boundary fluxes do not balance (e.g., pressure-driven inlets).
+        - Skipped (initial field kept) only if there is no U field.
     */
 
     const dictionary& potDict = daOptionPtr_->getAllOptions().subDict("potentialFlowInit");
@@ -3757,10 +3760,12 @@ void DASolver::potentialFlowInit()
         {
             PhiTypes[patchI] = patchType;
         }
-        else if (U.boundaryField()[patchI].type() == "zeroGradient")
+        else if (!isA<wallPolyPatch>(mesh.boundaryMesh()[patchI])
+                 && !isA<fixedValueFvPatchVectorField>(U.boundaryField()[patchI]))
         {
             PhiTypes[patchI] = "fixedValue";
         }
+        Info << "Potential flow Phi BC: " << mesh.boundaryMesh()[patchI].name() << " -> " << PhiTypes[patchI] << endl;
     }
 
     volScalarField Phi(
@@ -3776,33 +3781,9 @@ void DASolver::potentialFlowInit()
     refDict.add("PhiRefValue", 0.0);
     label PhiRefCell = 0;
     scalar PhiRefValue = 0.0;
-    bool needRef = setRefCell(Phi, refDict, PhiRefCell, PhiRefValue);
+    setRefCell(Phi, refDict, PhiRefCell, PhiRefValue);
 
     surfaceScalarField phiPot("phiPot", linearInterpolate(U) & mesh.Sf());
-
-    // if no patch fixes Phi, the boundary fluxes must balance, otherwise the Phi equation has no
-    // solution (e.g., pressure-driven inlets). Skip and keep the initial field in that case
-    if (needRef)
-    {
-        scalar netFlux = 0.0;
-        scalar absFlux = 0.0;
-        forAll(phiPot.boundaryField(), patchI)
-        {
-            if (!phiPot.boundaryField()[patchI].coupled())
-            {
-                netFlux += sum(phiPot.boundaryField()[patchI]);
-                absFlux += sum(mag(phiPot.boundaryField()[patchI]));
-            }
-        }
-        reduce(netFlux, sumOp<scalar>());
-        reduce(absFlux, sumOp<scalar>());
-        if (mag(netFlux) > 1e-3 * absFlux)
-        {
-            Info << "Potential flow initialization skipped: boundary fluxes do not balance (net "
-                 << netFlux << ", total " << absFlux << ")" << endl;
-            return;
-        }
-    }
 
     dictionary solverDict;
     solverDict.add("solver", "GAMG");
