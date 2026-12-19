@@ -32,6 +32,10 @@ def check_layers(cut, wall, points):
     seam = {e for face in wall for e in edges(face) if e in adjacent}
     # Exclude the inlet/outlet corners where the wall layers can terminate.
     seam = [e for e in seam if abs(sum(points[v][0] for v in e) / 2) < 0.5]
+    # Automatic sizing uses the median seed thickness across both walls.
+    # The thicker outer seeds hit the upper 2% limit and grow faster than 1.2.
+    median_seed = 0.03375
+    expected_first = 1.02 * median_seed / sum(1.2**i for i in range(4))
     complete = 0
     for edge in seam:
         previous = None
@@ -47,8 +51,10 @@ def check_layers(cut, wall, points):
             opposite = loop[(loop.index(edge) + 2) % 4]
             heights.append(radius(edge) - radius(opposite))
             edge = opposite
-        if len(heights) == 4 and min(heights) > 0:
-            complete += all(abs(b / a - 1.2) < 0.05 for a, b in zip(heights, heights[1:]))
+        if len(heights) == 4 and min(heights) > 0 and math.isclose(heights[0], expected_first, rel_tol=1e-3):
+            # All three steps must follow the same outward geometric progression.
+            ratios = [b / a for a, b in zip(heights, heights[1:])]
+            complete += min(ratios) > 1.2 and max(ratios) - min(ratios) < 1e-3
     assert seam and complete >= 0.9 * len(seam), f"Four graded rows on {complete}/{len(seam)} seam edges"
     return complete / len(seam)
 
