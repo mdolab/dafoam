@@ -101,7 +101,7 @@ DASpalartAllmarasFv3::DASpalartAllmarasFv3(
               IOobject::NO_WRITE),
           nuTilda_),
       pseudoNuTildaEqn_(fvm::div(phi_, pseudoNuTilda_, "div(phi,nuTilda)")),
-      y_(mesh.thisDb().lookupObject<volScalarField>("yWall")),
+      y_(wallDist::New(mesh).y()),
       betaFINuTilda_(
           IOobject(
               "betaFINuTilda",

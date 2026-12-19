@@ -95,7 +95,7 @@ DASpalartAllmarasNEG::DASpalartAllmarasNEG(
           mesh,
           dimensionedScalar("nuTildaRes", dimensionSet(0, 0, 0, 0, 0, 0, 0), 0.0),
           zeroGradientFvPatchField<scalar>::typeName),
-      y_(mesh.thisDb().lookupObject<volScalarField>("yWall")),
+      y_(wallDist::New(mesh).y()),
       betaFINuTilda_(
           IOobject(
               "betaFINuTilda",
