@@ -456,9 +456,10 @@ class DAOPTION(object):
         ## constrainHbyA back to the primal and adjoint solvers.
         self.useConstrainHbyA = True
 
-        ## force to use meshWaveFrozen in fvSchemes->wallDist->method, regardless what is actually
-        ## set in fvSchemes. meshWaveFrozen improves the parallel adjoint accuracy.
-        self.forceMeshWaveFrozen = True
+        ## Freeze the initial wall distance during mesh perturbations for parallel adjoints.
+        ## At startup, replace meshWave with meshWaveFrozen and Poisson with PoissonFrozen.
+        ## Set False to use the method specified in fvSchemes without substitution.
+        self.wallDistanceFrozen = True
 
         ## whether to use the ddtCorr term for unsteady solvers. We notice that adding this term
         ## will degrade the adjoint accuracy, so it is set to false by default.
@@ -1636,6 +1637,11 @@ class PYDAFOAM(object):
             self.options[key] = self.defaultOptions[key]
         # now set options to self.options
         for key in options:
+            # Accept the old input key unless the case explicitly sets the new option.
+            if key == "forceMeshWaveFrozen":
+                if "wallDistanceFrozen" not in options:
+                    self._initOption("wallDistanceFrozen", options[key])
+                continue
             self._initOption(key, options[key])
 
         return

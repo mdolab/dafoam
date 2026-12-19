@@ -138,6 +138,7 @@ DAMisc/MRFDF/MRFZoneDF.C
 DAMisc/MRFDF/MRFZoneListDF.C
 DAMisc/MRFDF/IOMRFZoneListDF.C
 DAMisc/meshWaveFrozen/meshWaveFrozenPatchDistMethod.C
+DAMisc/PoissonFrozen/PoissonFrozenPatchDistMethod.C
 DAMisc/pimpleControlDF/pimpleControlDF.C
 DAMisc/tractionDisplacement/tractionDisplacementFvPatchVectorField.C
 DAMisc/alphatWallFunctionIncomp/alphatWallFunctionIncompFvPatchScalarField.C

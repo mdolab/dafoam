@@ -72,8 +72,8 @@ DASolver::DASolver(
 
     daOptionPtr_.reset(new DAOption(meshPtr_(), pyOptions_));
 
-    // force to use meshWaveFrozen for wallDist->method, regardless what is actually set in fvSchemes
-    this->forceMeshWaveFrozen();
+    // Select the wall-distance method before the turbulence model initializes.
+    this->freezeWallDistance();
 
     // if the dynamic mesh is used, set moving to true here
     dictionary allOptions = daOptionPtr_->getAllOptions();
@@ -4731,16 +4731,14 @@ void DASolver::updateInputFieldUnsteady()
     }
 }
 
-void DASolver::forceMeshWaveFrozen()
+void DASolver::freezeWallDistance()
 {
     /*
     Description:
-        replace meshWave with meshWaveFrozen for wallDist->method, regardless what is actually set in fvSchemes
+        Select the frozen variant of meshWave or Poisson in memory for adjoint mesh perturbations.
     */
 
-    label forceMeshWaveFrozen = daOptionPtr_->getAllOptions().getLabel("forceMeshWaveFrozen");
-
-    if (!forceMeshWaveFrozen)
+    if (!daOptionPtr_->getAllOptions().getLabel("wallDistanceFrozen"))
     {
         return;
     }
@@ -4757,18 +4755,19 @@ void DASolver::forceMeshWaveFrozen()
         wallDistDict = fvSchemes.subDict("wallDist");
     }
 
-    // Read current method (default empty)
+    // Preserve the meshWave default when no method is specified.
     word method("meshWave");
     if (wallDistDict.found("method"))
     {
         method = word(wallDistDict.lookup("method"));
     }
 
-    // If user asked for meshWave, silently upgrade to meshWaveFrozen
-    if (method == "meshWave")
+    // Leave explicitly frozen and unrelated methods unchanged.
+    if (method == "meshWave" || method == "Poisson")
     {
-        Info << "Replacing wallDist.method meshWave -> meshWaveFrozen" << nl;
-        wallDistDict.set("method", word("meshWaveFrozen"));
+        const word frozenMethod(method + "Frozen");
+        Info << "Replacing wallDist.method " << method << " -> " << frozenMethod << nl;
+        wallDistDict.set("method", frozenMethod);
         // write back to fvSchemes in-memory dictionary
         if (fvSchemes.found("wallDist"))
         {
@@ -4779,7 +4778,6 @@ void DASolver::forceMeshWaveFrozen()
             fvSchemes.add("wallDist", wallDistDict);
         }
     }
-    // else: leave meshWaveFrozen or any other method untouched
 }
 
 void DASolver::getOFFieldGlobal(
