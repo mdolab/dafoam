@@ -3788,6 +3788,8 @@ void DASolver::potentialFlowInit()
     scalar PhiRefValue = 0.0;
     setRefCell(Phi, refDict, PhiRefCell, PhiRefValue);
 
+    // primalInitCondition sets only the cell values, so update the processor patch values of U
+    U.correctBoundaryConditions();
     surfaceScalarField phiPot("phiPot", linearInterpolate(U) & mesh.Sf());
 
     dictionary solverDict;
@@ -3834,6 +3836,15 @@ void DASolver::potentialFlowInit()
 
     Info << "Potential flow initialization: " << nCapped << " cells capped to |U| = " << UMax << endl;
 
+    // write the potential-flow fields to the current time folder (e.g., 0) for inspection
+    // U is written as UPotential so the original U file is not overwritten
+    const label writeFields = potDict.getLabel("writeFields");
+    if (writeFields)
+    {
+        volScalarField("PhiPotential", Phi).write();
+        volVectorField("UPotential", U).write();
+    }
+
     // Estimate the isentropic change from the initial state using the capped velocity.
     if (compressible)
     {
@@ -3849,6 +3860,12 @@ void DASolver::potentialFlowInit()
             // Limit cooling near velocity singularities relative to the local initial temperature.
             T[cellI] = max(T0 + dT, 0.5 * T0);
             p[cellI] *= pow(T[cellI] / T0, gamma[cellI] / (gamma[cellI] - 1.0));
+        }
+
+        if (writeFields)
+        {
+            volScalarField("pPotential", p).write();
+            volScalarField("TPotential", T).write();
         }
 
         // Refresh density and energy before constructing the mass flux.

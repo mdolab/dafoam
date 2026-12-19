@@ -119,10 +119,11 @@ class DAOPTION(object):
         ## from fluidThermo), one isentropic correction estimates T and p from the change in each cell's
         ## speed after capping. T stays above or equal to half its initial value. The initializer then
         ## updates rho and energy before computing mass flux. The primal solver resolves any remaining
-        ## mass imbalance.
+        ## mass imbalance. writeFields: write PhiPotential, UPotential, pPotential, and TPotential
+        ## to the start time folder for inspection.
         ## Example
         ## "potentialFlowInit": {"active": True, "UMax": 1.5 * U0}
-        self.potentialFlowInit = {"active": False, "UMax": 1e16, "nNonOrthCorr": 20}
+        self.potentialFlowInit = {"active": False, "UMax": 1e16, "nNonOrthCorr": 20, "writeFields": False}
 
         ## State normalization for dRdWT computation. Typically, we set far field value for each state
         ## variable. NOTE: If you forget to set normalization value for a state variable, the adjoint
