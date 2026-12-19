@@ -44,11 +44,9 @@ Description
 namespace Foam
 {
 // Estimate the first height before extrusion from local refinement and patch settings.
-scalar estimateFirstLayer(const fvMesh&, const layerParameters&, const labelList& levels,
-                          scalar baseSize, const prismLimits&);
+scalar estimateFirstLayer(const fvMesh&, const layerParameters&, const labelList& levels, scalar baseSize, const prismLimits&);
 
 // Replace the seed mesh with the validated wall-contact subdivision.
-void subdividePrisms(autoPtr<fvMesh>&, const layerParameters&, const dictionary& quality,
-                     prismLimits limits);
+void subdividePrisms(autoPtr<fvMesh>&, const layerParameters&, const dictionary& quality, prismLimits limits);
 }
 #endif

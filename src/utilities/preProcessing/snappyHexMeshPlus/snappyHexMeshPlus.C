@@ -694,7 +694,8 @@ void writeMesh(
 // original anchors. Leave arbitrary polyhedra for the final diagnostic.
 static void refineComplexCells(meshRefinement& refiner, label faceLimit, label cellBudget)
 {
-    if (faceLimit == labelMax || faceLimit < 6) return;
+    if (faceLimit == labelMax || faceLimit < 6)
+        return;
     const auto& mesh = refiner.mesh();
     const auto& cutter = refiner.meshCutter();
     const label finest = gMax(cutter.cellLevel());
@@ -705,11 +706,13 @@ static void refineComplexCells(meshRefinement& refiner, label faceLimit, label c
         forAll(mesh.cells(), c)
         {
             const label level = cutter.cellLevel()[c];
-            if (mesh.cells()[c].size() <= faceLimit || level >= finest) continue;
+            if (mesh.cells()[c].size() <= faceLimit || level >= finest)
+                continue;
             label anchors = 0;
             for (const label p : mesh.cellPoints()[c])
                 anchors += cutter.pointLevel()[p] <= level;
-            if (anchors != 8) continue;
+            if (anchors != 8)
+                continue;
             // Snappy may already have merged boundary faces. Only original
             // hex sides (four anchors) and quarter sides (one) can be split.
             bool regular = true;
@@ -717,17 +720,21 @@ static void refineComplexCells(meshRefinement& refiner, label faceLimit, label c
             for (const label f : mesh.cells()[c])
             {
                 label corners = 0;
-                for (const label p : mesh.faces()[f]) corners += cutter.pointLevel()[p] <= level;
+                for (const label p : mesh.faces()[f])
+                    corners += cutter.pointLevel()[p] <= level;
                 quarters += corners == 1;
                 sides += corners == 4;
                 regular &= corners == 1 || corners == 4;
             }
-            if (regular && quarters + 4*sides == 24) marked.append(c);
+            if (regular && quarters + 4 * sides == 24)
+                marked.append(c);
         }
-        if (!returnReduce(marked.size(), sumOp<label>())) break;
+        if (!returnReduce(marked.size(), sumOp<label>()))
+            break;
         const auto selected = cutter.consistentRefinement(marked, false);
         const label total = returnReduce(selected.size(), sumOp<label>());
-        if (!total || total > (cellBudget - returnReduce(mesh.nCells(), sumOp<label>()))/7) break;
+        if (!total || total > (cellBudget - returnReduce(mesh.nCells(), sumOp<label>())) / 7)
+            break;
         refiner.refine(selected);
     }
 }
@@ -1779,8 +1786,7 @@ int main(int argc, char* argv[])
             {
                 // Run the layer driver's normal cleanup before reconstruction
                 // so extrusion cannot merge the new path diagonals again.
-                if (wantLayers && (curvatureControls->getOrDefault<bool>("reconstruct", false)
-                                   || curvatureControls->getOrDefault<scalar>("maxWarpToFirstLayerRatio", 0) > 0)
+                if (wantLayers && (curvatureControls->getOrDefault<bool>("reconstruct", false) || curvatureControls->getOrDefault<scalar>("maxWarpToFirstLayerRatio", 0) > 0)
                     && (mergeType == meshRefinement::FaceMergeType::GEOMETRIC
                         || mergeType == meshRefinement::FaceMergeType::IGNOREPATCH))
                 {
@@ -1964,8 +1970,7 @@ int main(int argc, char* argv[])
         dictionary quality(layerQuality);
         quality.merge(subdivision->subOrEmptyDict("meshQualityControls"));
         const layerParameters params(layerDict, mesh.boundaryMesh(), false);
-        auto trial = autoPtr<fvMesh>::New(IOobject(mesh.name(), runTime.timeName(), runTime,
-            IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER));
+        auto trial = autoPtr<fvMesh>::New(IOobject(mesh.name(), runTime.timeName(), runTime, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER));
         subdividePrisms(trial, params, quality, limits);
         timing.finishStage("Wall contact subdivision");
 

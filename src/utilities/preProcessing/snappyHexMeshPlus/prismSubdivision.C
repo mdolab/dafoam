@@ -147,8 +147,7 @@ scalarField sortedDistances(const scalarField& local)
 
 // Report all selected wall faces once. Coverage is diagnostic only.
 // Keep face samples and area fractions separate when polygons are split.
-void reportFinalMesh(const fvMesh& mesh, const labelUList& walls, const boolList& complete,
-                          label target, const prismLimits& limits)
+void reportFinalMesh(const fvMesh& mesh, const labelUList& walls, const boolList& complete, label target, const prismLimits& limits)
 {
     scalarField local(walls.size());
     label full = 0;
@@ -165,7 +164,8 @@ void reportFinalMesh(const fvMesh& mesh, const labelUList& walls, const boolList
         local[w] = wallDistance(mesh, walls[w]);
     }
     const auto all = sortedDistances(local);
-    if (all.empty()) return;
+    if (all.empty())
+        return;
     reduce(full, sumOp<label>());
     reduce(area, sumOp<scalar>());
     reduce(coveredArea, sumOp<scalar>());
@@ -519,30 +519,28 @@ void balanceColumns(const fvMesh& mesh, List<CutMask>& cuts, const labelList& ki
 }
 
 // Before extrusion, approximate the requested seed height per snapped face.
-scalar Foam::estimateFirstLayer(const fvMesh& mesh, const layerParameters& params,
-                                const labelList& levels, scalar baseSize, const prismLimits& limits)
+scalar Foam::estimateFirstLayer(const fvMesh& mesh, const layerParameters& params, const labelList& levels, scalar baseSize, const prismLimits& limits)
 {
-    if (limits.firstLayerThickness > 0) return limits.firstLayerThickness;
+    if (limits.firstLayerThickness > 0)
+        return limits.firstLayerThickness;
     DynamicList<scalar> samples;
     forAll(params.numLayers(), p)
     {
-        if (params.numLayers()[p] <= 0) continue;
-        const scalar depth = layerParameters::layerThickness
-        (
-            params.layerModels()[p], 1, params.firstLayerThickness()[p],
-            params.finalLayerThickness()[p], params.thickness()[p], params.expansionRatio()[p]
-        );
+        if (params.numLayers()[p] <= 0)
+            continue;
+        const scalar depth = layerParameters::layerThickness(
+            params.layerModels()[p], 1, params.firstLayerThickness()[p], params.finalLayerThickness()[p], params.thickness()[p], params.expansionRatio()[p]);
         for (label c : mesh.boundaryMesh()[p].faceCells())
         {
             const scalar h = params.relativeSizes()[p] ? depth * std::ldexp(baseSize, -levels[c]) : depth;
-            if (h > 0) samples.append(h);
+            if (h > 0)
+                samples.append(h);
         }
     }
     return medianThickness(samples) / stackFactor(limits.target, limits.growth);
 }
 
-void Foam::subdividePrisms(autoPtr<fvMesh>& working, const layerParameters& params,
-                           const dictionary& quality, prismLimits limits)
+void Foam::subdividePrisms(autoPtr<fvMesh>& working, const layerParameters& params, const dictionary& quality, prismLimits limits)
 {
     const label target = limits.target;
     const scalar growth = limits.growth;
@@ -553,7 +551,8 @@ void Foam::subdividePrisms(autoPtr<fvMesh>& working, const layerParameters& para
     forAll(params.numLayers(), patchi)
     {
         const label depth = params.numLayers()[patchi];
-        if (depth <= 0) continue;
+        if (depth <= 0)
+            continue;
         if (depth != 1)
             FatalErrorInFunction << "Subdivision requires one seed layer per selected patch" << exit(FatalError);
         const auto& patch = seed.boundaryMesh()[patchi];
@@ -567,11 +566,8 @@ void Foam::subdividePrisms(autoPtr<fvMesh>& working, const layerParameters& para
     // must not pull the global reference towards zero.
     DynamicList<scalar> depths;
     {
-        const volScalarField thickness(IOobject("thickness", seed.time().timeName(), seed,
-            IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER), seed);
-        forAll(params.numLayers(), p) if (params.numLayers()[p] > 0)
-            for (scalar h : thickness.boundaryField()[p])
-                if (h > 0) depths.append(h);
+        const volScalarField thickness(IOobject("thickness", seed.time().timeName(), seed, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER), seed);
+        forAll(params.numLayers(), p) if (params.numLayers()[p] > 0) for (scalar h : thickness.boundaryField()[p]) if (h > 0) depths.append(h);
     }
     const scalar median = medianThickness(depths);
     const scalar automatic = median / stackFactor(target, growth);
@@ -583,8 +579,8 @@ void Foam::subdividePrisms(autoPtr<fvMesh>& working, const layerParameters& para
     const scalar high = min(5 * automatic, median / stackFactor(target, growth >= 1 ? max(1.0, 0.5 * growth) : 0.5 * growth));
     if (!(automatic > 0 && std::isfinite(automatic)) || (manual && (height < low || height > high)))
         FatalErrorInFunction << "Invalid firstLayerThickness " << height << " m for " << target
-            << " layers at growthRatio " << growth << ". Expected [" << low << ", " << high
-            << "] m or a negative value for automatic sizing (" << automatic << " m)." << exit(FatalError);
+                             << " layers at growthRatio " << growth << ". Expected [" << low << ", " << high
+                             << "] m or a negative value for automatic sizing (" << automatic << " m)." << exit(FatalError);
     limits.reference = 0.5 * height;
     Info << nl << "Prism subdivision:" << nl
          << "    target layers                " << target << nl
@@ -757,7 +753,8 @@ void Foam::subdividePrisms(autoPtr<fvMesh>& working, const layerParameters& para
         }
         reduce(total, sumOp<label>());
         reduce(uncut, sumOp<label>());
-        Info << (k == 2 ? "    face     " : k == 1 ? "    edge     " : "    point    ")
+        Info << (k == 2 ? "    face     " : k == 1 ? "    edge     "
+                                                   : "    point    ")
              << uncut << '/' << total << endl;
     }
     fvMesh& result = working();
@@ -800,5 +797,6 @@ void Foam::subdividePrisms(autoPtr<fvMesh>& working, const layerParameters& para
              << "    samples    " << nr << endl;
     reportFinalMesh(result, walls, full, target, limits);
     result.setInstance(instance);
-    if (!result.write()) FatalErrorInFunction << "Mesh write failed" << exit(FatalError);
+    if (!result.write())
+        FatalErrorInFunction << "Mesh write failed" << exit(FatalError);
 }

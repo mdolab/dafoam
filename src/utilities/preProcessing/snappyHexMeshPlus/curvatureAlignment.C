@@ -756,8 +756,7 @@ void triangulateWalls(meshRefinement& refiner, const searchableSurfaces& geometr
         }
     }
     // Count original polygons once, excluding all rejected trial splits.
-    auto report = [&](label accepted, label extra)
-    {
+    auto report = [&](label accepted, label extra) {
         Pstream::listCombineReduce(warped, plusEqOp<label>());
         if (accepted)
             Pstream::listCombineReduce(split, plusEqOp<label>());
@@ -766,10 +765,10 @@ void triangulateWalls(meshRefinement& refiner, const searchableSurfaces& geometr
 
         Info << "Warped wall polygons:" << nl
              << "    Vertices    Warped    Triangulated" << nl;
-        forAll(warped, n)
-            if (warped[n])
-                Info << "    " << setw(12) << (n == 8 ? word("8+") : Foam::name(n))
-                     << setw(10) << warped[n] << split[n] << nl;
+        forAll(warped, n) if (warped[n])
+                Info
+            << "    " << setw(12) << (n == 8 ? word("8+") : Foam::name(n))
+            << setw(10) << warped[n] << split[n] << nl;
         Info << "    Total       " << setw(10) << sum(warped) << accepted << nl
              << "    Triangles created: " << accepted + extra << endl;
     };

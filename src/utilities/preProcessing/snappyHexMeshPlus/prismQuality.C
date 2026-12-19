@@ -69,10 +69,10 @@ prismLimits::prismLimits(const dictionary& dict)
     minDistanceRatio = dict.getOrDefault<scalar>("minWallDistanceRatio", 0);
     maxDistanceRatio = dict.getOrDefault<scalar>("maxWallDistanceRatio", GREAT);
     if (!(volumeRatio >= 1 && std::isfinite(volumeRatio) && faces >= 4 && maxBatchRetries >= 0
-        && minDistanceRatio >= 0 && minDistanceRatio <= 1 && maxDistanceRatio >= 1
-        && std::isfinite(maxDistanceRatio)))
+          && minDistanceRatio >= 0 && minDistanceRatio <= 1 && maxDistanceRatio >= 1
+          && std::isfinite(maxDistanceRatio)))
         FatalIOErrorInFunction(dict) << "Invalid prism limits: require volume ratio >= 1, faces >= 4, "
-            << "nonnegative maxRetries and distance ratios bracketing the target" << exit(FatalIOError);
+                                     << "nonnegative maxRetries and distance ratios bracketing the target" << exit(FatalIOError);
 }
 
 scalar wallDistance(const fvMesh& mesh, label f)
@@ -90,8 +90,10 @@ boolList smallNeighbours(const fvMesh& mesh, scalar limit)
     for (label f = 0; f < mesh.nInternalFaces(); ++f)
     {
         const label a = mesh.faceOwner()[f], b = mesh.faceNeighbour()[f];
-        if (v[a] > limit * v[b]) small[b] = true;
-        if (v[b] > limit * v[a]) small[a] = true;
+        if (v[a] > limit * v[b])
+            small[b] = true;
+        if (v[b] > limit * v[a])
+            small[a] = true;
     }
     // Each rank marks only its own smaller cells.
     const auto remote = outsideVolumes(mesh);
@@ -100,7 +102,8 @@ boolList smallNeighbours(const fvMesh& mesh, scalar limit)
             forAll(patch, j)
             {
                 const label f = patch.start() + j, c = mesh.faceOwner()[f];
-                if (remote[f - mesh.nInternalFaces()] > limit * v[c]) small[c] = true;
+                if (remote[f - mesh.nInternalFaces()] > limit * v[c])
+                    small[c] = true;
             }
     return small;
 }
@@ -108,7 +111,8 @@ boolList smallNeighbours(const fvMesh& mesh, scalar limit)
 // Report the remaining defects separately from the standard checkMesh tests.
 void prismLimits::report(const fvMesh& mesh, const labelUList& walls, scalar peakRatio) const
 {
-    if (volumeRatio == GREAT && faces == labelMax && !reference) return;
+    if (volumeRatio == GREAT && faces == labelMax && !reference)
+        return;
     label complex = 0, near = 0, far = 0;
     if (faces < labelMax)
         for (const cell& c : mesh.cells())
@@ -127,8 +131,10 @@ void prismLimits::report(const fvMesh& mesh, const labelUList& walls, scalar pea
     if (reference && (minDistanceRatio > 0 || maxDistanceRatio < GREAT))
     {
         Info << nl << "Wall distance (m) outside configured bounds (wall faces):";
-        if (minDistanceRatio > 0) Info << nl << "    below " << minimum() << ": " << near;
-        if (maxDistanceRatio < GREAT) Info << nl << "    above " << maximum() << ": " << far;
+        if (minDistanceRatio > 0)
+            Info << nl << "    below " << minimum() << ": " << near;
+        if (maxDistanceRatio < GREAT)
+            Info << nl << "    above " << maximum() << ": " << far;
         Info << endl;
     }
     if (peakRatio > volumeRatio || complex || near || far)
@@ -212,7 +218,9 @@ scalar reportMeshStatistics(const fvMesh& mesh, const char* stage, bool detailed
     reduce(minCos, minOp<scalar>());
     reduce(sumCos, sumOp<scalar>());
     reduce(highAngles, sumOp<label>());
-    auto degrees = [](scalar cosine) { return radToDeg(Foam::acos(clamp(cosine, scalar(-1), scalar(1)))); };
+    auto degrees = [](scalar cosine) {
+        return radToDeg(Foam::acos(clamp(cosine, scalar(-1), scalar(1))));
+    };
     if (pairs)
         Info << nl << "Non-orthogonality (degrees):" << nl
              << "    max               " << degrees(minCos) << nl
@@ -226,7 +234,8 @@ scalar reportMeshStatistics(const fvMesh& mesh, const char* stage, bool detailed
          << "    min      " << minVolume << nl
          << "    max      " << gMax(volumes) << nl
          << "    total    " << gSum(volumes) << nl << nl;
-    if (minVolume <= VSMALL) mesh.checkCellVolumes(true);
+    if (minVolume <= VSMALL)
+        mesh.checkCellVolumes(true);
     mesh.checkFaceSkewness(true);
     Info << nl << "Adjacent cell volume ratio " << stage << ":" << nl
          << "    max         " << global << nl
@@ -251,13 +260,14 @@ scalar reportMeshStatistics(const fvMesh& mesh, const char* stage, bool detailed
         ++counts[c.size()];
     Pstream::listCombineReduce(counts, plusEqOp<label>());
     scalar sum = 0;
-    if (detailed) Info << "Faces per cell    cell count" << nl;
-    forAll(counts, n)
-        if (counts[n])
-        {
-            sum += scalar(n) * counts[n];
-            if (detailed) Info << n << tab << counts[n] << nl;
-        }
+    if (detailed)
+        Info << "Faces per cell    cell count" << nl;
+    forAll(counts, n) if (counts[n])
+    {
+        sum += scalar(n) * counts[n];
+        if (detailed)
+            Info << n << tab << counts[n] << nl;
+    }
     Info << nl << "Faces per cell:" << nl
          << "    max     " << maxFaces << nl
          << "    mean    " << sum / max(total, label(1)) << endl;

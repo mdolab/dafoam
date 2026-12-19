@@ -53,8 +53,14 @@ struct prismLimits
     explicit prismLimits(const dictionary&);
     // Count cells that exceed configured bounds, including inherited violations.
     void report(const fvMesh&, const labelUList& walls, scalar peakRatio) const;
-    scalar minimum() const { return minDistanceRatio * reference; }
-    scalar maximum() const { return maxDistanceRatio == GREAT ? GREAT : maxDistanceRatio * reference; }
+    scalar minimum() const
+    {
+        return minDistanceRatio * reference;
+    }
+    scalar maximum() const
+    {
+        return maxDistanceRatio == GREAT ? GREAT : maxDistanceRatio * reference;
+    }
 };
 
 // Normal distance from the wall polygon to the owner centre.
