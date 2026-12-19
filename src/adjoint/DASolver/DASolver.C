@@ -11,6 +11,7 @@
 #include "wordReList.H"
 #include "wallPolyPatch.H"
 #include "fixedValueFvPatchFields.H"
+#include "fluidThermo.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 // initialize the static variable, which will be used in forward mode AD
@@ -3734,6 +3735,10 @@ void DASolver::potentialFlowInit()
           Constraint patch types (symmetry, processor, etc.) are kept. If no patch fixes Phi
           (closed domain), cell 0 is the reference.
         - |U| is capped at UMax (magnitude, direction kept) to remove corner singularities.
+        - The potential solve is incompressible. If the mesh registry contains fluidThermo,
+          apply one isentropic correction using each cell's initial state (subscript 0):
+          T = max(T0 + (|U0|^2 - |U|^2)/(2 Cp), 0.5 T0), p = p0 (T/T0)^(gamma/(gamma-1)).
+          Refresh rho and energy before computing mass flux. There is no further potential solve.
         - Skipped (initial field kept) only if there is no U field.
     */
 
@@ -3804,6 +3809,14 @@ void DASolver::potentialFlowInit()
         }
     }
 
+    // Save the initial speed for the compressible total enthalpy correction.
+    const bool compressible = mesh.thisDb().foundObject<fluidThermo>("thermophysicalProperties");
+    scalarField initialUSqr;
+    if (compressible)
+    {
+        initialUSqr = magSqr(U.primitiveField());
+    }
+
     U = fvc::reconstruct(phiPot);
     scalar UMax = potDict.getScalar("UMax");
     label nCapped = 0;
@@ -3820,6 +3833,27 @@ void DASolver::potentialFlowInit()
     reduce(nCapped, sumOp<label>());
 
     Info << "Potential flow initialization: " << nCapped << " cells capped to |U| = " << UMax << endl;
+
+    // Estimate the isentropic change from the initial state using the capped velocity.
+    if (compressible)
+    {
+        const fluidThermo& thermo = mesh.thisDb().lookupObject<fluidThermo>("thermophysicalProperties");
+        volScalarField& T = mesh.thisDb().lookupObjectRef<volScalarField>("T");
+        volScalarField& p = mesh.thisDb().lookupObjectRef<volScalarField>("p");
+        const volScalarField Cp(thermo.Cp());
+        const volScalarField gamma(thermo.gamma());
+        forAll(U, cellI)
+        {
+            const scalar T0 = T[cellI];
+            const scalar dT = (initialUSqr[cellI] - magSqr(U[cellI])) / (2.0 * Cp[cellI]);
+            // Limit cooling near velocity singularities relative to the local initial temperature.
+            T[cellI] = max(T0 + dT, 0.5 * T0);
+            p[cellI] *= pow(T[cellI] / T0, gamma[cellI] / (gamma[cellI] - 1.0));
+        }
+
+        // Refresh density and energy before constructing the mass flux.
+        this->updateStateBoundaryConditions();
+    }
 
     // phi must be consistent with the new U (mass flux for compressible solvers)
     if (mesh.thisDb().foundObject<surfaceScalarField>("phi"))

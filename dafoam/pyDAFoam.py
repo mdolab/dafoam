@@ -114,9 +114,12 @@ class DAOPTION(object):
         ## Replace the initial U with a potential-flow solution (after primalInitCondition and primalBC are set).
         ## This avoids the startup transient from a uniform field that can push cells near junctions onto the
         ## primalVarBounds. No OpenFOAM setting is needed. UMax caps |U| (direction kept) to remove the
-        ## potential-flow singularities at sharp corners; the default 1e16 means no cap. It is skipped, keeping
-        ## the initial field, if no patch fixes the potential and the boundary fluxes do not balance
-        ## (e.g., pressure-driven inlets).
+        ## potential-flow singularities at sharp corners. The default 1e16 effectively disables the cap.
+        ## The velocity potential solve is incompressible. For compressible cases (detected automatically
+        ## from fluidThermo), one isentropic correction estimates T and p from the change in each cell's
+        ## speed after capping. T stays above or equal to half its initial value. The initializer then
+        ## updates rho and energy before computing mass flux. The primal solver resolves any remaining
+        ## mass imbalance.
         ## Example
         ## "potentialFlowInit": {"active": True, "UMax": 1.5 * U0}
         self.potentialFlowInit = {"active": False, "UMax": 1e16, "nNonOrthCorr": 20}
