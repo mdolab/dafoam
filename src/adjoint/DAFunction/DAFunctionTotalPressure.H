@@ -31,9 +31,6 @@ protected:
     /// DATurbulenceModel object
     DATurbulenceModel& daTurb_;
 
-    /// density
-    volScalarField rho_;
-
     /// the area of all total pressure patches
     scalar areaSum_ = -9999.0;
 

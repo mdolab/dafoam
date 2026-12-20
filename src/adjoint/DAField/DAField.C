@@ -871,6 +871,15 @@ void DAField::setPrimalBoundaryConditions(const label printInfo)
             fluidThermo& thermo = db.lookupObjectRef<fluidThermo>("thermophysicalProperties");
             thermo.read();
 
+            // codi: thermo.read() updates the transport coefficients but leaves
+            // the cached thermal diffusivity unchanged. The primal energy solve
+            // calls thermo.correct(), while the adjoint uses this field directly.
+            if (thermoProperties.subDict("thermoType").getWord("transport") == "const")
+            {
+                volScalarField& alpha = db.lookupObjectRef<volScalarField>("thermo:alpha");
+                alpha = muField * (1.0 / transportSubDict.getScalar("Pr"));
+            }
+
             if (printInfo)
             {
                 Info << "Setting thermalphysicalProperties mu to " << mu << endl;

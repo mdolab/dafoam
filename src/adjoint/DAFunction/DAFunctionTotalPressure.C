@@ -28,8 +28,7 @@ DAFunctionTotalPressure::DAFunctionTotalPressure(
         daModel,
         daIndex,
         functionName),
-      daTurb_(const_cast<DATurbulenceModel&>(daModel.getDATurbulenceModel())),
-      rho_(daTurb_.rho())
+      daTurb_(const_cast<DATurbulenceModel&>(daModel.getDATurbulenceModel()))
 {
 }
 
@@ -66,9 +65,12 @@ scalar DAFunctionTotalPressure::calcFunction()
 
     const volScalarField::Boundary& pBf = p.boundaryField();
     const volVectorField::Boundary& UBf = U.boundaryField();
-    const volScalarField::Boundary& rhoBf = rho_.boundaryField();
+    // codi: a density copy made at construction freezes the initial value
+    // and loses its pressure and temperature derivatives on the AD tape.
+    const tmp<volScalarField> trho = daTurb_.rho();
+    const volScalarField::Boundary& rhoBf = trho().boundaryField();
 
-    // calculate area weighted heat flux
+    // Calculate area-weighted total pressure.
     forAll(faceSources_, idxI)
     {
         const label& functionFaceI = faceSources_[idxI];

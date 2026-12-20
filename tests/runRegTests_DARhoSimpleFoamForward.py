@@ -42,7 +42,12 @@ nPatchFaces = 49
 daOptions = {
     "designSurfaces": ["walls"],
     "solverName": "DARhoSimpleFoam",
-    "primalMinResTol": 1.0e-11,
+    # Run through endTime (500) for the inlet nuTilda sensitivity of total pressure.
+    # The residual check uses timeIndex > primalMinIters and otherwise stops near 218.
+    "primalMinIters": 499,
+    "primalMinResTol": 1.0e-12,
+    # Start each seed from the same fields as the adjoint.
+    "decomposeParDict": {"args": ["-force"]},
     "primalMinResTolDiff": 1e4,
     "useConstrainHbyA": False,
     "printDAOptions": False,
@@ -88,7 +93,7 @@ daOptions = {
             "scale": 1.0 / (0.5 * U0 * U0),
         },
     },
-    "adjEqnOption": {"gmresRelTol": 1.0e-12, "pcFillLevel": 1, "jacMatReOrdering": "rcm"},
+    "adjEqnOption": {"gmresRelTol": 1e-16, "gmresAbsTol": 1e-30, "pcFillLevel": 1, "jacMatReOrdering": "rcm"},
     "normalizeStates": {"U": U0, "p": p0, "phi": 1.0, "nuTilda": 1e-3, "T": 300.0},
     "inputInfo": {
         "actuator_disk": {
