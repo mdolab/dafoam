@@ -16,6 +16,7 @@ EXE_INC = \
     -I$(LIB_SRC)/thermophysicalModels/radiation/lnInclude \
     -I$(LIB_SRC)/finiteVolume/cfdTools \
     -I$(LIB_SRC)/finiteVolume/lnInclude \
+    -I$(LIB_SRC)/parallel/distributed/lnInclude \
     -I$(LIB_SRC)/sampling/lnInclude \
     -I$(LIB_SRC)/dynamicFvMesh/lnInclude \
     -I$(LIB_SRC)/dynamicMesh/lnInclude \
@@ -43,6 +44,7 @@ LIB_LIBS = \
     -lincompressibleTurbulenceModels$(WM_AD_MODE) \
     -lradiationModels$(WM_AD_MODE) \
     -lfiniteVolume$(WM_AD_MODE) \
+    -ldistributed$(WM_AD_MODE) \
     -lsampling$(WM_AD_MODE) \
     -lmeshTools$(WM_AD_MODE) \
     -lthermoTools$(WM_AD_MODE) \

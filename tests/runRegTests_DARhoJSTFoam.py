@@ -6,7 +6,7 @@ Check transonic NACA0012 lift, drag, and their DARhoJSTFoam total derivatives.
 from mpi4py import MPI
 import os
 import numpy as np
-from testFuncs import reg_write_dict
+from testFuncs import reg_write_dict, replace_text_in_file
 
 import openmdao.api as om
 from mphys import MPhysVariables
@@ -22,6 +22,8 @@ if gcomm.rank == 0:
     os.system("rm -rf 0 system processor* *.bin")
     os.system("cp -r 0.compressible 0")
     os.system("cp -r system.rhoJST system")
+    # Exercise DAFoam's automatic substitution of exactDistanceFrozen at startup.
+    replace_text_in_file("system/fvSchemes", "meshWave;", "exactDistance;")
     os.system("cp -r constant/turbulenceProperties.sa constant/turbulenceProperties")
 gcomm.Barrier()
 

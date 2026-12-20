@@ -458,7 +458,7 @@ class DAOPTION(object):
         self.useConstrainHbyA = True
 
         ## Freeze the initial wall distance during mesh perturbations for parallel adjoints.
-        ## At startup, replace meshWave with meshWaveFrozen and Poisson with PoissonFrozen.
+        ## At startup, map meshWave, Poisson and exactDistance to meshWaveFrozen, PoissonFrozen and exactDistanceFrozen.
         ## Set False to use the method specified in fvSchemes without substitution.
         self.wallDistanceFrozen = True
 

@@ -4752,7 +4752,7 @@ void DASolver::freezeWallDistance()
 {
     /*
     Description:
-        Select the frozen variant of meshWave or Poisson in memory for adjoint mesh perturbations.
+        Select the frozen variant of meshWave, Poisson or exactDistance in memory for adjoint mesh perturbations.
     */
 
     if (!daOptionPtr_->getAllOptions().getLabel("wallDistanceFrozen"))
@@ -4780,7 +4780,7 @@ void DASolver::freezeWallDistance()
     }
 
     // Leave explicitly frozen and unrelated methods unchanged.
-    if (method == "meshWave" || method == "Poisson")
+    if (method == "meshWave" || method == "Poisson" || method == "exactDistance")
     {
         const word frozenMethod(method + "Frozen");
         Info << "Replacing wallDist.method " << method << " -> " << frozenMethod << nl;
