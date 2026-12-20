@@ -122,7 +122,7 @@ DAkOmegaSST::DAkOmegaSST(
           mesh,
           dimensionedScalar("kRes", dimensionSet(0, 0, 0, 0, 0, 0, 0), 0.0),
           zeroGradientFvPatchField<scalar>::typeName),
-      y_(mesh_.thisDb().lookupObject<volScalarField>("yWall")),
+      y_(wallDist::New(mesh_).y()),
       GPtr_(nullptr),
       betaFIK_(
           IOobject(

@@ -41,9 +41,8 @@ Description
     In snappyHexMeshDict, use addLayersControls to select patches and set seed
     thickness. The optional prismSubdivision dictionary sets the final
     layer count (targetLayers), wall-outward growth ratio (growthRatio),
-    minimum adjacent volume ratio for repair (minVolRatio, default 0.1),
-    and minimum fraction of selected wall faces that must receive a full
-    stack (minimumCoverage). The utility checks mesh quality and verifies
+    automatic first-layer sizing (optional firstLayerThickness override),
+    and optional topology and wall-distance limits. The utility reports
     full-stack coverage before writing the subdivided mesh.
 
 \*---------------------------------------------------------------------------*/
@@ -53,8 +52,8 @@ Description
 #include "sectorGeometry.H"
 #include "cyclicPolyPatch.H"
 #include "meshStageTiming.H"
-#include <limits>
 #include "thinEdgeCapture.H"
+#include "curvatureAlignment.H"
 #include "Time.H"
 #include "fvMesh.H"
 #include "snappyRefineDriver.H"
@@ -691,6 +690,55 @@ void writeMesh(
          << timer.cpuTimeIncrement() << " s." << endl;
 }
 
+// Split coarse octree transition cells before snapping. The cutter needs eight
+// original anchors. Leave arbitrary polyhedra for the final diagnostic.
+static void refineComplexCells(meshRefinement& refiner, label faceLimit, label cellBudget)
+{
+    if (faceLimit == labelMax || faceLimit < 6)
+        return;
+    const auto& mesh = refiner.mesh();
+    const auto& cutter = refiner.meshCutter();
+    const label finest = gMax(cutter.cellLevel());
+    // Never refine past the existing finest level or the configured cell budget.
+    for (label pass = 0; pass < finest; ++pass)
+    {
+        DynamicList<label> marked;
+        forAll(mesh.cells(), c)
+        {
+            const label level = cutter.cellLevel()[c];
+            if (mesh.cells()[c].size() <= faceLimit || level >= finest)
+                continue;
+            label anchors = 0;
+            for (const label p : mesh.cellPoints()[c])
+                anchors += cutter.pointLevel()[p] <= level;
+            if (anchors != 8)
+                continue;
+            // Snappy may already have merged boundary faces. Only original
+            // hex sides (four anchors) and quarter sides (one) can be split.
+            bool regular = true;
+            label quarters = 0, sides = 0;
+            for (const label f : mesh.cells()[c])
+            {
+                label corners = 0;
+                for (const label p : mesh.faces()[f])
+                    corners += cutter.pointLevel()[p] <= level;
+                quarters += corners == 1;
+                sides += corners == 4;
+                regular &= corners == 1 || corners == 4;
+            }
+            if (regular && quarters + 4 * sides == 24)
+                marked.append(c);
+        }
+        if (!returnReduce(marked.size(), sumOp<label>()))
+            break;
+        const auto selected = cutter.consistentRefinement(marked, false);
+        const label total = returnReduce(selected.size(), sumOp<label>());
+        if (!total || total > (cellBudget - returnReduce(mesh.nCells(), sumOp<label>())) / 7)
+            break;
+        refiner.refine(selected);
+    }
+}
+
 int main(int argc, char* argv[])
 {
     meshStageTiming timing;
@@ -720,6 +768,7 @@ int main(int argc, char* argv[])
         "Name of the file to save the simplified surface to");
     argList::addOption("dict", "file", "Alternative snappyHexMeshDict");
 
+    argList::addBoolOption("meshStatsOnly", "Report whole-mesh volume ratios and faces per cell without remeshing");
     argList::addBoolOption("prepareGeometry", "Generate far-field STL and prepare configured cyclic cube before decomposition");
     argList::noFunctionObjects(); // Never use function objects
 
@@ -741,6 +790,13 @@ int main(int argc, char* argv[])
     mesh.init(true);
     Info << "Read mesh in = "
          << runTime.cpuTimeIncrement() << " s" << endl;
+
+    // Inspect an existing mesh before any geometry generation or refinement.
+    if (args.found("meshStatsOnly"))
+    {
+        reportMeshStatistics(mesh, "on existing mesh", true);
+        return 0;
+    }
 
     // Check patches and faceZones are synchronised
     mesh.boundaryMesh().checkParallelSync(true);
@@ -791,21 +847,6 @@ int main(int argc, char* argv[])
     if (subdivision && !meshDict.get<bool>("addLayers"))
         FatalIOErrorInFunction(meshDict) << "prismSubdivision requires addLayers true" << exit(FatalIOError);
 
-    // Both repair stages use the same axial volume limit. The inherited
-    // meshQualityControls dictionary continues to govern mesh-quality checks.
-    scalar maxVolumeJump = 0;
-    if (subdivision)
-    {
-        const scalar minVolRatio = subdivision->getOrDefault<scalar>("minVolRatio", 0.1);
-        if (!(minVolRatio > 0 && minVolRatio <= 1 && minVolRatio * std::numeric_limits<scalar>::max() >= 1))
-            FatalIOErrorInFunction(*subdivision) << "prismSubdivision.minVolRatio must be in (0, 1] with a finite reciprocal"
-                                                 << exit(FatalIOError);
-        maxVolumeJump = 1.0 / minVolRatio;
-        Info << "Prism repair minVolRatio = " << minVolRatio
-             << (subdivision->found("minVolRatio") ? " (prismSubdivision)" : " (default)")
-             << ", maximum axial volume ratio = " << maxVolumeJump << endl;
-    }
-
     // Add refinement around thin blunt edges found on the surfaces.
     if (const dictionary* capture = meshDict.findDict("thinEdgeCapture"))
     {
@@ -839,6 +880,8 @@ int main(int argc, char* argv[])
     // Each later stage inherits the preceding quality controls and overrides only differences.
     dictionary layerQuality(motionDict);
     layerQuality.merge(meshDict.subOrEmptyDict("layerQualityControls"));
+
+    const prismLimits limits = subdivision ? prismLimits(*subdivision) : prismLimits();
 
     // snap-to-surface parameters
     const dictionary& snapDict =
@@ -1674,6 +1717,9 @@ int main(int argc, char* argv[])
             mergeType,
             motionDict);
 
+        if (!dryRun && subdivision)
+            refineComplexCells(meshRefiner, limits.faces, refineDict.get<label>("maxGlobalCells"));
+
         for (const word& name : backgroundPatches)
         {
             const label id = mesh.boundaryMesh().findPatchID(name);
@@ -1733,6 +1779,34 @@ int main(int argc, char* argv[])
             planarAngle,
             snapParams);
 
+        // Align the wall before extruding the seed.
+        if (const dictionary* curvatureControls = meshDict.findDict("curvatureAlignment"))
+        {
+            if (!dryRun)
+            {
+                // Run the layer driver's normal cleanup before reconstruction
+                // so extrusion cannot merge the new path diagonals again.
+                if (wantLayers && (curvatureControls->getOrDefault<bool>("reconstruct", false) || curvatureControls->getOrDefault<scalar>("maxWarpToFirstLayerRatio", 0) > 0)
+                    && (mergeType == meshRefinement::FaceMergeType::GEOMETRIC
+                        || mergeType == meshRefinement::FaceMergeType::IGNOREPATCH))
+                {
+                    snappyLayerDriver cleanup(meshRefiner, globalToMasterPatch, globalToSlavePatch, dryRun);
+                    const layerParameters params(layerDict, mesh.boundaryMesh(), dryRun);
+                    cleanup.mergePatchFacesUndo(params, layerQuality, mergeType);
+                    mergeType = meshRefinement::FaceMergeType::NONE;
+                }
+                // The real extrusion depth is unavailable until after triangulation.
+                scalar height = 0;
+                if (subdivision && curvatureControls->getOrDefault<scalar>("maxWarpToFirstLayerRatio", 0) > 0)
+                {
+                    const layerParameters params(layerDict, mesh.boundaryMesh(), false);
+                    const auto& cutter = meshRefiner.meshCutter();
+                    height = estimateFirstLayer(mesh, params, cutter.cellLevel(), cutter.level0EdgeLength(), limits);
+                }
+                alignCurvature(meshRefiner, allGeometry, *curvatureControls, motionDict, height, limits.faces);
+            }
+        }
+
         // Remove zero sized patches originating from faceZones
         if (!keepPatches && !wantLayers)
         {
@@ -1781,9 +1855,9 @@ int main(int argc, char* argv[])
             const_cast<Time&>(mesh.time())++;
         }
 
+        // Read the generated wall thicknesses when sizing the subdivision.
         if (subdivision)
             meshRefinement::writeLevel(meshRefinement::writeType(meshRefinement::writeLevel() | meshRefinement::WRITELAYERFIELDS));
-
         layerDriver.doLayers(
             layerDict,
             layerQuality,
@@ -1893,50 +1967,13 @@ int main(int argc, char* argv[])
     if (subdivision && !dryRun)
     {
         timing.startStage();
-        const label target = subdivision->get<label>("targetLayers");
-        const scalar growth = subdivision->get<scalar>("growthRatio");
-        const scalar coverage = subdivision->getOrDefault<scalar>("minimumCoverage", 0.90);
-        const bool gapRepair = subdivision->getOrDefault<bool>("gapRepair", true);
-        const label gapRepairMaxIter = subdivision->getOrDefault<label>("gapRepairMaxIter", -1);
-        if (gapRepairMaxIter != -1 && gapRepairMaxIter < 1)
-            FatalIOErrorInFunction(*subdivision) << "gapRepairMaxIter must be positive or -1 for unlimited sweeps"
-                                                 << exit(FatalIOError);
-        const label maxMildFaces = subdivision->getOrDefault<label>("maxMildFaces", 16);
-        if (maxMildFaces < 0)
-            FatalIOErrorInFunction(*subdivision) << "maxMildFaces must be non-negative" << exit(FatalIOError);
-        const label maxRetries = subdivision->getOrDefault<label>("maxRetries", 20);
-        if (!(std::isfinite(growth) && growth > 0 && coverage >= 0 && coverage < 1 && maxRetries >= 0))
-            FatalIOErrorInFunction(*subdivision) << "Invalid growthRatio, minimumCoverage or maxRetries"
-                                                 << exit(FatalIOError);
         dictionary quality(layerQuality);
         quality.merge(subdivision->subOrEmptyDict("meshQualityControls"));
         const layerParameters params(layerDict, mesh.boundaryMesh(), false);
-        const volScalarField seedCounts(IOobject("nSurfaceLayers", runTime.timeName(), mesh, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER), mesh);
+        auto trial = autoPtr<fvMesh>::New(IOobject(mesh.name(), runTime.timeName(), runTime, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER));
+        subdividePrisms(trial, params, quality, limits);
+        timing.finishStage("Wall contact subdivision");
 
-        // Reload the seed for each quality retry; only the accepted trial is written.
-        prismSubdivisionState subdivisionState;
-        // Count visible iterations by phase, even when a changed seed resets its retry budget.
-        label subdivisionIteration = 0, seedRepairIteration = 0;
-        for (label retry = 0;;)
-        {
-            if (subdivisionState.repair)
-                Info << nl << "Prism seed repair iteration " << ++seedRepairIteration;
-            else
-                Info << nl << "Prism subdivision iteration " << ++subdivisionIteration;
-            if (retry)
-                Info << " (quality retry " << retry << ", max " << maxRetries << ")";
-            Info << nl << "-----------------------------------" << endl;
-            auto trial = autoPtr<fvMesh>::New(IOobject(mesh.name(), runTime.timeName(), runTime, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER));
-            // Past maxRetries, each attempt removes every pass near the remaining severe faces;
-            // it ends once no cut column touches them, as each attempt uncuts at least one.
-            if (subdividePrisms(trial, params, target, growth, maxVolumeJump, gapRepair, gapRepairMaxIter, maxMildFaces, quality, coverage, seedCounts, subdivisionState, timing, retry >= maxRetries))
-                break;
-            // Seed repairs use a fresh mesh without consuming subdivision retries.
-            if (subdivisionState.seedReady)
-                ++retry;
-            else
-                retry = 0;
-        }
         // Hex refinement addressing and seed diagnostics describe the pre-cut topology.
         meshRefinement::removeFiles(mesh);
         topoSet::removeFiles(mesh);
@@ -1952,6 +1989,10 @@ int main(int argc, char* argv[])
             Foam::rm(io.objectPath());
         }
     }
+
+    // Subdivision reports its own final mesh, which replaces the seed topology.
+    if (!subdivision && !dryRun)
+        reportMeshStatistics(mesh, "after meshing");
 
     profiling::writeNow();
 

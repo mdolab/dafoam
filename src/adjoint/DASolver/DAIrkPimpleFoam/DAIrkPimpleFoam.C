@@ -340,7 +340,7 @@ label DAIrkPimpleFoam::solvePrimal()
     volScalarField& nu = const_cast<volScalarField&>(mesh.thisDb().lookupObject<volScalarField>("nu"));
     volScalarField& nut = const_cast<volScalarField&>(mesh.thisDb().lookupObject<volScalarField>("nut"));
     volScalarField& nuTilda = const_cast<volScalarField&>(mesh.thisDb().lookupObject<volScalarField>("nuTilda"));
-    volScalarField& y = const_cast<volScalarField&>(mesh.thisDb().lookupObject<volScalarField>("yWall"));
+    volScalarField& y = const_cast<volScalarField&>(wallDist::New(mesh).y());
 
     // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 

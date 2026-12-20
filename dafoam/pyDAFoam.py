@@ -114,12 +114,16 @@ class DAOPTION(object):
         ## Replace the initial U with a potential-flow solution (after primalInitCondition and primalBC are set).
         ## This avoids the startup transient from a uniform field that can push cells near junctions onto the
         ## primalVarBounds. No OpenFOAM setting is needed. UMax caps |U| (direction kept) to remove the
-        ## potential-flow singularities at sharp corners; the default 1e16 means no cap. It is skipped, keeping
-        ## the initial field, if no patch fixes the potential and the boundary fluxes do not balance
-        ## (e.g., pressure-driven inlets).
+        ## potential-flow singularities at sharp corners. The default 1e16 effectively disables the cap.
+        ## The velocity potential solve is incompressible. For compressible cases (detected automatically
+        ## from fluidThermo), one isentropic correction estimates T and p from the change in each cell's
+        ## speed after capping. T stays above or equal to half its initial value. The initializer then
+        ## updates rho and energy before computing mass flux. The primal solver resolves any remaining
+        ## mass imbalance. writeFields: write PhiPotential, UPotential, pPotential, and TPotential
+        ## to the start time folder for inspection.
         ## Example
         ## "potentialFlowInit": {"active": True, "UMax": 1.5 * U0}
-        self.potentialFlowInit = {"active": False, "UMax": 1e16, "nNonOrthCorr": 20}
+        self.potentialFlowInit = {"active": False, "UMax": 1e16, "nNonOrthCorr": 20, "writeFields": False}
 
         ## State normalization for dRdWT computation. Typically, we set far field value for each state
         ## variable. NOTE: If you forget to set normalization value for a state variable, the adjoint
@@ -453,9 +457,10 @@ class DAOPTION(object):
         ## constrainHbyA back to the primal and adjoint solvers.
         self.useConstrainHbyA = True
 
-        ## force to use meshWaveFrozen in fvSchemes->wallDist->method, regardless what is actually
-        ## set in fvSchemes. meshWaveFrozen improves the parallel adjoint accuracy.
-        self.forceMeshWaveFrozen = True
+        ## Freeze the initial wall distance during mesh perturbations for parallel adjoints.
+        ## At startup, replace meshWave with meshWaveFrozen and Poisson with PoissonFrozen.
+        ## Set False to use the method specified in fvSchemes without substitution.
+        self.wallDistanceFrozen = True
 
         ## whether to use the ddtCorr term for unsteady solvers. We notice that adding this term
         ## will degrade the adjoint accuracy, so it is set to false by default.
@@ -1303,11 +1308,11 @@ class PYDAFOAM(object):
                     model = subprocess.check_output(command + ["simulationType"], text=True).strip()
                     if model == "RAS":
                         model = subprocess.check_output(command + ["RAS.RASModel"], text=True).strip()
-                        supported = model in ("SpalartAllmaras", "kOmegaSST")
+                        supported = model in ("SpalartAllmaras", "SpalartAllmarasNEG", "kOmegaSST")
                     else:
                         supported = False
                     if not supported:
-                        error = f"DARhoJSTFoam requires RAS with SpalartAllmaras or kOmegaSST. Selected: {model}."
+                        error = f"DARhoJSTFoam requires RAS with SpalartAllmaras, SpalartAllmarasNEG, or kOmegaSST. Selected: {model}."
                 except (OSError, subprocess.CalledProcessError) as exc:
                     error = (
                         f"DARhoJSTFoam could not read the turbulence model from constant/turbulenceProperties: {exc}"
@@ -1633,6 +1638,11 @@ class PYDAFOAM(object):
             self.options[key] = self.defaultOptions[key]
         # now set options to self.options
         for key in options:
+            # Accept the old input key unless the case explicitly sets the new option.
+            if key == "forceMeshWaveFrozen":
+                if "wallDistanceFrozen" not in options:
+                    self._initOption("wallDistanceFrozen", options[key])
+                continue
             self._initOption(key, options[key])
 
         return

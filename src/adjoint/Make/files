@@ -75,6 +75,7 @@ DAModel/DAModel.C
 DAModel/DATurbulenceModel/DATurbulenceModel.C
 DAModel/DATurbulenceModel/DASpalartAllmaras.C
 DAModel/DATurbulenceModel/DASpalartAllmarasFv3.C
+DAModel/DATurbulenceModel/DASpalartAllmarasNEG.C
 DAModel/DATurbulenceModel/DAkOmegaSST.C
 DAModel/DATurbulenceModel/DAkOmega.C
 DAModel/DATurbulenceModel/DAkEpsilon.C
@@ -137,6 +138,7 @@ DAMisc/MRFDF/MRFZoneDF.C
 DAMisc/MRFDF/MRFZoneListDF.C
 DAMisc/MRFDF/IOMRFZoneListDF.C
 DAMisc/meshWaveFrozen/meshWaveFrozenPatchDistMethod.C
+DAMisc/PoissonFrozen/PoissonFrozenPatchDistMethod.C
 DAMisc/pimpleControlDF/pimpleControlDF.C
 DAMisc/tractionDisplacement/tractionDisplacementFvPatchVectorField.C
 DAMisc/alphatWallFunctionIncomp/alphatWallFunctionIncompFvPatchScalarField.C

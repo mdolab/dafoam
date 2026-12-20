@@ -299,7 +299,7 @@ void DARegression::calcInputFeatures(word modelName)
         else if (inputName == "ReWall")
         {
             // wall distance based Reynolds number
-            const volScalarField& y = mesh_.thisDb().lookupObject<volScalarField>("yWall");
+            const volScalarField& y = wallDist::New(mesh_).y();
             const volScalarField& k = mesh_.thisDb().lookupObject<volScalarField>("k");
             volScalarField nu = daModel_.getDATurbulenceModel().nu();
             scalar val = 0;

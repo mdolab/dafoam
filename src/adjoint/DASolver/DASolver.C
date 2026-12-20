@@ -9,6 +9,9 @@
 #include "DASolver.H"
 #include "functionObject.H"
 #include "wordReList.H"
+#include "wallPolyPatch.H"
+#include "fixedValueFvPatchFields.H"
+#include "fluidThermo.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 // initialize the static variable, which will be used in forward mode AD
@@ -69,8 +72,8 @@ DASolver::DASolver(
 
     daOptionPtr_.reset(new DAOption(meshPtr_(), pyOptions_));
 
-    // force to use meshWaveFrozen for wallDist->method, regardless what is actually set in fvSchemes
-    this->forceMeshWaveFrozen();
+    // Select the wall-distance method before the turbulence model initializes.
+    this->freezeWallDistance();
 
     // if the dynamic mesh is used, set moving to true here
     dictionary allOptions = daOptionPtr_->getAllOptions();
@@ -3726,12 +3729,17 @@ void DASolver::potentialFlowInit()
         does not start from a uniform field. This avoids the violent startup transient that can
         push cells near junctions onto the primalVarBounds. Everything is hard-coded here, so no
         fvSchemes/fvSolution/0 entries are needed:
-        - Phi is zeroGradient wherever U is not zeroGradient (walls and farfield, so the boundary
-          flux comes from U), fixedValue 0 where U is zeroGradient (outlets), and keeps constraint
-          patch types (symmetry, processor, etc.). If no patch fixes Phi, cell 0 is the reference.
+        - Phi is zeroGradient on walls and where U prescribes the velocity (fixedValue-type U,
+          e.g., velocity inlets), so the boundary flux comes from U. On every other open patch
+          (farfield, outlets, pressure inlets) Phi is fixedValue 0, so the boundary flux adjusts.
+          Constraint patch types (symmetry, processor, etc.) are kept. If no patch fixes Phi
+          (closed domain), cell 0 is the reference.
         - |U| is capped at UMax (magnitude, direction kept) to remove corner singularities.
-        - Skipped (initial field kept) if there is no U field or if no patch fixes Phi and the
-          boundary fluxes do not balance (e.g., pressure-driven inlets).
+        - The potential solve is incompressible. If the mesh registry contains fluidThermo,
+          apply one isentropic correction using each cell's initial state (subscript 0):
+          T = max(T0 + (|U0|^2 - |U|^2)/(2 Cp), 0.5 T0), p = p0 (T/T0)^(gamma/(gamma-1)).
+          Refresh rho and energy before computing mass flux. There is no further potential solve.
+        - Skipped (initial field kept) only if there is no U field.
     */
 
     const dictionary& potDict = daOptionPtr_->getAllOptions().subDict("potentialFlowInit");
@@ -3757,10 +3765,12 @@ void DASolver::potentialFlowInit()
         {
             PhiTypes[patchI] = patchType;
         }
-        else if (U.boundaryField()[patchI].type() == "zeroGradient")
+        else if (!isA<wallPolyPatch>(mesh.boundaryMesh()[patchI])
+                 && !isA<fixedValueFvPatchVectorField>(U.boundaryField()[patchI]))
         {
             PhiTypes[patchI] = "fixedValue";
         }
+        Info << "Potential flow Phi BC: " << mesh.boundaryMesh()[patchI].name() << " -> " << PhiTypes[patchI] << endl;
     }
 
     volScalarField Phi(
@@ -3776,33 +3786,11 @@ void DASolver::potentialFlowInit()
     refDict.add("PhiRefValue", 0.0);
     label PhiRefCell = 0;
     scalar PhiRefValue = 0.0;
-    bool needRef = setRefCell(Phi, refDict, PhiRefCell, PhiRefValue);
+    setRefCell(Phi, refDict, PhiRefCell, PhiRefValue);
 
+    // primalInitCondition sets only the cell values, so update the processor patch values of U
+    U.correctBoundaryConditions();
     surfaceScalarField phiPot("phiPot", linearInterpolate(U) & mesh.Sf());
-
-    // if no patch fixes Phi, the boundary fluxes must balance, otherwise the Phi equation has no
-    // solution (e.g., pressure-driven inlets). Skip and keep the initial field in that case
-    if (needRef)
-    {
-        scalar netFlux = 0.0;
-        scalar absFlux = 0.0;
-        forAll(phiPot.boundaryField(), patchI)
-        {
-            if (!phiPot.boundaryField()[patchI].coupled())
-            {
-                netFlux += sum(phiPot.boundaryField()[patchI]);
-                absFlux += sum(mag(phiPot.boundaryField()[patchI]));
-            }
-        }
-        reduce(netFlux, sumOp<scalar>());
-        reduce(absFlux, sumOp<scalar>());
-        if (mag(netFlux) > 1e-3 * absFlux)
-        {
-            Info << "Potential flow initialization skipped: boundary fluxes do not balance (net "
-                 << netFlux << ", total " << absFlux << ")" << endl;
-            return;
-        }
-    }
 
     dictionary solverDict;
     solverDict.add("solver", "GAMG");
@@ -3823,6 +3811,14 @@ void DASolver::potentialFlowInit()
         }
     }
 
+    // Save the initial speed for the compressible total enthalpy correction.
+    const bool compressible = mesh.thisDb().foundObject<fluidThermo>("thermophysicalProperties");
+    scalarField initialUSqr;
+    if (compressible)
+    {
+        initialUSqr = magSqr(U.primitiveField());
+    }
+
     U = fvc::reconstruct(phiPot);
     scalar UMax = potDict.getScalar("UMax");
     label nCapped = 0;
@@ -3839,6 +3835,42 @@ void DASolver::potentialFlowInit()
     reduce(nCapped, sumOp<label>());
 
     Info << "Potential flow initialization: " << nCapped << " cells capped to |U| = " << UMax << endl;
+
+    // write the potential-flow fields to the current time folder (e.g., 0) for inspection
+    // U is written as UPotential so the original U file is not overwritten
+    const label writeFields = potDict.getLabel("writeFields");
+    if (writeFields)
+    {
+        volScalarField("PhiPotential", Phi).write();
+        volVectorField("UPotential", U).write();
+    }
+
+    // Estimate the isentropic change from the initial state using the capped velocity.
+    if (compressible)
+    {
+        const fluidThermo& thermo = mesh.thisDb().lookupObject<fluidThermo>("thermophysicalProperties");
+        volScalarField& T = mesh.thisDb().lookupObjectRef<volScalarField>("T");
+        volScalarField& p = mesh.thisDb().lookupObjectRef<volScalarField>("p");
+        const volScalarField Cp(thermo.Cp());
+        const volScalarField gamma(thermo.gamma());
+        forAll(U, cellI)
+        {
+            const scalar T0 = T[cellI];
+            const scalar dT = (initialUSqr[cellI] - magSqr(U[cellI])) / (2.0 * Cp[cellI]);
+            // Limit cooling near velocity singularities relative to the local initial temperature.
+            T[cellI] = max(T0 + dT, 0.5 * T0);
+            p[cellI] *= pow(T[cellI] / T0, gamma[cellI] / (gamma[cellI] - 1.0));
+        }
+
+        if (writeFields)
+        {
+            volScalarField("pPotential", p).write();
+            volScalarField("TPotential", T).write();
+        }
+
+        // Refresh density and energy before constructing the mass flux.
+        this->updateStateBoundaryConditions();
+    }
 
     // phi must be consistent with the new U (mass flux for compressible solvers)
     if (mesh.thisDb().foundObject<surfaceScalarField>("phi"))
@@ -4716,16 +4748,14 @@ void DASolver::updateInputFieldUnsteady()
     }
 }
 
-void DASolver::forceMeshWaveFrozen()
+void DASolver::freezeWallDistance()
 {
     /*
     Description:
-        replace meshWave with meshWaveFrozen for wallDist->method, regardless what is actually set in fvSchemes
+        Select the frozen variant of meshWave or Poisson in memory for adjoint mesh perturbations.
     */
 
-    label forceMeshWaveFrozen = daOptionPtr_->getAllOptions().getLabel("forceMeshWaveFrozen");
-
-    if (!forceMeshWaveFrozen)
+    if (!daOptionPtr_->getAllOptions().getLabel("wallDistanceFrozen"))
     {
         return;
     }
@@ -4742,18 +4772,19 @@ void DASolver::forceMeshWaveFrozen()
         wallDistDict = fvSchemes.subDict("wallDist");
     }
 
-    // Read current method (default empty)
+    // Preserve the meshWave default when no method is specified.
     word method("meshWave");
     if (wallDistDict.found("method"))
     {
         method = word(wallDistDict.lookup("method"));
     }
 
-    // If user asked for meshWave, silently upgrade to meshWaveFrozen
-    if (method == "meshWave")
+    // Leave explicitly frozen and unrelated methods unchanged.
+    if (method == "meshWave" || method == "Poisson")
     {
-        Info << "Replacing wallDist.method meshWave -> meshWaveFrozen" << nl;
-        wallDistDict.set("method", word("meshWaveFrozen"));
+        const word frozenMethod(method + "Frozen");
+        Info << "Replacing wallDist.method " << method << " -> " << frozenMethod << nl;
+        wallDistDict.set("method", frozenMethod);
         // write back to fvSchemes in-memory dictionary
         if (fvSchemes.found("wallDist"))
         {
@@ -4764,7 +4795,6 @@ void DASolver::forceMeshWaveFrozen()
             fvSchemes.add("wallDist", wallDistDict);
         }
     }
-    // else: leave meshWaveFrozen or any other method untouched
 }
 
 void DASolver::getOFFieldGlobal(

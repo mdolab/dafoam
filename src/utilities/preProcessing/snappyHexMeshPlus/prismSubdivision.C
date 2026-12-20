@@ -26,26 +26,19 @@ License
 
 Description
     Split a thick layer of prisms into thinner layers near a wall while
-    keeping the same surface mesh. See prismSubdivision.H for an example.
+    keeping the same surface mesh. See prismSubdivision.H for inputs.
 
 \*---------------------------------------------------------------------------*/
 
-#include "fvMesh.H"
-#include "layerParameters.H"
-#include "volFields.H"
-#include "cellCuts.H"
-#include "addPatchCellLayer.H"
+#include "prismSubdivision.H"
 #include "syncTools.H"
-#include "meshCutter.H"
 #include "polyTopoChange.H"
 #include "mapPolyMesh.H"
-#include "polyMeshGeometry.H"
-#include "prismSubdivision.H"
-#include "meshStageTiming.H"
-#include "prismGapRepair.H"
 #include "motionSmoother.H"
-#include "cyclicPolyPatch.H"
-#include "processorCyclicPolyPatch.H"
+#include "ListListOps.H"
+#include "Map.H"
+#include "volFields.H"
+#include <cstdint>
 
 using namespace Foam;
 
@@ -141,1228 +134,669 @@ bool fullWallColumn(const fvMesh& mesh, label wall, label w, const labelList& or
     return true;
 }
 
-// Measure coverage and wall-normal owner-centre distances on the supplied mesh.
-// Return the fraction of selected wall faces with verified complete stacks.
-scalar reportWallStatistics(const fvMesh& mesh, const labelUList& walls, const boolList& completeWall, const layerParameters& parameters, label target, label totalWalls)
+// Gather once per distribution, including ranks without any local patch faces.
+scalarField sortedDistances(const scalarField& local)
 {
-    labelList complete(mesh.boundaryMesh().size(), Zero);
-    scalar wallArea = 0, coveredArea = 0;
-    forAll(walls, w)
-    {
-        const label wall = walls[w];
-        const scalar area = mag(mesh.faceAreas()[wall]);
-        wallArea += area;
-        if (completeWall[w])
-        {
-            ++complete[mesh.boundaryMesh().whichPatch(wall)];
-            coveredArea += area;
-        }
-    }
-    label totalComplete = 0;
-    for (label patchi = 0; patchi < mesh.boundaryMesh().nNonProcessor(); ++patchi)
-    {
-        if (parameters.numLayers()[patchi] <= 0)
-            continue;
-        const auto& patch = mesh.boundaryMesh()[patchi];
-        const label count = returnReduce(complete[patchi], sumOp<label>());
-        const label faces = returnReduce(patch.size(), sumOp<label>());
-        totalComplete += count;
-        Info << "Verified " << target << "-prism columns " << patch.name()
-             << ": " << count << '/' << faces << nl;
-    }
-    reduce(coveredArea, sumOp<scalar>());
-    reduce(wallArea, sumOp<scalar>());
-    const scalar coverage = scalar(totalComplete) / totalWalls;
-    Info << "Verified " << target << "-prism columns total: " << totalComplete
-         << '/' << totalWalls << " (" << 100 * coverage << "%)" << endl;
-    Info << "Verified coverage by selected wall area: " << 100 * coveredArea / wallArea << "%" << endl;
-
-    // Report how far the wall-adjacent cell centres sit from their wall faces.
-    scalarField distance(walls.size());
-    forAll(walls, w)
-    {
-        const label facei = walls[w];
-        const vector n = mesh.faceAreas()[facei] / mag(mesh.faceAreas()[facei]);
-        distance[w] = mag((mesh.cellCentres()[mesh.faceOwner()[facei]] - mesh.faceCentres()[facei]) & n);
-    }
     List<scalarField> gathered(Pstream::nProcs());
-    gathered[Pstream::myProcNo()] = distance;
+    gathered[Pstream::myProcNo()] = local;
     Pstream::allGatherList(gathered);
     scalarField all(ListListOps::combine<scalarField>(gathered, accessOp<scalarField>()));
     Foam::sort(all);
-    const scalar median = all[all.size() / 2];
-    label far = 0;
-    for (const scalar d : all)
-        far += (d > 10 * median);
-    Info << "Near-wall cell centre distance: min " << all.first() << " mean " << average(all)
-         << " median " << median << " p99 " << all[label(0.99 * (all.size() - 1))]
-         << " max " << all.last() << nl
-         << "Near-wall cells farther than 10x the median distance: " << far << '/' << all.size() << endl;
-    return coverage;
+    return all;
 }
 
-// Transfer edge cuts and face diagonals to the other copy of each processor face.
-// The selected-cell constructor computes these only from locally cut cells.
-void setParallelCuts(const fvMesh& mesh, const cellCuts& local, meshCutter& cutter, polyTopoChange& changes)
+// Report all selected wall faces once. Coverage is diagnostic only.
+// Keep face samples and area fractions separate when polygons are split.
+void reportFinalMesh(const fvMesh& mesh, const labelUList& walls, const boolList& complete, label target, const prismLimits& limits)
 {
-    boolList cutEdges(local.edgeIsCut());
-    syncTools::syncEdgeList(mesh, cutEdges, orEqOp<bool>(), false);
-    scalarField weights(mesh.nEdges(), Zero);
-    forAll(weights, edgei) if (local.edgeIsCut()[edgei]) weights[edgei] = local.edgeWeight()[edgei] - 0.5;
-    // Reversing an edge negates the signed distance from its midpoint.
-    syncTools::syncEdgeList(mesh, weights, maxMagSqrEqOp<scalar>(), scalar(0), mapDistribute::transform(), flipOp());
-    forAll(weights, edgei) weights[edgei] += 0.5;
-
-    Map<edge> splits(local.faceSplitCut());
-    labelList first(mesh.nBoundaryFaces(), -1), second(first);
-    forAllConstIters(local.faceSplitCut(), iter)
-    {
-        const label facei = iter.key();
-        if (mesh.isInternalFace(facei))
-            continue;
-        const labelList& edges = mesh.faceEdges()[facei];
-        const label boundaryi = facei - mesh.nInternalFaces();
-        first[boundaryi] = edges.find(local.getEdge(iter.val()[0]));
-        second[boundaryi] = edges.find(local.getEdge(iter.val()[1]));
-    }
-    syncTools::swapBoundaryFaceList(mesh, first);
-    syncTools::swapBoundaryFaceList(mesh, second);
-    for (const polyPatch& patch : mesh.boundaryMesh())
-    {
-        if (!patch.coupled())
-            continue;
-        forAll(patch, i)
-        {
-            const label facei = patch.start() + i;
-            const label b = facei - mesh.nInternalFaces();
-            if (first[b] < 0)
-                continue;
-            const labelList& e = mesh.faceEdges()[facei];
-            const edge diagonal(local.edgeToEVert(e[e.size() - 1 - first[b]]),
-                                local.edgeToEVert(e[e.size() - 1 - second[b]]));
-            if (!splits.insert(facei, diagonal) && splits[facei] != diagonal)
-                FatalErrorInFunction << "Inconsistent coupled cut on " << patch.name() << exit(FatalError);
-        }
-    }
-    const cellCuts synced(mesh, local.pointIsCut(), cutEdges, weights, splits, local.cellLoops(), local.nLoops(), local.cellAnchorPoints(), false);
-    cutter.setRefinement(synced, changes);
-}
-
-// Give a terminated single-layer seed a cap on the fluid side of the wall.
-// Each opened vertex has two copies: the original on the surface and a new
-// one used by the core. Existing tapered layer sides acquire the missing
-// corner, and a face with no seed cell receives a cell between wall and cap.
-bool openSeed(
-    fvMesh& mesh,
-    DynamicList<label>& walls,
-    const DynamicList<bool>& unextruded,
-    boolList& layerCell,
-    const dictionary& quality,
-    prismSubdivisionState& state,
-    const scalar maxVolumeJump,
-    Map<label>& capWall,
-    labelList& originalCells)
-{
-    labelList& openingReductions = state.openingReductions;
-    const label np = mesh.nPoints();
-    boolList surface(np, false), core(np, false), selected(mesh.nFaces(), false);
-    vectorField normal(np, Zero), constraint(np, Zero);
-    scalarField length(np, GREAT);
-    for (const label fi : walls)
-    {
-        selected[fi] = true;
-        const face& f = mesh.faces()[fi];
-        const vector n = -normalised(mesh.faceAreas()[fi]);
-        forAll(f, j)
-        {
-            const label p = f[j];
-            surface[p] = true;
-            normal[p] += n;
-            length[p] = min(length[p], mag(mesh.points()[p] - mesh.points()[f.nextLabel(j)]));
-            length[p] = min(length[p], mag(mesh.points()[p] - mesh.points()[f.prevLabel(j)]));
-        }
-    }
-    // Seed openings start at wall faces the face/edge cutter could not cover.
-    // Estimate available normal depth from the core volume and all its exposed
-    // wall faces, including split wall polygons belonging to the same cell.
-    scalarField exposedArea(mesh.nCells(), Zero), room(np, GREAT);
-    forAll(walls, w) if (unextruded[w])
-        exposedArea[mesh.faceOwner()[walls[w]]] += mag(mesh.faceAreas()[walls[w]]);
-    boolList gapPoint(np, false);
+    scalarField local(walls.size());
+    label full = 0;
+    scalar area = 0, coveredArea = 0;
     forAll(walls, w)
     {
-        if (!unextruded[w])
-            continue;
-        const label c = mesh.faceOwner()[walls[w]];
-        for (const label p : mesh.faces()[walls[w]])
+        const scalar a = mag(mesh.faceAreas()[walls[w]]);
+        area += a;
+        if (complete[w])
         {
-            gapPoint[p] = gapPoint[p] || state.gaps[w];
-            room[p] = min(room[p], mesh.cellVolumes()[c] / exposedArea[c]);
+            ++full;
+            coveredArea += a;
         }
+        local[w] = wallDistance(mesh, walls[w]);
     }
-    syncTools::syncPointList(mesh, gapPoint, orEqOp<bool>(), false);
-    syncTools::syncPointList(mesh, room, minEqOp<scalar>(), scalar(GREAT));
-    // The existing edge fan follows the intersection of distinct selected
-    // patches. An averaged displacement there would pinch a well-graded fan.
-    labelList firstPatch(np, labelMax), lastPatch(np, -1);
-    for (const label fi : walls)
-    {
-        const label patch = mesh.boundaryMesh().whichPatch(fi);
-        for (const label p : mesh.faces()[fi])
-        {
-            firstPatch[p] = min(firstPatch[p], patch);
-            lastPatch[p] = max(lastPatch[p], patch);
-        }
-    }
-    syncTools::syncPointList(mesh, firstPatch, minEqOp<label>(), labelMax);
-    syncTools::syncPointList(mesh, lastPatch, maxEqOp<label>(), label(-1));
-    boolList seam(np, false);
-    forAll(firstPatch, p) if (firstPatch[p] < lastPatch[p]) for (const label c : mesh.pointCells()[p]) for (const label q : mesh.cellPoints()[c]) seam[q] = true;
-    syncTools::syncPointList(mesh, seam, orEqOp<bool>(), false);
+    const auto all = sortedDistances(local);
+    if (all.empty())
+        return;
+    reduce(full, sumOp<label>());
+    reduce(area, sumOp<scalar>());
+    reduce(coveredArea, sumOp<scalar>());
+    Info << nl << "Verified " << target << "-prism columns:" << nl
+         << "    full columns    " << full << '/' << all.size()
+         << " (" << 100.0 * full / all.size() << "%)" << nl << "    wall area       "
+         << 100 * coveredArea / max(area, VSMALL) << "%" << nl;
 
-    // A hole can occupy several unextruded polygons. Opening just one corner
-    // of its neighbour creates a sliver. Follow connected unextruded faces
-    // up to the extruded perimeter or a protected patch junction.
-    bool grew;
+    const label n = all.size();
+    Info << nl << "Wall-normal cell centre distance (m):" << nl
+         << "    min       " << all.first() << nl
+         << "    mean      " << average(all) << nl
+         << "    median    " << 0.5 * (all[(n - 1) / 2] + all[n / 2]) << nl
+         << "    p99       " << all[label(0.99 * (n - 1))] << nl
+         << "    max       " << all.last() << nl;
+    const scalar peak = reportMeshStatistics(mesh, "on final mesh", false, limits.volumeRatio);
+    limits.report(mesh, walls, peak);
+}
+
+// A bit denotes a planned interface, counted outwards from the wall.
+// The same bit on a shared edge always denotes the same physical point.
+using CutMask = uint64_t;
+
+// Order a single closed cross-section using the winding of the side faces.
+// A disconnected contact cannot be divided by one plane of interfaces.
+labelList sectionLoop(const fvMesh& mesh, label c, const boolList& surface)
+{
+    Map<label> links;
+    for (label fi : mesh.cells()[c])
+    {
+        const face& f = mesh.faces()[fi];
+        label out = -1, in = -1;
+        forAll(f, i)
+        {
+            if (surface[f[i]] == surface[f.nextLabel(i)])
+                continue;
+            label& slot = surface[f[i]] ? out : in;
+            if (slot >= 0)
+                return {};
+            slot = mesh.faceEdges()[fi][i];
+        }
+        if (out < 0)
+            continue;
+        if (mesh.faceOwner()[fi] != c)
+            Foam::Swap(out, in);
+        if (!links.insert(in, out))
+            return {};
+    }
+    if (links.size() < 3)
+        return {};
+    labelList loop(links.size());
+    label e = links.begin().key();
+    forAll(loop, i)
+    {
+        if (!links.found(e) || (i && e == loop[0]))
+            return {};
+        loop[i] = e;
+        e = links[e];
+    }
+    if (e != loop[0])
+        return {};
+    return loop;
+}
+
+// Sum the geometric series directly to handle ratios near one.
+scalar stackFactor(label n, scalar ratio)
+{
+    scalar factor = 1;
+    for (label i = 1; i < n; ++i)
+        factor = 1 + ratio * factor;
+    return factor;
+}
+
+// Use a global median so the reference is independent of MPI partitioning.
+scalar medianThickness(const DynamicList<scalar>& samples)
+{
+    const auto all = sortedDistances(scalarField(samples));
+    if (all.empty())
+        FatalErrorInFunction << "No positive seed layer thicknesses on selected patches" << exit(FatalError);
+    return 0.5 * (all[(all.size() - 1) / 2] + all[all.size() / 2]);
+}
+
+// Adjust the progression on each rail to fit the common first height.
+scalarField interfacePositions(scalar length, scalar height, scalar growth, label n)
+{
+    scalarField x(n + 1, Zero);
+    scalar ratio = growth;
+    const scalar nominal = length / stackFactor(n, growth);
+    const scalar first = clamp(nominal, 0.98 * height, 1.02 * height);
+    if (first != nominal)
+    {
+        scalar lo = growth < 1 ? 0 : 1, hi = max(scalar(1), std::pow(length / first, 1.0 / (n - 1)));
+        for (label k = 0; k < 24; ++k)
+        {
+            const scalar r = (lo + hi) / 2;
+            if (first * stackFactor(n, r) < length)
+                lo = r;
+            else
+                hi = r;
+        }
+        ratio = (lo + hi) / 2;
+    }
+    scalar step = 1 / stackFactor(n, ratio);
+    for (label i = 1; i < n; ++i)
+    {
+        x[i] = x[i - 1] + step;
+        step *= ratio;
+    }
+    x[n] = 1;
+    return x;
+}
+
+// Build the complete trial in one topology change. Adjacent columns may omit
+// different interfaces: the shared side uses their union, with extra vertices
+// on its edges whenever a third column needs them.
+autoPtr<mapPolyMesh> buildColumns(const fvMesh& mesh, const boolList& surface, const labelListList& loops, const List<scalarField>& positions, const List<CutMask>& cuts, label n, autoPtr<fvMesh>& trial)
+{
+    polyTopoChange change(mesh);
+    List<CutMask> edgeCuts(mesh.nEdges(), Zero), side(mesh.nFaces(), Zero);
+    forAll(cuts, c) if (cuts[c])
+    {
+        for (label e : loops[c])
+            edgeCuts[e] |= cuts[c];
+        for (label f : mesh.cells()[c])
+            side[f] |= cuts[c];
+    }
+    syncTools::syncFaceList(mesh, side, bitOrEqOp<CutMask>());
+    syncTools::syncEdgeList(mesh, edgeCuts, bitOrEqOp<CutMask>(), CutMask(0));
+    labelListList points(mesh.nEdges()), layers(mesh.nCells());
+    forAll(edgeCuts, e) if (edgeCuts[e])
+    {
+        const edge& rail = mesh.edges()[e];
+        const label a = surface[rail.start()] ? rail.start() : rail.end();
+        const label b = rail.otherVertex(a);
+        auto& ids = points[e];
+        ids.setSize(n + 1, -1);
+        ids[0] = a;
+        ids[n] = b;
+        for (label k = 1; k < n; ++k)
+            if (edgeCuts[e] & (CutMask(1) << k))
+                ids[k] = change.addPoint(mesh.points()[a] + positions[e][k] * (mesh.points()[b] - mesh.points()[a]), a, -1, true);
+    }
+    // The original cell remains next to the wall. Each cut creates one cell
+    // farther out and one internal cap with an outward normal.
+    forAll(cuts, c) if (cuts[c])
+    {
+        DynamicList<label> zones;
+        change.cellZones(c, zones);
+        labelList& stack = layers[c];
+        stack.setSize(n);
+        stack[0] = c;
+        for (label k = 1; k < n; ++k)
+        {
+            stack[k] = stack[k - 1];
+            if (!(cuts[c] & (CutMask(1) << k)))
+                continue;
+            stack[k] = change.addCell(-1, -1, -1, c, zones);
+            face cap(loops[c].size());
+            forAll(cap, i) cap[i] = points[loops[c][i]][k];
+            change.addFace(cap, stack[k - 1], stack[k], -1, -1, -1, false, -1, -1, false);
+        }
+    }
+
+    // Reuse the first polygon and inherit boundary and zone data for each strip.
+    const auto master = syncTools::getMasterFaces(mesh);
+    forAll(mesh.faces(), fi)
+    {
+        const face& f = mesh.faces()[fi];
+        const label own = mesh.faceOwner()[fi], nei = mesh.isInternalFace(fi) ? mesh.faceNeighbour()[fi] : -1;
+        const auto& edges = mesh.faceEdges()[fi];
+        bool split = false;
+        for (label e : edges)
+            split |= bool(edgeCuts[e]);
+        if (!split && (!side[fi] || surface[f[0]]))
+            continue;
+        const label patch = nei < 0 ? mesh.boundaryMesh().whichPatch(fi) : -1;
+        DynamicList<label> zones;
+        DynamicList<bool> flips;
+        change.faceZones(fi, zones, flips);
+        auto emit = [&](face poly, label k, bool add) {
+            label a = cuts[own] ? layers[own][k] : own;
+            label b = nei >= 0 && cuts[nei] ? layers[nei][k] : nei;
+            const bool reverse = b >= 0 && b < a;
+            if (reverse)
+            {
+                Foam::Swap(a, b);
+                poly.flip();
+                for (bool& flip : flips)
+                    flip = !flip;
+            }
+            if (add)
+                change.addFace(poly, a, b, -1, -1, fi, reverse, patch, zones, flips);
+            else
+                change.modifyFace(poly, fi, a, b, reverse, patch, zones, flips);
+            if (reverse)
+                for (bool& flip : flips)
+                    flip = !flip;
+        };
+        if (!split)
+        {
+            emit(f, n - 1, false);
+            continue;
+        }
+        // A passive neighbour needs the extra edge points but no new faces.
+        if (!side[fi])
+        {
+            DynamicList<label> polygon;
+            forAll(f, i)
+            {
+                polygon.append(f[i]);
+                const auto& ids = points[edges[i]];
+                if (ids.empty())
+                    continue;
+                for (label k = 1; k < n; ++k)
+                {
+                    const label p = ids[surface[f[i]] ? k : n - k];
+                    if (p >= 0)
+                        polygon.append(p);
+                }
+            }
+            emit(face(polygon), 0, false);
+            continue;
+        }
+        label ia = -1, ib = -1;
+        forAll(f, i) if (edgeCuts[edges[i]])(surface[f[i]] ? ia : ib) = i;
+        const auto& a = points[edges[ia]];
+        const auto& b = points[edges[ib]];
+        label low = 0;
+        for (label high = 1; high <= n; ++high)
+        {
+            if (high < n && !(side[fi] & (CutMask(1) << high)))
+                continue;
+            DynamicList<label> polygon;
+            for (label k = low; k <= high; ++k)
+                if (a[k] >= 0)
+                    polygon.append(a[k]);
+            const label startA = polygon.size() - 1;
+            if (high == n)
+                for (label j = f.fcIndex(ia); j != ib; j = f.fcIndex(j))
+                    polygon.append(f[f.fcIndex(j)]);
+            const label startB = polygon.size() - (high == n);
+            for (label k = high - (high == n); k >= low; --k)
+                if (b[k] >= 0)
+                    polygon.append(b[k]);
+            if (!low)
+                for (label j = f.fcIndex(ib); j != ia; j = f.fcIndex(j))
+                    polygon.append(f[f.fcIndex(j)]);
+            if (polygon.last() == polygon.first())
+                polygon.remove();
+            // Coupled copies must start at the same vertex and wind oppositely.
+            if (nei < 0)
+            {
+                const label start = master[fi] ? startA : startB;
+                std::rotate(polygon.begin(), polygon.begin() + start, polygon.end());
+            }
+            emit(face(polygon), low, low > 0);
+            low = high;
+        }
+    }
+    const IOobject io(mesh.name(), mesh.time().timeName(), mesh.time(), IOobject::NO_READ, IOobject::NO_WRITE, false);
+    return change.makeMesh(trial, io, mesh);
+}
+
+// Limit the number of neighbour interfaces ending inside each planned
+// interval. Work on the seed graph before allocating any new mesh entities.
+void balanceColumns(const fvMesh& mesh, List<CutMask>& cuts, const labelList& kind, const boolList& surface, const prismLimits& limits, label n)
+{
+    if (limits.faces == labelMax)
+        return;
+    DynamicList<label> sides;
+    forAll(mesh.faces(), f)
+    {
+        bool mixed = false;
+        for (label p : mesh.faces()[f])
+            mixed |= surface[p] != surface[mesh.faces()[f][0]];
+        if (mixed)
+            sides.append(f);
+    }
+    bool changed;
     do
     {
-        grew = false;
-        forAll(walls, w)
+        List<CutMask> both(mesh.nFaces(), Zero), veto(mesh.nFaces(), Zero);
+        for (label f : sides)
         {
-            if (!unextruded[w])
+            both[f] = cuts[mesh.faceOwner()[f]];
+            if (mesh.isInternalFace(f))
+                both[f] |= cuts[mesh.faceNeighbour()[f]];
+        }
+        syncTools::syncFaceList(mesh, both, bitOrEqOp<CutMask>());
+        forAll(kind, c) if (kind[c] >= 0)
+        {
+            CutMask others = 0;
+            const cell& faces = mesh.cells()[c];
+            for (label f : faces)
+                others |= both[f];
+            others &= ~cuts[c];
+            if (!others)
                 continue;
-            const face& f = mesh.faces()[walls[w]];
-            bool active = false;
-            for (const label p : f)
-                active = active || (gapPoint[p] && !seam[p]);
-            if (!active)
-                continue;
-            for (const label p : f)
-                if (!seam[p] && !gapPoint[p])
+            label low = 0;
+            for (label high = 1; high <= n; ++high)
+            {
+                if (high < n && !(cuts[c] & (CutMask(1) << high)))
+                    continue;
+                const CutMask interval = (high == 64 ? ~CutMask(0) : (CutMask(1) << high) - 1) & ~((CutMask(1) << low) - 1);
+                const CutMask hanging = others & interval;
+                low = high;
+                if (!hanging)
+                    continue;
+                label count = 0;
+                for (label f : faces)
+                    count += __builtin_popcountll(both[f] & hanging);
+                // An end cell gains a cap unless it already has a base.
+                label base = faces.size();
+                if (cuts[c])
                 {
-                    gapPoint[p] = true;
-                    grew = true;
+                    label sides = 0;
+                    for (label f : faces)
+                        sides += bool(both[f]);
+                    base = max(base, sides + 2);
                 }
-        }
-        syncTools::syncPointList(mesh, gapPoint, orEqOp<bool>(), false);
-        reduce(grew, orOp<bool>());
-    } while (grew);
-    // A core-only rank can share the same point without owning a wall face.
-    boolList keep(surface);
-    syncTools::syncPointList(mesh, surface, orEqOp<bool>(), false);
-    forAll(surface, p)
-    {
-        if (surface[p])
-            for (const label c : mesh.pointCells(p))
-                if (!layerCell[c])
+                const label budget = max(label(0), limits.faces - base);
+                // Drop alternate interfaces together, keeping common
+                // levels on every side of the same transition cell.
+                for (label step = 1; count > budget && step < n; step *= 2)
                 {
-                    core[p] = true;
-                    break;
+                    CutMask drop = 0;
+                    for (label k = step; k < n; k += 2 * step)
+                        drop |= CutMask(1) << k;
+                    for (label f : faces)
+                    {
+                        const CutMask removed = both[f] & hanging & drop;
+                        veto[f] |= removed;
+                        count -= __builtin_popcountll(removed);
+                    }
                 }
-    }
-    syncTools::syncPointList(mesh, core, orEqOp<bool>(), false);
-    if (!returnReduce(core.found(true), orOp<bool>()))
-        return true;
-    syncTools::syncPointList(mesh, normal, plusEqOp<vector>(), vector(Zero));
-    syncTools::syncPointList(mesh, length, minEqOp<scalar>(), scalar(GREAT));
-
-    // At the symmetry plane the cap must move in the plane. Preserve other
-    // physical boundaries unless they are locally planar as well.
-    for (const polyPatch& patch : mesh.boundaryMesh())
-        if (!patch.coupled())
-            forAll(patch, i)
-            {
-                const label fi = patch.start() + i;
-                if (!selected[fi])
-                    for (const label p : mesh.faces()[fi])
-                        constraint[p] += normalised(mesh.faceAreas()[fi]);
-            }
-    syncTools::syncPointList(mesh, constraint, plusEqOp<vector>(), vector(Zero));
-    indirectPrimitivePatch pp(IndirectList<face>(mesh.faces(), walls), mesh.points());
-    const globalIndex globalFaces(mesh.nFaces());
-    const auto edgeFaces = addPatchCellLayer::globalEdgeFaces(mesh, globalFaces, pp);
-    labelList sidePatch, sideZone, inflate;
-    boolList sideFlip;
-    label nPatches;
-    Map<label> procToPatch, patchToProc;
-    addPatchCellLayer::calcExtrudeInfo(true, mesh, globalFaces, edgeFaces, pp, sidePatch, nPatches, procToPatch, patchToProc, sideZone, sideFlip, inflate);
-    // A string of shared edges between the same two wall polygons would add
-    // several faces between the same cells. Keep the original fan on that
-    // string, as well as at non-manifold or unsupported processor junctions.
-    boolList skip(np, false);
-    // Preserve the paired interface when repairing a tapered wall seed.
-    for (const polyPatch& patch : mesh.boundaryMesh())
-        if (isA<cyclicPolyPatch>(patch) || isA<processorCyclicPolyPatch>(patch))
-            for (label p : patch.meshPoints())
-                skip[p] = true;
-    forAll(pp.edges(), i)
-    {
-        const edge& e = pp.edges()[i];
-        const label a = pp.meshPoints()[e.start()], b = pp.meshPoints()[e.end()];
-        if (!core[a] || !core[b])
-            continue;
-        bool unsupported = edgeFaces[i].size() > 2 || sidePatch[i] >= mesh.boundaryMesh().size()
-            || (pp.edgeFaces()[i].size() == 1 && sidePatch[i] < 0);
-        // calcExtrudeInfo indexes remote patches by rank. When an ordinary
-        // and a processor-cyclic patch share a neighbour it can return the
-        // transformed patch for a physical edge. Keep that edge tapered.
-        if (!unsupported && sidePatch[i] >= 0
-            && isA<processorCyclicPolyPatch>(mesh.boundaryMesh()[sidePatch[i]]))
-            unsupported = true;
-        if (edgeFaces[i].size() == 2)
-        {
-            const label w = pp.edgeFaces()[i][0];
-            const label other = edgeFaces[i][0] == globalFaces.toGlobal(walls[w])
-                ? edgeFaces[i][1]
-                : edgeFaces[i][0];
-            for (const label edgej : pp.faceEdges()[w])
-                if (edgej != i && edgeFaces[edgej].found(other))
-                    unsupported = true;
-        }
-        if (unsupported)
-        {
-            skip[a] = true;
-            skip[b] = true;
-        }
-    }
-    // An existing side must have a single wall-to-cap transition at the
-    // point being opened. More complex sides keep their seed connectivity.
-    boolList sideFace(mesh.nFaces(), false);
-    forAll(mesh.faces(), fi)
-    {
-        if (selected[fi])
-            continue;
-        const face& f = mesh.faces()[fi];
-        for (const label p : f)
-            sideFace[fi] = sideFace[fi] || (surface[p] && !core[p]);
-        if (sideFace[fi])
-        {
-            forAll(f, j) if (surface[f.prevLabel(j)] == surface[f.nextLabel(j)])
-                skip[f[j]] = true;
-        }
-    }
-    if (openingReductions.empty())
-        openingReductions.setSize(np, 0);
-    syncTools::syncPointList(mesh, openingReductions, maxEqOp<label>(), label(0));
-    const label maxReductions = 4;
-    forAll(skip, p) if (openingReductions[p] >= maxReductions) skip[p] = true;
-    forAll(normal, p)
-    {
-        const vector n = normalised(constraint[p]);
-        normal[p] -= (normal[p] & n) * n;
-        if (mag(normal[p]) < SMALL)
-            skip[p] = true;
-    }
-    for (const polyPatch& patch : mesh.boundaryMesh())
-        if (!patch.coupled())
-            forAll(patch, i)
-            {
-                const label fi = patch.start() + i;
-                if (!selected[fi])
-                    for (const label p : mesh.faces()[fi])
-                        if (mag(vector(normalised(normal[p])) & vector(normalised(mesh.faceAreas()[fi]))) > SMALL)
-                            skip[p] = true;
-            }
-    syncTools::syncPointList(mesh, skip, orEqOp<bool>(), false);
-    labelList cap(np, -1);
-    polyTopoChange changes(mesh);
-    label nOpen = 0;
-    forAll(cap, p) if (gapPoint[p] && core[p] && !skip[p] && !seam[p])
-    {
-        // An even split leaves comparable volumes on the two sides of a flat cap.
-        const scalar height = std::ldexp(min(length[p], 0.5 * room[p]), -openingReductions[p]);
-        cap[p] = changes.addPoint(mesh.points()[p] + height * normalised(normal[p]), p, -1, true);
-        ++nOpen;
-    }
-    if (!returnReduce(nOpen, sumOp<label>()))
-        return true;
-
-    labelList wallCells(walls.size());
-    DynamicList<label> added;
-    forAll(walls, w)
-    {
-        const label fi = walls[w];
-        const label own = mesh.faceOwner()[fi];
-        wallCells[w] = own;
-        if (!unextruded[w])
-            continue;
-        face top(mesh.faces()[fi]);
-        bool opened = false;
-        for (label& p : top)
-            if (cap[p] >= 0)
-            {
-                p = cap[p];
-                opened = true;
-            }
-        if (!opened)
-            continue;
-        DynamicList<label> zones;
-        changes.cellZones(own, zones);
-        const label celli = changes.addCell(-1, -1, -1, own, zones);
-        added.append(celli);
-        wallCells[w] = celli;
-        DynamicList<bool> flips;
-        changes.faceZones(fi, zones, flips);
-        changes.modifyFace(mesh.faces()[fi], fi, celli, -1, false, mesh.boundaryMesh().whichPatch(fi), zones, flips);
-        const label capFace = changes.addFace(top, own, celli, -1, -1, fi, false, -1, -1, false);
-        capWall.insert(capFace, w);
-    }
-
-    forAll(mesh.faces(), fi)
-    {
-        if (selected[fi])
-            continue;
-        const face& f = mesh.faces()[fi];
-        bool affected = false;
-        for (const label p : f)
-            affected = affected || cap[p] >= 0;
-        if (!affected)
-            continue;
-        DynamicList<label> verts;
-        forAll(f, j)
-        {
-            const label p = f[j];
-            if (cap[p] < 0)
-            {
-                verts.append(p);
-                continue;
-            }
-            // A side triangle spans a wall edge and the existing cap point.
-            // Insert the missing longitudinal edge in its original winding.
-            if (sideFace[fi] && surface[f.prevLabel(j)])
-            {
-                verts.append(p);
-                keep[p] = true;
-            }
-            verts.append(cap[p]);
-            if (sideFace[fi] && surface[f.nextLabel(j)])
-            {
-                verts.append(p);
-                keep[p] = true;
             }
         }
-        DynamicList<label> zones;
-        DynamicList<bool> flips;
-        changes.faceZones(fi, zones, flips);
-        changes.modifyFace(face(verts), fi, mesh.faceOwner()[fi], mesh.isInternalFace(fi) ? mesh.faceNeighbour()[fi] : -1, false, mesh.boundaryMesh().whichPatch(fi), zones, flips);
-    }
-
-    // A wall edge with both ends formerly collapsed had no side face.
-    forAll(pp.edges(), i)
-    {
-        const edge& e = pp.edges()[i];
-        label a = pp.meshPoints()[e[0]], b = pp.meshPoints()[e[1]];
-        if (!core[a] || !core[b] || (cap[a] < 0 && cap[b] < 0))
-            continue;
-        const labelList& adj = pp.edgeFaces()[i];
-        const label w = adj[0];
-        if (mesh.faces()[walls[w]].edgeDirection(edge(a, b)) < 0)
-            Foam::Swap(a, b);
-        DynamicList<label> verts;
-        verts.append(b);
-        verts.append(a);
-        if (cap[a] >= 0)
-            verts.append(cap[a]);
-        if (cap[b] >= 0)
-            verts.append(cap[b]);
-        face f(verts);
-        label own = wallCells[w], nei = adj.size() == 2 ? wallCells[adj[1]] : -1;
-        if (nei >= 0 && own > nei)
-        {
-            Foam::Swap(own, nei);
-            f.flip();
-        }
-        // calcExtrudeInfo supplies a zone flip in patch-edge orientation.
-        const edge patchEdge(pp.meshPoints()[e[0]], pp.meshPoints()[e[1]]);
-        const bool zoneFlip = sideZone[i] >= 0 && (sideFlip[i] != (f.edgeDirection(patchEdge) < 0));
-        changes.addFace(f, own, nei, -1, -1, inflate[i], false, nei < 0 ? sidePatch[i] : -1, sideZone[i], zoneFlip);
-    }
-    // A rank holding only core faces no longer uses its old surface point.
-    forAll(cap, p) if (cap[p] >= 0 && !keep[p]) changes.removePoint(p, -1);
-    autoPtr<mapPolyMesh> map = changes.changeMesh(mesh, false);
-    mesh.updateMesh(map());
-    if (map().hasMotionPoints())
-        mesh.movePoints(map().preMotionPoints());
-    if (!state.seedReady)
-        originalCells = map().cellMap();
-    for (label& fi : walls)
-        fi = map().reverseFaceMap()[fi];
-    boolList newLayer(mesh.nCells(), false);
-    forAll(newLayer, c) if (map().cellMap()[c] >= 0) newLayer[c] = layerCell[map().cellMap()[c]];
-    for (const label c : added)
-        newLayer[map().reverseCellMap()[c]] = true;
-    layerCell.transfer(newLayer);
-
-    Map<label> mappedCaps;
-    forAllConstIters(capWall, iter)
-        mappedCaps.insert(map().reverseFaceMap()[iter.key()], iter.val());
-    capWall.transfer(mappedCaps);
-
-    // Halve openings around poor seed faces before attempting any cuts.
-    // Replaying the accepted openings gives every cut retry the same topology.
-    if (!state.seedReady)
-    {
-        labelHashSet bad;
-        motionSmoother::checkMesh(false, mesh, quality, bad);
-        boolList moved(mesh.nPoints(), false), badPoint(mesh.nPoints(), false);
-        forAll(cap, p) if (cap[p] >= 0) moved[map().reversePointMap()[cap[p]]] = true;
-        for (const label fi : bad)
-        {
-            bool onFace = false;
-            for (const label p : mesh.faces()[fi])
-                if (moved[p])
-                {
-                    badPoint[p] = true;
-                    onFace = true;
-                }
-            if (!onFace)
+        syncTools::syncFaceList(mesh, veto, bitOrEqOp<CutMask>());
+        changed = false;
+        for (label f : sides)
+            if (veto[f])
             {
-                for (const label p : mesh.cellPoints(mesh.faceOwner()[fi]))
-                    badPoint[p] = true;
-                if (mesh.isInternalFace(fi))
-                    for (const label p : mesh.cellPoints(mesh.faceNeighbour()[fi]))
-                        badPoint[p] = true;
+                const label a = mesh.faceOwner()[f], b = mesh.isInternalFace(f) ? mesh.faceNeighbour()[f] : a;
+                changed |= bool((cuts[a] | cuts[b]) & veto[f]);
+                cuts[a] &= ~veto[f];
+                cuts[b] &= ~veto[f];
             }
-        }
-        // If even one layer is too small for its neighbour, shrinking the
-        // opening would make the jump worse. Restore the original fan there.
-        boolList tooThin(mesh.nPoints(), false);
-        forAllConstIters(capWall, iter)
-        {
-            const label fi = iter.key(), w = iter.val();
-            const label seedCell = mesh.faceOwner()[walls[w]];
-            const label coreCell = mesh.faceOwner()[fi] == seedCell
-                ? mesh.faceNeighbour()[fi]
-                : mesh.faceOwner()[fi];
-            const scalar coreVolume = mesh.cellVolumes()[coreCell];
-            const scalar seedVolume = mesh.cellVolumes()[seedCell];
-            if (coreVolume > maxVolumeJump * seedVolume)
-                for (const label p : mesh.faces()[walls[w]])
-                    tooThin[p] = true;
-            else if (seedVolume > maxVolumeJump * coreVolume)
-                for (const label p : mesh.faces()[walls[w]])
-                    badPoint[p] = true;
-        }
-        syncTools::syncPointList(mesh, badPoint, orEqOp<bool>(), false);
-        syncTools::syncPointList(mesh, tooThin, orEqOp<bool>(), false);
-        label rejected = 0;
-        forAll(cap, p)
-        {
-            if (cap[p] < 0)
-                continue;
-            const label original = map().reversePointMap()[p];
-            if (keep[p] && tooThin[original])
-                openingReductions[p] = maxReductions;
-            else if (badPoint[map().reversePointMap()[cap[p]]] || (keep[p] && badPoint[original]))
-                ++openingReductions[p];
-            else
-                continue;
-            ++rejected;
-        }
-        reduce(rejected, sumOp<label>());
-        if (rejected)
-            return false;
-    }
-    return true;
-}
+    } while (returnReduce(changed, orOp<bool>()));
 }
 
-bool subdividePrisms(autoPtr<fvMesh>& workingMesh, const layerParameters& parameters, const label target, const scalar requestedGrowth, const scalar maxVolumeJump, const bool gapRepair, const label gapRepairMaxIter, const label maxMildFaces, const dictionary& quality, const scalar minimumCoverage, const volScalarField& seedCounts, prismSubdivisionState& state, meshStageTiming& timing, const bool finalAttempt)
+}
+
+// Before extrusion, approximate the requested seed height per snapped face.
+scalar Foam::estimateFirstLayer(const fvMesh& mesh, const layerParameters& params, const labelList& levels, scalar baseSize, const prismLimits& limits)
 {
-
-    fvMesh& mesh = workingMesh();
-    labelList& passLimit = state.passLimit;
-    Map<label> capWall;
-    const word instance = mesh.facesInstance();
-    DynamicList<label> walls;
-    DynamicList<bool> fullSeed;
-    // Faces snappy did not extrude; with a single seed layer their wall cell is cut instead.
-    DynamicList<bool> unextruded;
-    label seed = -1;
-    forAll(parameters.numLayers(), patchi)
+    if (limits.firstLayerThickness > 0)
+        return limits.firstLayerThickness;
+    DynamicList<scalar> samples;
+    forAll(params.numLayers(), p)
     {
-        const label n = parameters.numLayers()[patchi];
-        if (n <= 0)
+        if (params.numLayers()[p] <= 0)
             continue;
-        if (seed != -1 && n != seed)
-            FatalErrorInFunction << "Selected patches must use the same seed depth" << exit(FatalError);
-        seed = n;
-        const auto& patch = mesh.boundaryMesh()[patchi];
-        forAll(patch, i)
+        const scalar depth = layerParameters::layerThickness(
+            params.layerModels()[p], 1, params.firstLayerThickness()[p], params.finalLayerThickness()[p], params.thickness()[p], params.expansionRatio()[p]);
+        for (label c : mesh.boundaryMesh()[p].faceCells())
         {
-            walls.append(patch.start() + i);
-            fullSeed.append(seedCounts.boundaryField()[patchi][i] >= seed);
-            unextruded.append(seedCounts.boundaryField()[patchi][i] <= 0);
+            const scalar h = params.relativeSizes()[p] ? depth * std::ldexp(baseSize, -levels[c]) : depth;
+            if (h > 0)
+                samples.append(h);
         }
+    }
+    return medianThickness(samples) / stackFactor(limits.target, limits.growth);
+}
+
+void Foam::subdividePrisms(autoPtr<fvMesh>& working, const layerParameters& params, const dictionary& quality, prismLimits limits)
+{
+    const label target = limits.target;
+    const scalar growth = limits.growth;
+    const auto& seed = working();
+    const word instance = seed.facesInstance();
+    // Include all selected wall faces, even where extrusion terminated.
+    DynamicList<label> walls;
+    forAll(params.numLayers(), patchi)
+    {
+        const label depth = params.numLayers()[patchi];
+        if (depth <= 0)
+            continue;
+        if (depth != 1)
+            FatalErrorInFunction << "Subdivision requires one seed layer per selected patch" << exit(FatalError);
+        const auto& patch = seed.boundaryMesh()[patchi];
+        forAll(patch, i) walls.append(patch.start() + i);
     }
     const label totalWalls = returnReduce(walls.size(), sumOp<label>());
-    reduce(seed, maxOp<label>());
-    if (!totalWalls || seed <= 0 || target <= seed)
-        FatalErrorInFunction << "Target must exceed the positive seed depth" << exit(FatalError);
+    if (!totalWalls)
+        FatalErrorInFunction << "No wall faces selected for subdivision" << exit(FatalError);
 
-    // Compare to the same seed coordinates the cutter receives. ASCII output
-    // may round the in-memory snappy coordinates when the trial mesh is read back.
-    List<pointField> originalWalls(walls.size());
-    forAll(walls, w)
-        originalWalls[w] = mesh.faces()[walls[w]].points(mesh.points());
-
-    boolList layerCell(mesh.nCells(), false);
-    forAll(layerCell, c) layerCell[c] = seedCounts[c] > 0;
-    List<labelList> originalBase(state.repair ? walls.size() : 0);
-    if (state.repair)
-        forAll(walls, w) if (unextruded[w]) originalBase[w] = mesh.faces()[walls[w]];
-    labelList originalCells;
-    if (state.repair && !openSeed(mesh, walls, unextruded, layerCell, quality, state, maxVolumeJump, capWall, originalCells))
-        return false;
-
-    const bool rebuiltSeed = state.repair && !state.seedReady;
-    state.seedReady = true;
-    boolList hasSeed(walls.size(), false);
-    forAll(walls, w) hasSeed[w] = layerCell[mesh.faceOwner()[walls[w]]];
-
-    // Assign extra subdivisions to the wall side first when the division is uneven.
-    labelList subdivisions(seed);
-    forAll(subdivisions, i) subdivisions[i] = target / seed + (i < target % seed);
-    // A segment spans a consecutive range of final layers in its original seed.
-    struct Segment
+    // Read actual extrusion depths once. Zero marks a missing seed and
+    // must not pull the global reference towards zero.
+    DynamicList<scalar> depths;
     {
-        label seedIndex;
-        label layers;
-    };
-    DynamicList<Segment> segments;
-    forAll(subdivisions, i) segments.append(Segment {i, subdivisions[i]});
-    // Layers in a column after each bisection pass; a column stopped early keeps the
-    // same graded cuts as the full stack, only fewer of them.
-    DynamicList<label> layersAfter(1, seed);
-    {
-        labelList counts(subdivisions);
-        while (counts.size() < target)
-        {
-            DynamicList<label> next;
-            for (const label n : counts)
-            {
-                next.append((n + 1) / 2);
-                if ((n + 1) / 2 < n)
-                    next.append(n - (n + 1) / 2);
-            }
-            counts.transfer(next);
-            layersAfter.append(counts.size());
-        }
+        const volScalarField thickness(IOobject("thickness", seed.time().timeName(), seed, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER), seed);
+        forAll(params.numLayers(), p) if (params.numLayers()[p] > 0) for (scalar h : thickness.boundaryField()[p]) if (h > 0) depths.append(h);
     }
-    const label nPasses = layersAfter.size() - 1;
-    // Protect edges on selected wall faces, including edges shared by two patches.
-    boolList protectedEdges(mesh.nEdges(), false);
-    for (const label wall : walls)
-        for (const label edgei : mesh.faceEdges(wall))
-            protectedEdges[edgei] = true;
-    syncTools::syncEdgeList(mesh, protectedEdges, orEqOp<bool>(), false);
+    const scalar median = medianThickness(depths);
+    const scalar automatic = median / stackFactor(target, growth);
+    const bool manual = limits.firstLayerThickness > 0;
+    const scalar height = manual ? limits.firstLayerThickness : automatic;
+    // Require a feasible stack with a growth rate within a factor of two
+    // of the request. Outward-growing layers must not need to shrink.
+    const scalar low = max(0.2 * automatic, median / stackFactor(target, 2 * growth));
+    const scalar high = min(5 * automatic, median / stackFactor(target, growth >= 1 ? max(1.0, 0.5 * growth) : 0.5 * growth));
+    if (!(automatic > 0 && std::isfinite(automatic)) || (manual && (height < low || height > high)))
+        FatalErrorInFunction << "Invalid firstLayerThickness " << height << " m for " << target
+                             << " layers at growthRatio " << growth << ". Expected [" << low << ", " << high
+                             << "] m or a negative value for automatic sizing (" << automatic << " m)." << exit(FatalError);
+    limits.reference = 0.5 * height;
+    Info << nl << "Prism subdivision:" << nl
+         << "    target layers                " << target << nl
+         << "    growth ratio                 " << growth << nl
+         << "    first layer mode             " << (manual ? "manual" : "automatic") << nl
+         << "    median seed thickness (m)    " << median << nl
+         << "    first layer thickness (m)    " << height << endl;
 
-    // Where snappy stops extruding, the wall points along the layer edge stay on the wall.
-    // A cell above them then touches the wall only along edges or at points, with no wall
-    // face, so no face column reaches it and it stays one thick cell between the cut
-    // stacks. With a single seed layer, such a cell becomes a column anchored on its wall
-    // points: its edges leaving them are cut at the same graded fractions, which carries
-    // the neighbouring fans through the corner. Columns 0..walls.size()-1 are faces, the
-    // rest are these cells, stored as the lowest cell and its wall points.
-    DynamicList<label> pointColumnCells;
-    DynamicList<labelList> pointColumnBases;
-    if (seed == 1)
+    // Identify contacts from the point set, including points owned by another
+    // rank. Track parent cells independently of the number of wall polygons.
+    boolList surface(seed.nPoints(), false);
+    labelList kind(seed.nCells(), -1), parent(seed.nCells(), -1);
+    for (label f : walls)
     {
-        boolList wallPoint(mesh.nPoints(), false);
-        boolList wallCell(mesh.nCells(), false);
-        for (const label wall : walls)
-        {
-            wallCell[mesh.faceOwner()[wall]] = true;
-            for (const label pointi : mesh.faces()[wall])
-                wallPoint[pointi] = true;
-        }
-        // A wall edge may lie on a processor boundary with its faces on the other rank.
-        syncTools::syncPointList(mesh, wallPoint, orEqOp<bool>(), false);
-        forAll(wallCell, celli)
-        {
-            if (wallCell[celli])
-                continue;
-            DynamicList<label> base;
-            for (const label pointi : mesh.cellPoints(celli))
-                if (wallPoint[pointi])
-                    base.append(pointi);
-            if (base.empty() || !columnCell(mesh, celli, base, -1))
-                continue;
-            // The wall points must be connected through cell edges, so the cut forms one loop.
-            labelList front(1, base[0]);
-            labelHashSet reached(front);
-            while (front.size())
-            {
-                DynamicList<label> next;
-                for (const label pointi : front)
-                {
-                    for (const label edgei : mesh.pointEdges()[pointi])
-                    {
-                        const label other = mesh.edges()[edgei].otherVertex(pointi);
-                        if (base.found(other) && mesh.cellEdges(celli).found(edgei) && reached.insert(other))
-                            next.append(other);
-                    }
-                }
-                front.transfer(next);
-            }
-            if (reached.size() != base.size())
-                continue;
-            pointColumnCells.append(celli);
-            pointColumnBases.append(labelList(base));
-        }
+        kind[seed.faceOwner()[f]] = 2;
+        for (label p : seed.faces()[f])
+            surface[p] = true;
     }
-    const label nWalls = walls.size();
-    const label nColumns = nWalls + pointColumnCells.size();
-    // Wall faces retain their order. Edge/point columns can change order when
-    // opening the seed, so recover their learned depths by original cell ID.
-    if (!state.repair)
-        state.originalPointCells = pointColumnCells;
-    boolList seedNeighbourhood;
-    if (rebuiltSeed)
+    syncTools::syncPointList(seed, surface, orEqOp<bool>(), false);
+    forAll(surface, p) if (surface[p]) for (label c : seed.pointCells()[p])
     {
-        passLimit.setSize(nWalls, nPasses);
-        // Changed cap polygons affect neighbouring side faces and cell centres.
-        // Revisit that neighbourhood even if a neighbouring seed did not open.
-        // An identical cap on a later seed reload keeps its learned depths.
-        Map<pointField> currentCaps;
-        boolList touched(mesh.nPoints(), false);
-        forAllConstIters(capWall, iter)
-        {
-            const label w = iter.val();
-            const face& cap = mesh.faces()[iter.key()];
-            pointField coordinates(cap.points(mesh.points()));
-            const auto previous = state.previousCaps.cfind(w);
-            if (!previous.good() || previous() != coordinates)
+        parent[c] = c;
+        if (kind[c] >= 1)
+            continue;
+        kind[c] = 0;
+        for (label e : seed.cellEdges()[c])
+            if (surface[seed.edges()[e].start()] && surface[seed.edges()[e].end()])
             {
-                for (const label p : cap)
+                kind[c] = 1;
+                break;
+            }
+    }
+
+    // Plan each rail once on the seed. A corner has no wall polygon, so use
+    // fewer outer cuts there to avoid tiny wedge and tetrahedron volumes.
+    const label n = target;
+    List<scalarField> positions(seed.nEdges());
+    forAll(seed.edges(), e)
+    {
+        const edge& rail = seed.edges()[e];
+        if (surface[rail.start()] != surface[rail.end()])
+            positions[e] = interfacePositions(rail.mag(seed.points()), height, growth, n);
+    }
+    labelListList loops(seed.nCells());
+    List<CutMask> cuts(seed.nCells(), Zero);
+    forAll(kind, c) if (kind[c] >= 0)
+    {
+        loops[c] = sectionLoop(seed, c, surface);
+        if (loops[c].empty())
+            continue;
+        if (kind[c] < 2)
+            cuts[c] = CutMask(1) << max(label(1), kind[c] == 0 ? n * 9 / 10 : n * 4 / 5);
+        else
+            for (label k = 1; k < n; ++k)
+                cuts[c] |= CutMask(1) << k;
+    }
+    // Validate completed stacks, never intermediate thin cuts against a
+    // temporary uncut remainder. Coarsen only the offending neighbourhood.
+    labelList newWalls(walls.size());
+    for (label attempt = 0;; ++attempt)
+    {
+        balanceColumns(seed, cuts, kind, surface, limits, n);
+        autoPtr<fvMesh> next;
+        const auto map = buildColumns(seed, surface, loops, positions, cuts, n, next);
+        const fvMesh& t = next();
+        const auto& old = map().cellMap();
+        labelHashSet bad;
+        // The first quality check precedes the configured retries.
+        Info << nl << "Subdivision iteration: " << attempt + 1
+             << '/' << limits.maxBatchRetries + 1 << endl;
+        motionSmoother::checkMesh(false, t, quality, bad);
+        const auto small = smallNeighbours(t, limits.volumeRatio);
+        boolList hard(seed.nCells(), false), invalid(t.nCells(), false);
+        boolList touched(seed.nPoints(), false);
+        for (label f : bad)
+        {
+            const label a = old[t.faceOwner()[f]];
+            const label b = t.isInternalFace(f) ? old[t.faceNeighbour()[f]] : a;
+            hard[a] = hard[b] = true;
+            invalid[t.faceOwner()[f]] = true;
+            if (t.isInternalFace(f))
+                invalid[t.faceNeighbour()[f]] = true;
+            if (!cuts[a] && !cuts[b])
+            {
+                for (label p : seed.cellPoints()[a])
                     touched[p] = true;
-                for (const label p : mesh.faces()[walls[w]])
+                for (label p : seed.cellPoints()[b])
                     touched[p] = true;
             }
-            currentCaps.insert(w, std::move(coordinates));
         }
-        forAllConstIters(state.previousCaps, iter) if (!currentCaps.found(iter.key())) for (const label p : mesh.faces()[walls[iter.key()]]) touched[p] = true;
-        state.previousCaps.transfer(currentCaps);
-        syncTools::syncPointList(mesh, touched, orEqOp<bool>(), false);
-        seedNeighbourhood = touched;
-        forAll(touched, p) if (touched[p]) for (const label c : mesh.pointCells()[p]) for (const label q : mesh.cellPoints()[c]) seedNeighbourhood[q] = true;
-        syncTools::syncPointList(mesh, seedNeighbourhood, orEqOp<bool>(), false);
-        forAll(walls, w) for (const label p : mesh.faces()[walls[w]]) if (seedNeighbourhood[p])
+        // Remove just the interface beside an undersized daughter. Appended
+        // children of each seed follow their insertion order from wall to core.
+        List<CutMask> remaining(cuts), remove(seed.nCells(), Zero);
+        forAll(old, c)
         {
-            passLimit[w] = nPasses;
-            break;
+            const label src = old[c];
+            const CutMask top = remaining[src] & -remaining[src];
+            remaining[src] ^= top;
+            if ((invalid[c] || (small[c] && kind[src] == 2 && attempt < 3)) && top)
+                remove[src] |= top;
         }
-    }
-    passLimit.setSize(nColumns, nPasses);
-    if (rebuiltSeed)
-    {
-        state.originalPointCells.setSize(pointColumnCells.size());
-        forAll(pointColumnCells, k)
-        {
-            const label c = pointColumnCells[k];
-            const label original = originalCells.empty() ? c : originalCells[c];
-            state.originalPointCells[k] = original;
-            passLimit[nWalls + k] = state.pointPassLimits.lookup(original, nPasses);
-            for (const label p : mesh.cellPoints()[c])
-                if (seedNeighbourhood[p])
-                {
-                    passLimit[nWalls + k] = nPasses;
-                    break;
-                }
-        }
-    }
-    boolList eligible(nColumns, true);
-    labelList origin(mesh.nCells(), -1);
-    // Keep the repaired cap's seed-side identity even for a single uncut layer.
-    forAllConstIters(capWall, iter)
-        origin[mesh.faceOwner()[walls[iter.val()]]] = iter.val();
-    label pass = 0;
-    while (segments.size() < target)
-    {
-        const label depth = segments.size();
-        labelList cells(depth), bottoms(depth);
-        bitSet cutCells(mesh.nCells());
-        Map<scalar> weights;
-        for (label w = 0; w < nColumns; ++w)
-        {
-            const bool faceColumn = w < nWalls;
-            // The lowest cell of a wall-point column starts on its wall points, not a face.
-            const labelUList& wallBase = faceColumn ? labelUList() : pointColumnBases[w - nWalls];
-            auto baseOf = [&](label level) -> labelUList {
-                return bottoms[level] >= 0 ? labelUList(mesh.faces()[bottoms[level]]) : wallBase;
-            };
-            if (passLimit[w] <= 0 || !eligible[w]
-                || (faceColumn && !(fullSeed[w] || (unextruded[w] && seed == 1)))
-                || (!faceColumn && pointColumnCells[w - nWalls] < 0))
-            {
-                eligible[w] = false;
-                continue;
-            }
-            // A column whose limit is reached keeps its cells; only active columns are traced.
-            if (pass >= passLimit[w])
-                continue;
-            const bool traced = faceColumn
-                ? trace(mesh, walls[w], cells, bottoms)
-                : trace(mesh, pointColumnCells[w - nWalls], -1, wallBase, cells, bottoms);
-            if (!traced)
-            {
-                eligible[w] = false;
-                continue;
-            }
-            if (depth == seed)
-            {
-                forAll(cells, i)
-                {
-                    // Never continue a truncated column into a hexahedral core cell.
-                    if (faceColumn && fullSeed[w] && !layerCell[cells[i]])
-                        eligible[w] = false;
-                    const labelUList base = baseOf(i);
-                    for (const label edgei : mesh.cellEdges(cells[i]))
-                    {
-                        const edge& e = mesh.edges()[edgei];
-                        if (protectedEdges[edgei] && base.found(e.start()) != base.found(e.end()))
-                            eligible[w] = false;
-                    }
-                }
-                if (!eligible[w])
-                    continue;
-                for (const label c : cells)
-                    origin[c] = w;
-            }
-            forAll(segments, level)
-            {
-                const Segment& segment = segments[level];
-                if (segment.layers > 1)
-                {
-                    const label c = cells[level];
-                    const labelUList base = baseOf(level);
-                    // Bisect the layer count at its geometric-series height.
-                    const label lower = (segment.layers + 1) / 2;
-                    const scalar logR = std::log(requestedGrowth);
-                    const scalar fraction = mag(logR) < SMALL
-                        ? scalar(lower) / segment.layers
-                        : std::expm1(lower * logR) / std::expm1(segment.layers * logR);
-                    cutCells.set(c);
-                    for (const label edgei : mesh.cellEdges(c))
-                    {
-                        const edge& e = mesh.edges()[edgei];
-                        const bool from = base.found(e.start());
-                        if (from == base.found(e.end()))
-                            continue;
-                        // Store each common longitudinal edge once in mesh orientation.
-                        const scalar value = from ? fraction : 1.0 - fraction;
-                        auto iter = weights.find(edgei);
-                        if (iter.good() && mag(iter() - value) > SMALL)
-                            FatalErrorInFunction << "Inconsistent longitudinal edge " << edgei << exit(FatalError);
-                        weights.set(edgei, value);
-                    }
-                }
-            }
-        }
-        const labelList edges(weights.toc());
-        scalarField fractions(edges.size());
-        forAll(edges, i) fractions[i] = weights[edges[i]];
-        const autoPtr<cellCuts> localCuts = makePrismCuts([&] {
-            return autoPtr<cellCuts>::New(mesh, cutCells.toc(), labelList(), edges, fractions, false);
-        });
-        const cellCuts& cuts = localCuts();
-        meshCutter cutter(mesh);
-        polyTopoChange changes(mesh);
-        if (Pstream::parRun())
-            setParallelCuts(mesh, cuts, cutter, changes);
-        else
-            cutter.setRefinement(cuts, changes);
-        autoPtr<mapPolyMesh> map = changes.changeMesh(mesh, false);
-        if (!capWall.empty())
-        {
-            // A neighbouring cut may divide a cap into multiple internal faces.
-            Map<label> mappedCaps;
-            const labelList& oldFaces = map().faceMap();
-            forAll(oldFaces, fi)
-            {
-                const auto iter = capWall.cfind(oldFaces[fi]);
-                if (iter.good())
-                    mappedCaps.insert(fi, iter.val());
-            }
-            capWall.transfer(mappedCaps);
-        }
-        labelList newOrigin(mesh.nCells(), -1);
-        forAll(newOrigin, c) if (map().cellMap()[c] >= 0) newOrigin[c] = origin[map().cellMap()[c]];
-        origin.transfer(newOrigin);
-        mesh.updateMesh(map());
-        if (map().hasMotionPoints())
-            mesh.movePoints(map().preMotionPoints());
-        for (label& wall : walls)
-            wall = map().reverseFaceMap()[wall];
-        // A cut wall-point column continues from the piece of its old lowest cell that
-        // still holds all its wall points; wall points themselves are never removed.
-        forAll(pointColumnCells, k)
-        {
-            const label old = pointColumnCells[k];
-            if (old < 0)
-                continue;
-            labelList& base = pointColumnBases[k];
-            for (label& pointi : base)
-                pointi = map().reversePointMap()[pointi];
-            label lowest = -1;
-            for (const label c : mesh.pointCells()[base[0]])
-            {
-                bool holdsBase = map().cellMap()[c] == old;
-                for (const label pointi : base)
-                    holdsBase = holdsBase && mesh.cellPoints(c).found(pointi);
-                if (holdsBase)
-                    lowest = c;
-            }
-            pointColumnCells[k] = lowest;
-        }
-        DynamicList<Segment> next;
-        for (const Segment& segment : segments)
-        {
-            const label lower = (segment.layers + 1) / 2;
-            next.append(Segment {segment.seedIndex, lower});
-            if (lower < segment.layers)
-                next.append(Segment {segment.seedIndex, segment.layers - lower});
-        }
-        segments.transfer(next);
-        ++pass;
-    }
-
-    // Retry from the untouched seed when a cut violates the case quality limits.
-    // Columns touching a bad face lose one bisection pass instead of the whole stack,
-    // so a difficult column still gets as many graded layers as the limits allow.
-    labelHashSet badFaces;
-    motionSmoother::checkMesh(false, mesh, quality, badFaces);
-    // Once only a handful of faces fail, retry only for hard violations.
-    // Keep all volume and other dictionary limits, including stricter user angles.
-    const label nReported = returnReduce(badFaces.size(), sumOp<label>());
-    const bool fewFailures = nReported > 0 && nReported <= maxMildFaces;
-    bool restoreSkewColumns = false;
-    if (!finalAttempt && fewFailures)
-    {
-        dictionary mild(quality);
-        for (const word& key : {word("maxInternalSkewness"), word("maxBoundarySkewness")})
-        {
-            const scalar skew = quality.get<scalar>(key, keyType::REGEX_RECURSIVE);
-            if (skew >= 4 && skew < 4.5)
-                mild.set(key, 4.5);
-        }
-        const scalar angle = quality.get<scalar>("maxNonOrtho", keyType::REGEX_RECURSIVE);
-        if (angle >= 70 && angle < 75)
-            mild.set("maxNonOrtho", 75.0);
-        const labelList reported(badFaces.toc());
-        badFaces.clear();
-        motionSmoother::checkMesh(false, mesh, mild, reported, badFaces);
-        label hard = returnReduce(badFaces.size(), sumOp<label>());
-        // Try retaining one cut, then the seed, near isolated skew faces.
-        // Bound this cleanup to two trials before accepting mild outliers.
-        if (!hard && state.mildSkewCorrections < 2)
-        {
-            dictionary nominalSkew(quality);
-            nominalSkew.set("maxNonOrtho", mild.get<scalar>("maxNonOrtho", keyType::REGEX_RECURSIVE));
-            motionSmoother::checkMesh(false, mesh, nominalSkew, reported, badFaces);
-            hard = returnReduce(badFaces.size(), sumOp<label>());
-            if (hard)
-                restoreSkewColumns = ++state.mildSkewCorrections == 2;
-        }
-        const label tolerated = nReported - hard;
-        if (tolerated > 0)
-            Info << "Tolerating " << tolerated << " mild quality face reports (budget "
-                 << maxMildFaces << ")" << endl;
-    }
-    if (finalAttempt)
-    {
-        // After maxRetries, fall back to the seed only for severe faces: wrongly oriented,
-        // non-orthogonality above 79 degrees or skewness above 6. Milder failures are kept.
-        const scalar severeNonOrtho = 79, severeSkewness = 6;
-        const labelList failed(badFaces.toc());
-        const label nFailed = returnReduce(failed.size(), sumOp<label>());
-        badFaces.clear();
-        polyMeshGeometry::checkFacePyramids(false, 0, mesh, mesh.cellCentres(), mesh.points(), failed, List<labelPair>(), &badFaces);
-        polyMeshGeometry::checkFaceDotProduct(false, severeNonOrtho, mesh, mesh.cellCentres(), mesh.faceAreas(), failed, List<labelPair>(), &badFaces);
-        polyMeshGeometry::checkFaceSkewness(false, severeSkewness, severeSkewness, mesh, mesh.points(), mesh.cellCentres(), mesh.faceCentres(), mesh.faceAreas(), failed, List<labelPair>(), &badFaces);
-        const label nMild = nFailed - returnReduce(badFaces.size(), sumOp<label>());
-        if (nMild)
-            WarningInFunction << "Keeping " << nMild << " faces that fail the quality limits after maxRetries"
-                              << " but are not wrongly oriented, non-orthogonal above " << severeNonOrtho
-                              << " degrees or skewed above " << severeSkewness << endl;
-    }
-    // Coarsen the smaller neighbour. Coarsening the larger cell increases
-    // the jump when a core-side column also received cuts.
-    bitSet volumeLimited(nColumns);
-    scalar worstJump = 0;
-    bool restoreSeed = false;
-    forAllConstIters(capWall, iter)
-    {
-        const label fi = iter.key(), w = iter.val();
-        if (!mesh.isInternalFace(fi))
-            continue;
-        const label own = mesh.faceOwner()[fi], nei = mesh.faceNeighbour()[fi];
-        if ((origin[own] == w) == (origin[nei] == w))
-            continue;
-        const label inner = origin[own] == w ? own : nei;
-        const label outer = inner == own ? nei : own;
-        // Inverted trial cells are handled by the geometric quality check.
-        if (mesh.cellVolumes()[inner] <= 0 || mesh.cellVolumes()[outer] <= 0)
-            continue;
-        const scalar jump = max(mesh.cellVolumes()[outer], mesh.cellVolumes()[inner])
-            / min(mesh.cellVolumes()[outer], mesh.cellVolumes()[inner]);
-        worstJump = max(worstJump, jump);
-        if (jump <= maxVolumeJump)
-            continue;
-        const label smallerColumn = mesh.cellVolumes()[inner] <= mesh.cellVolumes()[outer] ? w : origin[outer];
-        if (smallerColumn >= 0 && passLimit[smallerColumn] > 0)
-            volumeLimited.set(smallerColumn);
-        else
-        {
-            for (const label p : originalBase[w])
-                state.openingReductions[p] = 4;
-            restoreSeed = true;
-        }
-    }
-    // Keep what this trial learned elsewhere before reopening a local seed.
-    const bool rebuild = returnReduce(restoreSeed, orOp<bool>());
-    if (rebuild)
-        state.seedReady = false;
-    const label badCount = returnReduce(badFaces.size(), sumOp<label>());
-    bool needsRetry = false;
-    if (badCount || returnReduce(volumeLimited.any(), orOp<bool>()))
-    {
-        // Blame the columns on either side of a bad face. When neither side can lose a
-        // pass (a core cell or an already uncut column), the face was disturbed by cuts
-        // in nearby columns, which split its edges and shift the cell centres, so blame
-        // the columns around its points instead.
-        // After maxRetries, every column that can change a severe face loses all passes,
-        // so the next attempt restores the seed geometry there instead of keeping the face.
-        bitSet implicated(volumeLimited);
-        boolList badPoints(mesh.nPoints(), false);
-        labelList sideOrigin(mesh.nBoundaryFaces(), -1);
-        forAll(sideOrigin, b)
-        {
-            const label w = origin[mesh.faceOwner()[mesh.nInternalFaces() + b]];
-            sideOrigin[b] = w >= 0 && passLimit[w] > 0 ? w : -1;
-        }
-        syncTools::swapBoundaryFaceList(mesh, sideOrigin);
-        // The owner-pyramid check flags a coupled face only on the rank whose cell fails.
-        // Share the flag so the other rank also blames the columns on its side.
-        boolList remoteBad(mesh.nBoundaryFaces(), false);
-        for (const label facei : badFaces)
-            if (!mesh.isInternalFace(facei))
-                remoteBad[facei - mesh.nInternalFaces()] = true;
-        syncTools::swapBoundaryFaceList(mesh, remoteBad);
-        forAll(remoteBad, b) if (remoteBad[b]) badFaces.insert(mesh.nInternalFaces() + b);
-        // Points touched by a cut column in this attempt.
-        boolList cutPoint(mesh.nPoints(), false);
-        forAll(origin, c) if (origin[c] >= 0) for (const label pointi : mesh.cellPoints()[c]) cutPoint[pointi] = true;
-        syncTools::syncPointList(mesh, cutPoint, orEqOp<bool>(), false);
-        for (const label facei : badFaces)
-        {
-            label own = origin[mesh.faceOwner()[facei]];
-            label nei = mesh.isInternalFace(facei) ? origin[mesh.faceNeighbour()[facei]] : -1;
-            if (own >= 0 && passLimit[own] <= 0)
-                own = -1;
-            if (nei >= 0 && passLimit[nei] <= 0)
-                nei = -1;
-            if (own >= 0)
-                implicated.set(own);
-            if (nei >= 0)
-                implicated.set(nei);
-            // A column on the other rank is blamed there through its own copy of the face.
-            const bool remote = !mesh.isInternalFace(facei) && sideOrigin[facei - mesh.nInternalFaces()] >= 0;
-            if (!finalAttempt && !fewFailures && (own >= 0 || nei >= 0 || remote))
-                continue;
-            const face& f = mesh.faces()[facei];
-            bool nearCut = false;
-            for (const label pointi : f)
-                nearCut = nearCut || cutPoint[pointi];
-            if (nearCut && !finalAttempt && !fewFailures)
-            {
-                // Cuts touching the face points split its edges; blame those columns first.
-                for (const label pointi : f)
-                    badPoints[pointi] = true;
-                continue;
-            }
-            // Cuts that only touch the owner or neighbour cell still move its centre through
-            // its split faces. Their columns are all that can change the face, so blame them.
-            // A remote neighbour is covered by the other rank's copy of the face.
-            for (const label pointi : mesh.cellPoints()[mesh.faceOwner()[facei]])
-                badPoints[pointi] = true;
-            if (mesh.isInternalFace(facei))
-                for (const label pointi : mesh.cellPoints()[mesh.faceNeighbour()[facei]])
-                    badPoints[pointi] = true;
-        }
-        syncTools::syncPointList(mesh, badPoints, orEqOp<bool>(), false);
-        forAll(badPoints, pointi) if (badPoints[pointi]) for (const label c : mesh.pointCells()[pointi]) if (origin[c] >= 0) implicated.set(origin[c]);
-        label lowered = 0;
-        for (const label w : implicated)
-        {
-            if (passLimit[w] > 0)
-            {
-                // Near convergence, keep a first cut where possible instead of
-                // replaying every intermediate depth for a few hard failures.
-                --passLimit[w];
-                if (finalAttempt || (restoreSkewColumns && !volumeLimited[w]))
-                    passLimit[w] = 0;
-                else if (fewFailures && !volumeLimited[w])
-                    passLimit[w] = min(passLimit[w], label(1));
-                if (w >= nWalls)
-                {
-                    const label original = state.originalPointCells[w - nWalls];
-                    if (original >= 0)
-                        state.pointPassLimits.set(original, passLimit[w]);
-                }
-                ++lowered;
-            }
-        }
-        reduce(lowered, sumOp<label>());
-        if (lowered)
-        {
-            // Once an original wall column has exhausted its cuts, a new seed
-            // is necessary there. Finish quality convergence on that seed.
-            if (seed != 1 || state.repair)
-                return false;
-            bool exhaustedWall = false;
-            for (const label w : implicated)
-                exhaustedWall |= w < nWalls && unextruded[w] && passLimit[w] == 0;
-            if (!returnReduce(exhaustedWall, orOp<bool>()))
-                return false;
-            needsRetry = true;
-        }
-        else
-        {
-            // No cut column can change these faces, so they already fail in the seed mesh.
-            WarningInFunction << "No cut column affects the " << badCount
-                              << " bad faces; keeping them from the seed mesh" << endl;
-        }
-    }
-
-    if (rebuild)
-        return false;
-
-    // Seed extrusion already counts as a layer. For an originally unextruded
-    // face, verify an actual internal cut with both daughters from its column.
-    boolList gaps(walls.size(), false);
-    labelList pair(2), bases(2);
-    label zeroLayers = 0;
-    forAll(walls, w) if (unextruded[w] && !hasSeed[w])
-    {
-        gaps[w] = (needsRetry && passLimit[w] == 0)
-            || !trace(mesh, walls[w], pair, bases)
-            || origin[pair[0]] != w || origin[pair[1]] != w;
-        zeroLayers += gaps[w];
-    }
-    reduce(zeroLayers, sumOp<label>());
-    if (seed == 1 && !state.repair && zeroLayers)
-    {
-        state.gaps.transfer(gaps);
-        // The next trial starts seed repair with a fresh mesh.
-        timing.finishStage("Prism subdivision");
-        timing.startStage();
-        state.repair = true;
-        state.mildSkewCorrections = 0;
-        state.seedReady = false;
-        return false;
-    }
-
-    // An unaccepted trial must never reach the write or final gap-repair path.
-    if (needsRetry)
-        return false;
-
-    reduce(worstJump, maxOp<scalar>());
-    if (worstJump > 0)
-        Info << "Largest adjacent volume ratio at a repaired cap: " << worstJump << endl;
-    Info << "Originally unextruded wall faces still without a layer: " << zeroLayers << endl;
-
-    // Verify the new cap-to-cap connectivity before writing the final mesh.
-    labelList cells(target), bottoms(target);
-    boolList completeWall(walls.size(), false);
-    label finalFaceCount = 0;
-    forAll(parameters.numLayers(), patchi) if (parameters.numLayers()[patchi] > 0)
-        finalFaceCount += mesh.boundaryMesh()[patchi].size();
-    if (finalFaceCount != walls.size())
-        FatalErrorInFunction << "Wall face count changed" << exit(FatalError);
-    labelList partialCounts(nPasses + 1, Zero);
-    label unextrudedComplete = 0, unextrudedTotal = 0;
-    forAll(walls, w)
-    {
-        const label wall = walls[w];
-        const pointField& oldFace = originalWalls[w];
-        const face& newFace = mesh.faces()[wall];
-        if (oldFace.size() != newFace.size())
-            FatalErrorInFunction << "Wall polygon changed" << exit(FatalError);
-        // Face loops can rotate during remapping. Their ordered coordinates must match.
-        label start = -1;
-        forAll(newFace, j) if (mesh.points()[newFace[j]] == oldFace[0]) start = j;
-        forAll(oldFace, j)
-        {
-            if (start == -1 || mesh.points()[newFace[(start + j) % newFace.size()]] != oldFace[j])
-                FatalErrorInFunction << "Wall geometry changed" << exit(FatalError);
-        }
-
-        unextrudedTotal += unextruded[w];
-        if (!eligible[w])
-            continue;
-        if (passLimit[w] <= 0)
-            continue;
-        if (passLimit[w] < nPasses)
-        {
-            ++partialCounts[passLimit[w]];
-            continue;
-        }
-        completeWall[w] = fullWallColumn(mesh, wall, w, origin, cells, bottoms);
-        if (completeWall[w])
-            unextrudedComplete += unextruded[w];
-    }
-    reduce(partialCounts, sumOp<labelList>());
-    Info << "Unextruded wall faces whose wall cell received the full stack: "
-         << returnReduce(unextrudedComplete, sumOp<label>()) << '/' << returnReduce(unextrudedTotal, sumOp<label>()) << nl;
-    // Cells touching the wall only along edges or at points, cut from their wall points.
-    label pointComplete = 0;
-    forAll(pointColumnCells, k)
-    {
-        const label w = nWalls + k;
-        if (!eligible[w] || passLimit[w] < nPasses || pointColumnCells[k] < 0
-            || !trace(mesh, pointColumnCells[k], -1, pointColumnBases[k], cells, bottoms))
-            continue;
-        bool ownColumn = true;
-        for (const label c : cells)
-            ownColumn = ownColumn && origin[c] == w;
-        pointComplete += ownColumn;
-    }
-    Info << "Cells touching the wall only at edges or points that received the full stack: "
-         << returnReduce(pointComplete, sumOp<label>()) << '/' << returnReduce(pointColumnCells.size(), sumOp<label>()) << nl;
-    for (label p = 1; p < nPasses; ++p)
-        Info << "Partially subdivided columns with " << layersAfter[p] << " layers: " << partialCounts[p] << nl;
-    const bool runGapRepair = seed == 1 && gapRepair;
-    if (runGapRepair)
-        Info << "Wall statistics before final gap repair" << endl;
-    const scalar coverage = reportWallStatistics(mesh, walls, completeWall, parameters, target, totalWalls);
-    if (coverage <= minimumCoverage)
-        WarningInFunction << "Prism coverage " << coverage << " does not exceed minimumCoverage "
-                          << minimumCoverage << endl;
-    timing.finishStage(state.repair ? "Prism seed repair" : "Prism subdivision");
-    // Only the final gap-filling pass is optional.
-    if (runGapRepair)
-    {
-        timing.startStage();
-        reportPrismVolumeJump(mesh, "before final gap repair");
-        repairPrismGaps(workingMesh, walls, origin, nColumns, quality, maxVolumeJump, gapRepairMaxIter);
-        reportPrismVolumeJump(workingMesh(), "after final gap repair");
-        // A repaired column can reach the target independently of its original pass limit.
-        const fvMesh& finalMesh = workingMesh();
         forAll(walls, w)
-            completeWall[w] = fullWallColumn(finalMesh, walls[w], w, origin, cells, bottoms);
-        Info << "Wall statistics after final gap repair" << endl;
-        reportWallStatistics(finalMesh, walls, completeWall, parameters, target, totalWalls);
-        timing.finishStage("Final gap repair");
+        {
+            const label f = map().reverseFaceMap()[walls[w]];
+            newWalls[w] = f;
+            const label c = old[t.faceOwner()[f]];
+            if (wallDistance(t, f) < limits.minimum())
+                remove[c] |= cuts[c] & -cuts[c];
+        }
+        syncTools::syncPointList(seed, touched, orEqOp<bool>(), false);
+        label changed = 0;
+        forAll(cuts, c) if (cuts[c])
+        {
+            bool adjacent = false;
+            for (label p : seed.cellPoints()[c])
+                adjacent |= touched[p];
+            if (!adjacent && !hard[c] && !remove[c])
+                continue;
+            const CutMask before = cuts[c];
+            if (adjacent || (hard[c] && (attempt >= 2 || !remove[c])))
+            {
+                CutMask keep = 0;
+                label j = 0;
+                if (attempt < 4)
+                    for (CutMask m = cuts[c]; m; m &= m - 1)
+                        if (++j % 2 == 0)
+                            keep |= m & -m;
+                cuts[c] = keep;
+            }
+            else
+                cuts[c] &= ~remove[c];
+            // Try a single shared interface before abandoning a contact.
+            // Keep it farther from the vertex on tapered contacts.
+            if (!cuts[c] && attempt < 4)
+            {
+                const label k = kind[c] == 2 && attempt < 2 ? (n + 1) / 2 : n * 3 / 4;
+                const CutMask single = CutMask(1) << k;
+                if (before != single)
+                    cuts[c] = single;
+            }
+            ++changed;
+        }
+        reduce(changed, sumOp<label>());
+        const label failures = returnReduce(bad.size(), sumOp<label>());
+        if (changed && attempt < limits.maxBatchRetries)
+            continue;
+        if (failures)
+            FatalErrorInFunction << failures << " invalid faces remain after subdivision" << exit(FatalError);
+        parent = old;
+        forAll(parent, c) if (kind[parent[c]] < 0) parent[c] = -1;
+        forAll(walls, w) walls[w] = newWalls[w];
+        working = std::move(next);
+        break;
     }
-    else
+
+    Info << nl << "Final mesh statistics" << nl << "---------------------" << nl;
+    // Count actual child cells, including seeds for which no loop was possible.
+    labelList descendants(kind.size(), Zero);
+    for (label c : parent)
+        if (c >= 0)
+            ++descendants[c];
+    Info << "Uncut wall contacts:" << nl;
+    for (label k = 2; k >= 0; --k)
     {
-        if (!gapRepair)
-            Info << "Final prism gap repair disabled" << endl;
-        reportPrismVolumeJump(mesh, "after subdivision");
+        label total = 0, uncut = 0;
+        forAll(kind, c) if (kind[c] == k)
+        {
+            ++total;
+            uncut += descendants[c] < 2;
+        }
+        reduce(total, sumOp<label>());
+        reduce(uncut, sumOp<label>());
+        Info << (k == 2 ? "    face     " : k == 1 ? "    edge     "
+                                                   : "    point    ")
+             << uncut << '/' << total << endl;
     }
-    workingMesh().setInstance(instance);
-    if (!workingMesh().write())
+    fvMesh& result = working();
+    label actualWalls = 0;
+    for (label i = 0; i < result.boundaryMesh().nNonProcessor(); ++i)
+        if (params.numLayers()[i] > 0)
+            actualWalls += result.boundaryMesh()[i].size();
+    if (returnReduce(actualWalls, sumOp<label>()) != totalWalls)
+        FatalErrorInFunction << "Wall polygon count changed" << exit(FatalError);
+    boolList full(walls.size(), false);
+    labelList cells(target), bottoms(target);
+    // Measure expansion from successive cap centres on verified stacks.
+    DynamicList<scalar> ratios;
+    const auto& centres = result.faceCentres();
+    forAll(walls, w)
+    {
+        full[w] = fullWallColumn(result, walls[w], parent[result.faceOwner()[walls[w]]], parent, cells, bottoms);
+        if (!full[w])
+            continue;
+        scalar last = 0;
+        forAll(cells, i)
+        {
+            const label base = bottoms[i];
+            const label cap = i + 1 < target ? bottoms[i + 1] : oppositeCap(result, cells[i], result.faces()[base], base);
+            if (cap < 0)
+                break;
+            const scalar h = mag(centres[cap] - centres[base]);
+            if (last > VSMALL)
+                ratios.append(h / last);
+            last = h;
+        }
+    }
+    const auto allRatios = sortedDistances(scalarField(ratios));
+    const label nr = allRatios.size();
+    if (nr)
+        Info << nl << "Measured growth on full stacks (cap centre spacing):" << nl
+             << "    p05        " << allRatios[nr / 20] << nl
+             << "    median     " << allRatios[nr / 2] << nl
+             << "    p95        " << allRatios[nr - 1 - nr / 20] << nl
+             << "    samples    " << nr << endl;
+    reportFinalMesh(result, walls, full, target, limits);
+    result.setInstance(instance);
+    if (!result.write())
         FatalErrorInFunction << "Mesh write failed" << exit(FatalError);
-    return true;
 }

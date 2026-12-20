@@ -174,7 +174,7 @@ DAkOmegaSSTLM::DAkOmegaSSTLM(
           zeroGradientFvPatchScalarField::typeName),
       gammaIntEff_(const_cast<volScalarField::Internal&>(
           mesh_.thisDb().lookupObject<volScalarField::Internal>("gammaIntEff"))),
-      y_(mesh_.thisDb().lookupObject<volScalarField>("yWall")),
+      y_(wallDist::New(mesh_).y()),
       GPtr_(nullptr),
       betaFIK_(
           IOobject(

@@ -850,8 +850,8 @@ public:
         const double writeTime,
         const double* psi);
 
-    /// force to use meshWaveFrozen for wallDist->method, regardless what is actually set in fvSchemes
-    void forceMeshWaveFrozen();
+    /// Select a frozen wall-distance method before the first wallDist lookup.
+    void freezeWallDistance();
 
     /// get the global array for flow field, this can be used to get the betaFI design variables
     void getOFFieldGlobal(
