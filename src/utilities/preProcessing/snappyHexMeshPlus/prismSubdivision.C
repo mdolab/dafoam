@@ -35,6 +35,8 @@ Description
 #include "polyTopoChange.H"
 #include "mapPolyMesh.H"
 #include "motionSmoother.H"
+#include "primitiveMeshTools.H"
+#include "unitConversion.H"
 #include "ListListOps.H"
 #include "Map.H"
 #include "volFields.H"
@@ -145,6 +147,161 @@ scalarField sortedDistances(const scalarField& local)
     return all;
 }
 
+// Redistribute volume only at residual excessive jumps. An uncut seed
+// cannot grow by removing any more layer interfaces. Hold all boundary
+// vertices fixed and evaluate candidate moves on the incident cells only.
+void balanceVolumes(fvMesh& m, const dictionary& quality, const scalar limit)
+{
+    if (limit >= GREAT)
+        return;
+    const auto small = smallNeighbours(m, limit);
+    if (!returnReduce(small.found(true), orOp<bool>()))
+        return;
+    const scalar minCos = Foam::cos(degToRad(quality.get<scalar>("maxNonOrtho")));
+    const scalar minPyr = max(3 * quality.get<scalar>("minVol"), VSMALL);
+    const scalar skew = quality.get<scalar>("maxInternalSkewness");
+    const scalar bSkew = quality.get<scalar>("maxBoundarySkewness");
+    const auto& faces = m.faces();
+    const auto& own = m.faceOwner();
+    const auto& nei = m.faceNeighbour();
+    pointField x(m.points()), fc(m.faceCentres()), cc(m.cellCentres());
+    vectorField area(m.faceAreas());
+    scalarField vol(m.cellVolumes());
+    const auto remote = syncTools::swapBoundaryCellList(m, vol);
+    const auto remoteCentres = syncTools::swapBoundaryCellList(m, cc);
+    boolList active(m.nPoints(), false);
+    for (label f = 0; f < m.nInternalFaces(); ++f)
+    {
+        const label a = own[f], b = nei[f];
+        if (max(vol[a], vol[b]) > limit * min(vol[a], vol[b]))
+            for (label c : {a, b})
+                for (label p : m.cellPoints()[c])
+                    active[p] = true;
+    }
+    // Include the local cell on each side of a processor interface.
+    for (const auto& patch : m.boundaryMesh())
+        if (patch.coupled())
+            forAll(patch, j)
+            {
+                const label f = patch.start() + j, a = own[f];
+                const scalar v = remote[f - m.nInternalFaces()];
+                if (max(vol[a], v) > limit * min(vol[a], v))
+                    for (label p : m.cellPoints()[a])
+                        active[p] = true;
+            }
+    for (const auto& patch : m.boundaryMesh())
+        for (label p : patch.meshPoints())
+            active[p] = false;
+    DynamicList<label> points;
+    forAll(active, p) if (active[p]) points.append(p);
+    Info << "Volume repair points " << returnReduce(points.size(), sumOp<label>()) << endl;
+    // Search in the 26 Cartesian neighbour directions. Each sweep updates
+    // only points in the original offending pairs. Stop once no point helps.
+    for (label sweep = 0; sweep < 60; ++sweep)
+    {
+        label moves = 0;
+        for (label p : points)
+        {
+            labelHashSet local;
+            for (label c : m.pointCells()[p])
+                for (label f : m.cells()[c])
+                    local.insert(f);
+            // Recompute signed face-pyramid volumes and centres using the
+            // same integration as primitiveMesh. Reject inverted candidates.
+            auto cost = [&](const point& q) {
+                x[p] = q;
+                for (label f : m.pointFaces()[p])
+                {
+                    fc[f] = faces[f].centre(x);
+                    area[f] = faces[f].areaNormal(x);
+                }
+                for (label c : m.pointCells()[p])
+                {
+                    const auto& fs = m.cells()[c];
+                    point mid(Zero), sum(Zero);
+                    for (label f : fs)
+                        mid += fc[f];
+                    mid /= fs.size();
+                    scalar v = 0;
+                    for (label f : fs)
+                    {
+                        scalar w = (own[f] == c ? 1 : -1) * (area[f] & (fc[f] - mid));
+                        v += w;
+                        sum += w * (0.75 * fc[f] + 0.25 * mid);
+                    }
+                    if (v <= VSMALL)
+                        return scalar(GREAT);
+                    vol[c] = v / 3;
+                    cc[c] = sum / v;
+                }
+                scalar value = 0;
+                for (label f : local)
+                {
+                    const label a = own[f];
+                    if (((fc[f] - cc[a]) & area[f]) < minPyr)
+                        return scalar(GREAT);
+                    if (!m.isInternalFace(f) && !m.boundaryMesh()[m.boundaryMesh().whichPatch(f)].coupled())
+                    {
+                        if (primitiveMeshTools::boundaryFaceSkewness(faces, x, fc, area, f, cc[a]) > bSkew)
+                            return scalar(GREAT);
+                        continue;
+                    }
+                    const bool internal = m.isInternalFace(f);
+                    const label b = internal ? nei[f] : f - m.nInternalFaces();
+                    const point& other = internal ? cc[b] : remoteCentres[b];
+                    const scalar v = internal ? vol[b] : remote[b];
+                    if (((other - fc[f]) & area[f]) < minPyr || primitiveMeshTools::faceOrthogonality(cc[a], other, area[f]) < minCos || primitiveMeshTools::faceSkewness(faces, x, fc, area, f, cc[a], other) > skew)
+                        return scalar(GREAT);
+                    const scalar ratio = max(vol[a], v) / min(vol[a], v);
+                    value += sqr(max(0.0, ratio / (limit * 0.9999) - 1));
+                }
+                return value;
+            };
+            const point start = x[p];
+            point best = start;
+            scalar score = cost(start);
+            if (score <= 0)
+                continue;
+            scalar radius = GREAT;
+            for (label e : m.pointEdges()[p])
+                radius = min(radius, m.edges()[e].mag(x));
+            for (scalar step = 0.3; step >= 0.0001 && score > 0; step *= 0.35)
+            {
+                for (label i = 0; i < 27; ++i)
+                {
+                    if (i == 13)
+                        continue;
+                    const vector d(i % 3 - 1, (i / 3) % 3 - 1, i / 9 - 1);
+                    const point q = start + (step * radius) * d;
+                    const scalar trial = cost(q);
+                    if (trial < score)
+                    {
+                        score = trial;
+                        best = q;
+                    }
+                }
+                if (best != start)
+                    break;
+            }
+            // Restore the cached geometry after the last trial direction.
+            cost(best);
+            moves += best != start;
+        }
+        if (!moves)
+            break;
+    }
+    // Recheck the assembled mesh, including simultaneous processor moves.
+    // The final report checks the global peak before allowing a write.
+    m.movePoints(x);
+    m.moving(false);
+    labelHashSet bad;
+    motionSmoother::checkMesh(false, m, quality, bad);
+    const label failures = returnReduce(bad.size(), sumOp<label>());
+    if (failures)
+        FatalErrorInFunction << failures << " invalid faces after volume correction. Subdivided mesh not written."
+                             << exit(FatalError);
+}
+
 // Report all selected wall faces once. Coverage is diagnostic only.
 // Keep face samples and area fractions separate when polygons are split.
 void reportFinalMesh(const fvMesh& mesh, const labelUList& walls, const boolList& complete, label target, const prismLimits& limits)
@@ -183,6 +340,12 @@ void reportFinalMesh(const fvMesh& mesh, const labelUList& walls, const boolList
          << "    max       " << all.last() << nl;
     const scalar peak = reportMeshStatistics(mesh, "on final mesh", false, limits.volumeRatio);
     limits.report(mesh, walls, peak);
+    // The reported maximum includes coupled faces on all ranks. Never
+    // overwrite the seed with a subdivision that violates an explicit limit.
+    if (limits.volumeRatio < GREAT && peak > limits.volumeRatio)
+        FatalErrorInFunction << "Adjacent cell volume ratio " << peak
+                             << " exceeds maxAdjacentVolumeRatio " << limits.volumeRatio
+                             << ". Subdivided mesh not written." << exit(FatalError);
 }
 
 // A bit denotes a planned interface, counted outwards from the wall.
@@ -674,13 +837,24 @@ void Foam::subdividePrisms(autoPtr<fvMesh>& working, const layerParameters& para
         // Remove just the interface beside an undersized daughter. Appended
         // children of each seed follow their insertion order from wall to core.
         List<CutMask> remaining(cuts), remove(seed.nCells(), Zero);
+        boolList ratioRepair(seed.nCells(), false);
         forAll(old, c)
         {
             const label src = old[c];
             const CutMask top = remaining[src] & -remaining[src];
             remaining[src] ^= top;
-            if ((invalid[c] || (small[c] && kind[src] == 2 && attempt < 3)) && top)
+            if (invalid[c] && top)
                 remove[src] |= top;
+            // Apply the limit to every daughter on every retry. The last
+            // daughter has only a lower interface, the highest set bit.
+            if (small[c] && cuts[src])
+            {
+                CutMask cut = top ? top : cuts[src];
+                while (cut & (cut - 1))
+                    cut &= cut - 1;
+                remove[src] |= cut;
+                ratioRepair[src] = true;
+            }
         }
         forAll(walls, w)
         {
@@ -714,7 +888,7 @@ void Foam::subdividePrisms(autoPtr<fvMesh>& working, const layerParameters& para
                 cuts[c] &= ~remove[c];
             // Try a single shared interface before abandoning a contact.
             // Keep it farther from the vertex on tapered contacts.
-            if (!cuts[c] && attempt < 4)
+            if (!cuts[c] && attempt < 4 && !ratioRepair[c])
             {
                 const label k = kind[c] == 2 && attempt < 2 ? (n + 1) / 2 : n * 3 / 4;
                 const CutMask single = CutMask(1) << k;
@@ -758,6 +932,7 @@ void Foam::subdividePrisms(autoPtr<fvMesh>& working, const layerParameters& para
              << uncut << '/' << total << endl;
     }
     fvMesh& result = working();
+    balanceVolumes(result, quality, limits.volumeRatio);
     label actualWalls = 0;
     for (label i = 0; i < result.boundaryMesh().nNonProcessor(); ++i)
         if (params.numLayers()[i] > 0)

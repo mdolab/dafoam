@@ -841,10 +841,10 @@ void DAResidualRhoJSTFoam::addTimeResidual(const wordList& modelStates)
     const label width = 5 + modelStates.size();
     for (label k = 0; k <= bdfOrder; k++)
     {
-        const scalar coeff = invDt * (bdfOrder == 1 ? (k == 0 ? 1.0 : -1.0)
-                                                    : (k == 0 ? 1.5 : (k == 1 ? -2.0 : 0.5)));
+        const scalar coeff = invDt * (bdfOrder == 1 ? (k == 0 ? 1.0 : -1.0) : (k == 0 ? 1.5 : (k == 1 ? -2.0 : 0.5)));
         const bool restart = k == 2 && restartHistory.size();
-        auto level = [k](const auto& field) -> const auto& {
+        auto level = [k](const auto& field) -> const auto&
+        {
             return k == 0 ? field : (k == 1 ? field.oldTime() : field.oldTime().oldTime());
         };
         const auto& p = level(p_);
