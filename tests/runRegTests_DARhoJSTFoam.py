@@ -1,12 +1,12 @@
 #!/usr/bin/env python
 """
-Check transonic NACA0012 lift, drag, and their DARhoJSTFoam total derivatives.
+Compare steady JST adjoint and forward AD derivatives of NACA0012 lift and drag.
 """
 
 from mpi4py import MPI
 import os
 import numpy as np
-from testFuncs import reg_write_dict, replace_text_in_file
+from testFuncs import reg_write_dict, replace_text_in_file, run_tests
 
 import openmdao.api as om
 from mphys import MPhysVariables
@@ -27,7 +27,7 @@ if gcomm.rank == 0:
     os.system("cp -r constant/turbulenceProperties.sa constant/turbulenceProperties")
 gcomm.Barrier()
 
-# Mach 0.80 freestream at 300 K.
+# Mach 0.75 freestream at 300 K.
 T0 = 300.0
 U0 = float(0.75 * np.sqrt(1.4 * 287.0 * T0))
 p0 = 101325.0
@@ -39,8 +39,11 @@ nuTilda0 = 4.5e-5
 daOptions = {
     "designSurfaces": ["wing"],
     "solverName": "DARhoJSTFoam",
+    # Start the adjoint and each forward seed from the same decomposed case.
+    "decomposeParDict": {"args": ["-force"]},
+    "useAD": {"mode": "reverse", "dvName": "twist", "seedIndex": 0},
+    "printDAOptions": False,
     "rhoJST": {
-        # Use the original pressure sensor and dissipation coefficients for this airfoil.
         "shockSensor": "entropy",
         "jst_coeffs": {"jst_k2": 0.25, "jst_k4": 0.0156},
         # Run all four modes: ANKD (flow update, then the SA model's own nuTilda solve), ANK, ANKE (exact
@@ -82,7 +85,8 @@ daOptions = {
             "scale": 1.0 / (0.5 * rho0 * U0 * U0 * A0),
         },
     },
-    "adjEqnOption": {"gmresRelTol": 1.0e-11, "pcFillLevel": 1, "jacMatReOrdering": "natural"},
+    # Use the same tolerance for the tangent and adjoint solves to compare about 12 digits.
+    "adjEqnOption": {"gmresRelTol": 1.0e-13, "pcFillLevel": 1, "jacMatReOrdering": "natural"},
     "adjStateOrdering": "cell",
     "normalizeStates": {"U": U0, "p": p0, "T": T0, "nuTilda": 1e-3},
     "inputInfo": {
@@ -142,11 +146,15 @@ class Top(Multipoint):
         # add pointset
         self.geometry.nom_add_discipline_coords(MPhysVariables.Aerodynamics.Surface.Geometry, points)
 
+        # Propagate the twist seed through the FFD and volume mesh.
+        self.cruise.coupling.solver.add_dvgeo(self.geometry.nom_getDVGeo())
+
         # geometry setup
         self.geometry.nom_addRefAxis(name="wingAxis", xFraction=0.25, alignIndex="k")
 
         # Rotate both spanwise FFD sections together for the 2-D incidence perturbation.
         def twist(val, geo):
+            """Apply the twist angle in degrees to both sections of geo in place."""
             for i in range(2):
                 geo.rot_z["wingAxis"].coef[i] = -val[0]
 
@@ -168,37 +176,15 @@ class Top(Multipoint):
         self.add_constraint("cruise.aero_post.CL", equals=0.3)
 
 
-prob = om.Problem()
-prob.model = Top()
+funcDict = {}
+derivDict = {}
+dvNames = ["twist", "patchV"]
+dvIndices = [[0], [0, 1]]
+funcNames = ["cruise.aero_post.functionals.CD", "cruise.aero_post.functionals.CL"]
 
-prob.setup(mode="rev")
-om.n2(prob, show_browser=False, outfile="mphys_aero.html")
-
-# verify the total derivatives against the finite-difference
-prob.run_model()
-if gcomm.rank == 0:
-    funcDict = {name: prob.get_val(f"cruise.aero_post.{name}").copy() for name in ("CD", "CL")}
-
-results = prob.check_totals(
-    of=["cruise.aero_post.CD", "cruise.aero_post.CL"],
-    wrt=["twist", "patchV"],
-    compact_print=True,
-    step=1e-3,
-    form="central",
-    step_calc="abs",
-)
+# Compare the adjoint with one forward solve per design direction.
+run_tests(om, Top, gcomm, daOptions, funcNames, dvNames, dvIndices, funcDict, derivDict)
 
 if gcomm.rank == 0:
-    derivDict = {}
-    derivDict["CD"] = {}
-    derivDict["CD"]["twist-Adjoint"] = results[("cruise.aero_post.CD", "twist")]["J_rev"][0]
-    derivDict["CD"]["twist-FD"] = results[("cruise.aero_post.CD", "twist")]["J_fd"][0]
-    derivDict["CD"]["patchV-Adjoint"] = results[("cruise.aero_post.CD", "patchV")]["J_rev"][0]
-    derivDict["CD"]["patchV-FD"] = results[("cruise.aero_post.CD", "patchV")]["J_fd"][0]
-    derivDict["CL"] = {}
-    derivDict["CL"]["twist-Adjoint"] = results[("cruise.aero_post.CL", "twist")]["J_rev"][0]
-    derivDict["CL"]["twist-FD"] = results[("cruise.aero_post.CL", "twist")]["J_fd"][0]
-    derivDict["CL"]["patchV-Adjoint"] = results[("cruise.aero_post.CL", "patchV")]["J_rev"][0]
-    derivDict["CL"]["patchV-FD"] = results[("cruise.aero_post.CL", "patchV")]["J_fd"][0]
     reg_write_dict(funcDict, 1e-10, 1e-12)
     reg_write_dict(derivDict, 1e-8, 1e-12)

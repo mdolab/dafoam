@@ -1,15 +1,14 @@
 #!/usr/bin/env python
 """
-Check DARhoJSTFoam for a rotating compressor passage (MRF) and the explicit isentropic inlet BCs
-totalPressureDF and totalTemperatureDF: TPR, MFR, CMZ and their total derivatives (adjoint vs FD)
-wrt a blade shape variable and the outlet static pressure. The inlet BCs are explicit, so the default BC update (maxCorrectBCCalls 2)
-is exact and the residual depends only on the states (needed for the adjoint/FD consistency).
+Compare JST adjoint and forward AD derivatives of TPR, MFR and CMZ with respect
+to blade shape and outlet pressure for an MRF compressor passage with
+totalPressureDF and totalTemperatureDF inlet conditions.
 """
 
 from mpi4py import MPI
 import os
 import numpy as np
-from testFuncs import reg_write_dict
+from testFuncs import reg_write_dict, run_tests
 
 import openmdao.api as om
 from mphys import MPhysVariables
@@ -46,6 +45,10 @@ gcomm.Barrier()
 daOptions = {
     "designSurfaces": ["blade"],
     "solverName": "DARhoJSTFoam",
+    "useAD": {"mode": "reverse", "dvName": "shape", "seedIndex": 0},
+    "printDAOptions": False,
+    # Two boundary updates leave a measurable error in the blade shape derivatives.
+    "maxCorrectBCCalls": 3,
     "primalMinResTol": 1.0e-12,
     "primalMinResTolDiff": 1e4,
     "rhoJST": {
@@ -87,7 +90,7 @@ daOptions = {
             "scale": 1.0 / (0.5 * 10.0 * 10.0 * 1.0 * 1.0),
         },
     },
-    "adjEqnOption": {"gmresRelTol": 1.0e-11, "pcFillLevel": 1, "jacMatReOrdering": "natural"},
+    "adjEqnOption": {"gmresRelTol": 1.0e-14, "gmresAbsTol": 1e-20, "pcFillLevel": 1, "jacMatReOrdering": "natural"},
     "adjStateOrdering": "cell",
     "normalizeStates": {"U": 100.0, "p": 100000.0, "nuTilda": 1e-3, "T": 300.0},
     "inputInfo": {
@@ -101,7 +104,8 @@ daOptions = {
             "components": ["solver", "function"],
         },
     },
-    "decomposeParDict": {"preservePatches": ["per1", "per2"]},
+    # Start each seed from the same fields and preserve the periodic patches.
+    "decomposeParDict": {"args": ["-force"], "preservePatches": ["per1", "per2"]},
 }
 
 meshOptions = {
@@ -149,6 +153,9 @@ class Top(Multipoint):
         # add pointset
         self.geometry.nom_add_discipline_coords(MPhysVariables.Aerodynamics.Surface.Geometry, points)
 
+        # Propagate the blade shape seed through the FFD and volume mesh.
+        self.cruise.coupling.solver.add_dvgeo(self.geometry.nom_getDVGeo())
+
         # Select one FFD point of the blade
         pts = self.geometry.nom_getDVGeo().getLocalIndex(0)
         indexList = pts[1, 1, 1].flatten()
@@ -172,38 +179,15 @@ class Top(Multipoint):
         self.add_constraint("cruise.aero_post.TPR", lower=1.0)
 
 
-prob = om.Problem()
-prob.model = Top()
+funcDict = {}
+derivDict = {}
+dvNames = ["shape", "pOut"]
+dvIndices = [[0], [0]]
+funcNames = ["cruise.aero_post.functionals." + name for name in ("TPR", "MFR", "CMZ")]
 
-prob.setup(mode="rev")
-om.n2(prob, show_browser=False, outfile="mphys_aero.html")
-
-# verify the total derivatives against the finite-difference
-prob.run_model()
-funcNames = ["TPR", "MFR", "CMZ"]
-if gcomm.rank == 0:
-    funcDict = {name: prob.get_val(f"cruise.aero_post.{name}").copy() for name in funcNames}
-
-# FD steps: 1e-4 for the shape variable, 1 Pa for the outlet pressure
-results = {}
-for dvName, step in (("shape", 1e-4), ("pOut", 1.0)):
-    results.update(
-        prob.check_totals(
-            of=[f"cruise.aero_post.{name}" for name in funcNames],
-            wrt=[dvName],
-            compact_print=True,
-            step=step,
-            form="central",
-            step_calc="abs",
-        )
-    )
+# Compare all three adjoint totals against each forward direction.
+run_tests(om, Top, gcomm, daOptions, funcNames, dvNames, dvIndices, funcDict, derivDict)
 
 if gcomm.rank == 0:
-    derivDict = {}
-    for name in funcNames:
-        derivDict[name] = {}
-        for dvName in ("shape", "pOut"):
-            derivDict[name][f"{dvName}-Adjoint"] = results[(f"cruise.aero_post.{name}", dvName)]["J_rev"][0]
-            derivDict[name][f"{dvName}-FD"] = results[(f"cruise.aero_post.{name}", dvName)]["J_fd"][0]
     reg_write_dict(funcDict, 1e-10, 1e-12)
-    reg_write_dict(derivDict, 1e-6, 1e-8)
+    reg_write_dict(derivDict, 1e-8, 1e-12)

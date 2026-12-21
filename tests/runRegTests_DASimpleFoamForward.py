@@ -36,9 +36,6 @@ nCells = 343
 daOptions = {
     "designSurfaces": ["walls"],
     "solverName": "DASimpleFoam",
-    # The flow meets its tolerance near 280, while the forward derivatives still change.
-    # Use the same 421 iterations for every seed and the adjoint's primal solve.
-    "primalMinIters": 420,
     "primalMinResTol": 1.0e-12,
     # Start each seed from the same fields as the adjoint.
     "decomposeParDict": {"args": ["-force"]},
@@ -68,7 +65,7 @@ daOptions = {
             "scale": 0.001,
         },
     },
-    "adjEqnOption": {"gmresRelTol": 1e-16, "gmresAbsTol": 1e-30, "pcFillLevel": 1, "jacMatReOrdering": "rcm"},
+    "adjEqnOption": {"gmresRelTol": 1.0e-12, "pcFillLevel": 1, "jacMatReOrdering": "rcm"},
     "normalizeStates": {"U": U0, "p": U0 * U0 / 2.0, "phi": 1.0, "nuTilda": 1e-3},
     "inputInfo": {
         "aero_vol_coords": {"type": "volCoord", "components": ["solver", "function"]},
