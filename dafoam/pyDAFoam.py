@@ -458,6 +458,12 @@ class DAOPTION(object):
         ## constrainHbyA back to the primal and adjoint solvers.
         self.useConstrainHbyA = True
 
+        ## Include molecular and modeled turbulent stress work in the total
+        ## energy balance of DARhoSimpleCFoam. Use linear interpolation and
+        ## matching normal-gradient and Laplacian corrections on a fixed mesh.
+        ## The default retains the original energy equation.
+        self.useStressWork = False
+
         ## Freeze the initial wall distance during mesh perturbations for parallel adjoints.
         ## At startup, map meshWave, Poisson and exactDistance to meshWaveFrozen, PoissonFrozen and exactDistanceFrozen.
         ## Set False to use the method specified in fvSchemes without substitution.

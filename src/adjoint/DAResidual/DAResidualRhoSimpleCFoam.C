@@ -6,6 +6,7 @@
 \*---------------------------------------------------------------------------*/
 
 #include "DAResidualRhoSimpleCFoam.H"
+#include "rhoSimpleCStressWork.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -119,6 +120,11 @@ void DAResidualRhoSimpleCFoam::calcResiduals(const dictionary& options)
                ? fvc::div(phi_, volScalarField("Ekp", 0.5 * magSqr(U_) + p_ / rho_))
                : fvc::div(phi_, volScalarField("K", 0.5 * magSqr(U_))))
         - fvm::laplacian(alphaEff, he_));
+
+    if (daOption_.getOption<label>("useStressWork"))
+    {
+        EEqn -= rhoSimpleCStressWork(U_, rho_ * daTurb_.nuEff());
+    }
 
     EEqn.relax();
 
