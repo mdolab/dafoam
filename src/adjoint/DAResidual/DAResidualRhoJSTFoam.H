@@ -121,6 +121,8 @@ protected:
     scalar jst_k2_;
     scalar jst_k4_;
     scalar jst_sigma_;
+    /// bound of |w - 0.5| of the central flux weights (times jst_zeta)
+    scalar jst_maxWeightSkew_;
     //@}
 
     /// Internal JST acoustic scale: MachRef for low-Mach treatment, 1 otherwise.

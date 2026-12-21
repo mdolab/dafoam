@@ -88,11 +88,13 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
     jst_k2_ = coeffs.get<scalar>("jst_k2");
     jst_k4_ = coeffs.get<scalar>("jst_k4");
     jst_sigma_ = coeffs.get<scalar>("jst_sigma");
+    jst_maxWeightSkew_ = coeffs.getOrDefault<scalar>("jst_maxWeightSkew", 1.0 / 6.0);
     jst_zeta_ = lowMach ? machRef_ : scalar(1.0);
 
     Info << "DAResidualRhoJSTFoam: jst_k2: " << jst_k2_ << ", jst_k4: " << jst_k4_
          << ", shockSensor: " << sensor << ", jst_sigma: " << jst_sigma_
-         << ", jst_zeta: " << jst_zeta_ << ", inviscid: " << inviscid_ << endl;
+         << ", jst_zeta: " << jst_zeta_ << ", jst_maxWeightSkew: " << jst_maxWeightSkew_
+         << ", inviscid: " << inviscid_ << endl;
 }
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -327,12 +329,17 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     }
 #endif
 
-    // central weights blended toward 0.5 by the acoustic scaling:
-    // wC = 0.5 + jst_zeta*(w - 0.5)
+    // central weights wC = 0.5 + clamp(w - 0.5, -maxSkew, maxSkew).
+    // The central flux wC*F_P + (1 - wC)*F_N adds the energy-producing term
+    // (wC - 0.5)*(W_N - W_P)^T A (W_N - W_P) per face, which the scalar
+    // dissipation cannot balance where |w - 0.5| is large (thin warped prism
+    // caps, collapsed or terminated layers). Regular faces, 2:1 octree
+    // transitions, and growth ratios <= 2 (|w - 0.5| <= 1/6) keep their linear
+    // weights. The dissipation is scaled by jst_zeta for low Mach numbers, so
+    // the bound is scaled by jst_zeta too
     const bool lowMach = (jst_zeta_ < 1.0);
-    const surfaceScalarField wC(
-        "wC",
-        lowMach ? (0.5 + jst_zeta_ * (w - 0.5))() : w);
+    const scalar maxSkew = jst_zeta_ * jst_maxWeightSkew_;
+    const surfaceScalarField wC("wC", 0.5 + max(min(w - 0.5, maxSkew), -maxSkew));
 
     // face values of the low Mach number (Turkel) dissipation preconditioner
     tmp<surfaceScalarField> tgammaF, tc2F, te0F;
@@ -1061,8 +1068,9 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock, c
             : turbulence_.alphaEff()());
 
     const surfaceScalarField& w = mesh_.weights();
-    // central flux weights wC = 0.5 + zeta*(w - 0.5), as in the JST fluxes
-    const surfaceScalarField wC(jst_zeta < 1.0 ? (0.5 + jst_zeta * (w - 0.5))() : w);
+    // central flux weights wC = 0.5 + clamp(w - 0.5), as in the JST fluxes
+    const scalar maxSkew = jst_zeta * jst_maxWeightSkew_;
+    const surfaceScalarField wC(0.5 + max(min(w - 0.5, maxSkew), -maxSkew));
     const surfaceVectorField& Sf = mesh_.Sf();
     const surfaceScalarField& magSf = mesh_.magSf();
     const surfaceScalarField& deltaCoeffs = mesh_.deltaCoeffs();

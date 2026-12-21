@@ -576,6 +576,10 @@ class DAOPTION(object):
         #     jst_k2: Increase to damp oscillations near shocks.
         #     jst_k4: Increase to damp high-frequency oscillations in smooth regions.
         #     jst_sigma: Increase for more damping in the approximate linear solves if GMRES struggles.
+        #     jst_maxWeightSkew: Bound of |w - 0.5| of the central flux weights w (times MachRef if lowMach).
+        #       Larger skews make the central flux anti-dissipative on poor meshes (thin warped prism layers,
+        #       layer terminations) and can stall the solver. The default 1/6 keeps the linear weights of
+        #       regular faces, 2:1 octree transitions, and growth ratios up to 2.
         #
         # NewtonKrylov: the solver runs four modes in order: ANKD (ANK with the turbulence decoupled), ANK, ANKE (ANK
         # exact: exact Jacobian-vector products, as in NK), and NK. A mode ends at its maxIters or once the residual relative to the first
@@ -653,6 +657,7 @@ class DAOPTION(object):
                 "jst_k2": 0.5,
                 "jst_k4": 0.02,
                 "jst_sigma": 6.0,
+                "jst_maxWeightSkew": 1.0 / 6.0,
             },
             "NewtonKrylov": {
                 "ANKD_maxIters": 0,
