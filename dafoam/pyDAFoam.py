@@ -435,7 +435,8 @@ class DAOPTION(object):
         self.adjPCLag = 10000
 
         ## Whether to use AD: Mode options: forward, reverse, or fd. If forward mode AD is used
-        ## the seedIndex will be set to compute derivative by running the whole primal solver.
+        ## seedIndex selects the input direction. Steady DARhoJSTFoam solves the linearized
+        ## residual at the converged primal state. Other solvers propagate the seed through the primal iterations.
         ## dvName is the name of design variable to set the seed for the forward AD
         ## setting seedIndex to -1 for dFdField will assign seeds for all design variables.
         ## If reverse mode is used, the adjoint will be computed by a Jacobian free approach
@@ -988,7 +989,22 @@ class PYDAFOAM(object):
         # self.primalFail: if the primal solution fails, assigns 1, otherwise 0
         self.primalFail = 0
         if self.getOption("useAD")["mode"] == "forward":
-            self.primalFail = self.solverAD.solvePrimal()
+            if self.getOption("solverName") == "DARhoJSTFoam":
+                if self.getOption("rhoJST")["unsteady"]["active"]:
+                    raise Error("DARhoJSTFoam forward mode requires a steady case.")
+                # Newton-Krylov runs in double precision. Differentiate the converged residual
+                # with the seeded ADF solver, using the same primal state as the adjoint.
+                self.primalFail = self.solver.solvePrimal()
+                if not self.primalFail:
+                    self.solverAD.updateOFFields(self.getStates())
+                    pc = PETSc.Mat().create(self.comm)
+                    try:
+                        self.solver.calcdRdWT(1, pc)
+                        self.primalFail = self.solverAD.solveForward(pc)
+                    finally:
+                        pc.destroy()
+            else:
+                self.primalFail = self.solverAD.solvePrimal()
         else:
             self.primalFail = self.solver.solvePrimal()
 

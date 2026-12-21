@@ -157,8 +157,8 @@ label DARhoJSTFoam::solvePrimal()
 
 #if defined(CODI_ADF) || defined(CODI_ADR)
     FatalErrorIn("DARhoJSTFoam::solvePrimal")
-        << "DARhoJSTFoam does not support the primal solution in the AD modes "
-        << "(e.g., useAD-mode: forward). Use useAD-mode: reverse"
+        << "Run the JST primal on the non-AD solver. "
+        << "For steady forward mode call solveForward on the ADF solver afterwards."
         << abort(FatalError);
     return 1;
 #else
@@ -267,6 +267,112 @@ label DARhoJSTFoam::solvePrimal()
     }
 
     return primalFail;
+#endif
+}
+
+label DARhoJSTFoam::solveForward(Mat dRdWTPC)
+{
+    /*
+    Description:
+        Solve R_W W' = -R_x x' at the steady primal solution. The design seed
+        x' is already in the mesh and input fields. The adjoint preconditioner
+        approximates (R_W S)^T, where S contains the state normalization factors.
+    */
+#ifdef CODI_ADF
+    const label n = daIndexPtr_->nLocalAdjointStates;
+    scalarList states(n), residual(n);
+    daFieldPtr_->ofField2State(states.begin());
+    autoPtr<DAOutput> output = DAOutput::New(
+        "residual", "residual", meshPtr_(), daOptionPtr_(), daModelPtr_(), daIndexPtr_(), daResidualPtr_(), daFunctionPtrList_);
+
+    // JST reconstructs phi from the primitive states. Refresh the flux before
+    // inletOutlet selects its branches, just as for the adjoint residual.
+    this->calcResiduals();
+    this->updateStateBoundaryConditions();
+    this->calcResiduals();
+
+    // With zero state seeds the residual gradient is the direct input contribution.
+    this->updateStateBoundaryConditions();
+    output->run(residual);
+    Vec rhs, solution;
+    VecCreateMPI(PETSC_COMM_WORLD, n, PETSC_DECIDE, &rhs);
+    VecDuplicate(rhs, &solution);
+    VecSet(solution, 0.0);
+    PetscScalar* b;
+    VecGetArray(rhs, &b);
+    forAll(residual, i)
+    {
+        b[i] = -residual[i].getGradient();
+    }
+    VecRestoreArray(rhs, &b);
+
+    // Convert normalized Krylov directions to primitive state sensitivities.
+    List<double> scale(n, 1.0);
+    this->normalizeGradientVec(scale.begin());
+    auto seedStates = [&](Vec direction, double factor) {
+        const PetscScalar* v;
+        VecGetArrayRead(direction, &v);
+        forAll(states, i)
+        {
+            states[i].setGradient(factor * scale[i] * v[i]);
+        }
+        VecRestoreArrayRead(direction, &v);
+        this->updateOFFields(states.begin());
+    };
+
+    // The design seed stays active. Remove its contribution from each directional
+    // derivative so that GMRES sees only the linear operator R_W S.
+    // A right-preconditioned direction has a residual of order one. Scale its
+    // seed relative to the direct residual to avoid cancellation on subtraction.
+    PetscReal rhsNorm;
+    VecNorm(rhs, NORM_2, &rhsNorm);
+    const double factor = std::max(1.0, rhsNorm) / std::sqrt(std::numeric_limits<double>::epsilon());
+    auto multiply = [&](Vec x, Vec y) {
+        seedStates(x, factor);
+        output->run(residual);
+        PetscScalar* values;
+        VecGetArray(y, &values);
+        forAll(residual, i)
+        {
+            values[i] = residual[i].getGradient();
+        }
+        VecRestoreArray(y, &values);
+        VecAXPY(y, 1.0, rhs);
+        VecScale(y, 1.0 / factor);
+    };
+    Mat jac, pc;
+    MatCreateShell(PETSC_COMM_WORLD, n, n, PETSC_DECIDE, PETSC_DECIDE, &multiply, &jac);
+    auto matVec = +[](Mat mat, Vec x, Vec y) -> PetscErrorCode {
+        decltype(multiply)* action;
+        MatShellGetContext(mat, &action);
+        (*action)(x, y);
+        return 0;
+    };
+    MatShellSetOperation(jac, MATOP_MULT, (void (*)(void))matVec);
+    MatTranspose(dRdWTPC, MAT_INITIAL_MATRIX, &pc);
+    KSP ksp;
+    KSPCreate(PETSC_COMM_WORLD, &ksp);
+    daLinearEqnPtr_->createMLRKSP(jac, pc, ksp);
+    label fail = daLinearEqnPtr_->solveLinearEqn(ksp, rhs, solution);
+    KSPConvergedReason reason;
+    KSPGetConvergedReason(ksp, &reason);
+    if (!fail && reason > 0)
+    {
+        // A steady function needs one sample with both the state and direct seeds.
+        seedStates(solution, 1.0);
+        primalFinalTimeIndex_ = 1;
+        runTimePtr_->setTime(1.0, 1);
+        this->calcAllFunctions(1);
+    }
+    KSPDestroy(&ksp);
+    MatDestroy(&pc);
+    MatDestroy(&jac);
+    VecDestroy(&solution);
+    VecDestroy(&rhs);
+    return fail || reason <= 0;
+#else
+    FatalErrorInFunction << "The tangent solve requires the ADF build" << abort(FatalError);
+    return 1;
 #endif
 }
 

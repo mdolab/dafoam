@@ -165,6 +165,9 @@ public:
         DASolverPtr_->runColoring();
     }
 
+    /// Compute steady JST forward sensitivities at the converged primal state.
+    label solveForward(Mat dRdWTPC);
+
     /// DARhoJSTFoam physical-time stability analysis on the primal solver.
     /// NOTE: these are defined in DASolvers.C, not inline here like the other functions, because
     /// they are not DASolver virtual functions and must cast to DARhoJSTFoam, which needs

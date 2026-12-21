@@ -9,6 +9,8 @@
 
         - primal: run the modes ANKD, ANK, ANKE, and NK in order. ANK, ANKE, and NK
           solve the flow and turbulence equations fully coupled, ANKD decoupled.
+        - forward: solve the steady tangent equation with matrix-free forward AD
+          products and the transpose of the adjoint preconditioner.
         - adjoint: the standard DAFoam reverse-mode AD matrix-free adjoint
           with the primitive states U, p, T and the turbulence variables. The
           adjoint preconditioner is the approximate Jacobian of
@@ -135,6 +137,9 @@ public:
 
     /// solve the primal equations
     virtual label solvePrimal();
+
+    /// Solve the steady tangent equation using the primal solver's transposed preconditioner.
+    label solveForward(Mat dRdWTPC);
 
     /// Prepare the steady stability operator and return its local PETSc vector size.
     label setupEigenOperator(const scalar shift, const scalar linearTol);

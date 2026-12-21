@@ -47,6 +47,7 @@ cdef extern from "DASolvers.H" namespace "Foam":
         DASolvers(char *, object) except +
         void initSolver()
         int solvePrimal()
+        int solveForward(PetscMat)
         int setupEigenOperator(double, double)
         int applyEigenOperator(PetscVec, PetscVec, int)
         void writeEigenMode(PetscVec, const char *)
@@ -163,6 +164,10 @@ cdef class pyDASolvers:
     def solvePrimal(self):
         return self._thisptr.solvePrimal()
     
+    def solveForward(self, Mat dRdWTPC):
+        """Solve the JST tangent equation with the adjoint PC and return the failure flag."""
+        return self._thisptr.solveForward(dRdWTPC.mat)
+
     def runColoring(self):
         self._thisptr.runColoring()
     
