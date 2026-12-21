@@ -796,6 +796,60 @@ void DAResidualRhoJSTFoam::subtractViscousBoundaryFlux(
     localJacobian_.finish(phiUp, phiEp);
 }
 
+void DAResidualRhoJSTFoam::addTimeResidual(const wordList& modelStates)
+{
+    // Differentiate the same conservative BDF term as DANewtonKrylov::getResidualVec.
+    // Reconstruct old densities and energies from the registered primitive inputs.
+    if (!bdfOrder)
+    {
+        return;
+    }
+    const scalar invDt = 1.0 / mesh_.time().deltaTValue();
+    const scalar R = Foam::constant::thermodynamic::RR / molWeight_;
+    const wordList perVolume = daOption_.getOption<wordList>("normalizeResiduals");
+    const bool pv = perVolume.found("pRes");
+    const bool uv = perVolume.found("URes");
+    const bool tv = perVolume.found("TRes");
+    const auto& V = mesh_.V();
+    const label width = 5 + modelStates.size();
+    for (label k = 0; k <= bdfOrder; k++)
+    {
+        const scalar coeff = invDt * (bdfOrder == 1 ? (k == 0 ? 1.0 : -1.0)
+                                                    : (k == 0 ? 1.5 : (k == 1 ? -2.0 : 0.5)));
+        const bool restart = k == 2 && restartHistory.size();
+        auto level = [k](const auto& field) -> const auto& {
+            return k == 0 ? field : (k == 1 ? field.oldTime() : field.oldTime().oldTime());
+        };
+        const auto& p = level(p_);
+        const auto& U = level(U_);
+        const auto& T = level(T_);
+        scalarField density(p.size());
+        forAll(p, i)
+        {
+            const label idx = i * width;
+            const scalar rho = restart ? restartHistory[idx] : (1.0 / T[i] / R) * p[i];
+            density[i] = rho;
+            const vector m = restart ? vector(restartHistory[idx + 1], restartHistory[idx + 2], restartHistory[idx + 3]) : rho * U[i];
+            const scalar E = restart ? restartHistory[idx + 4] : rho * (Cp_ * (T[i] - 298.15) - T[i] * R + 0.5 * magSqr(U[i]));
+            pRes_[i] += coeff * (pv ? scalar(1) : V[i]) * rho;
+            URes_[i] += coeff * (uv ? scalar(1) : V[i]) * m;
+            TRes_[i] += coeff * (tv ? scalar(1) : V[i]) * E;
+        }
+        forAll(modelStates, t)
+        {
+            const word& name = modelStates[t];
+            const auto& q = level(mesh_.lookupObject<volScalarField>(name));
+            auto& res = mesh_.lookupObjectRef<volScalarField>(name + "Res");
+            const bool normalized = perVolume.found(name + "Res");
+            forAll(q, i)
+            {
+                const scalar conserved = restart ? restartHistory[i * width + 5 + t] : density[i] * q[i];
+                res[i] += coeff * (normalized ? scalar(1) : V[i]) * conserved;
+            }
+        }
+    }
+}
+
 void DAResidualRhoJSTFoam::updateIntermediateVariables()
 {
     /*
@@ -943,7 +997,7 @@ void DAResidualRhoJSTFoam::eulerFluxJacobian(
     A[4][4] = gamma * Un;
 }
 
-void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock)
+void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock, const scalar mass)
 {
     /*
     Description:
@@ -1022,6 +1076,21 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock)
         return CellState {
             rho_[cellI], rhoE_[cellI], gamma[cellI], e0[cellI], c[cellI], muEff[cellI], alphaEff[cellI], p_[cellI], T[cellI], Cv[cellI], rhoU_[cellI], U_[cellI]};
     };
+
+    // Physical time derivative in the unsteady adjoint preconditioner.
+    if (mass != 0.0)
+    {
+        JacBlock identity;
+        zeroBlock(identity);
+        for (label k = 0; k < 5; k++)
+        {
+            identity[k][k] = 1.0;
+        }
+        forAll(rho_, i)
+        {
+            addBlock(i, i, -1, -1, cellState(i), identity, mass * V[i]);
+        }
+    }
 
     // viscous flux Jacobian of one cell:
     // D = d(cMu*U, cAlpha*e)/dW

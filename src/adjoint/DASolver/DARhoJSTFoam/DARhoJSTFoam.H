@@ -4,12 +4,12 @@
     Version : v5
 
     Description:
-        Child class for DARhoJSTFoam: a steady, density-based, compressible
+        Child class for DARhoJSTFoam: a density-based, compressible
         RANS solver with the JST scheme.
 
         - primal: run the modes ANKD, ANK, ANKE, and NK in order. ANK, ANKE, and NK
           solve the flow and turbulence equations fully coupled, ANKD decoupled.
-        - forward: solve the steady tangent equation with matrix-free forward AD
+        - forward: solve each tangent equation with matrix-free forward AD
           products and the transpose of the adjoint preconditioner.
         - adjoint: the standard DAFoam reverse-mode AD matrix-free adjoint
           with the primitive states U, p, T and the turbulence variables. The
@@ -20,14 +20,38 @@
         jst_sigma), solver options in rhoJST.NewtonKrylov. ANKD and ANKE are
         disabled by default.
 
-        Unsteady (rhoJST.unsteady.active = True, primal only): dual time
-        stepping. All time controls are in rhoJST.unsteady (deltaT, endTime,
-        writeInterval in time steps), not in system/controlDict. Each time step
-        converges the unsteady residuals (the steady residuals plus the second
-        order backward time derivative, BDF1 at the first step) with ANK/NK,
-        with finalRelTol relative to the initial residual of that step.
-        ddtSchemes must stay steadyState because DANewtonKrylov adds the time
-        derivative itself.
+        Unsteady flow and sensitivities
+
+        1. Forward flow solve
+
+        At each physical time step, ANK/NK converges the coupled flow and
+        turbulence equations with the previous time levels held fixed.
+        The solver starts with BDF1 and then uses BDF2. A restart with
+        sufficient history uses BDF2 immediately. The primal solver saves
+        the flow history in memory every checkpointInterval steps.
+
+        2. Forward AD (ADF)
+
+        For a given design change, solveForward marches through the converged
+        flow states in chronological order. At each step it solves the
+        linearized flow equations for the current state sensitivities using
+        the design input derivatives and the sensitivities from the previous
+        two BDF2 levels. Each function derivative includes both the effect
+        of the flow response and the direct effect of the design change.
+
+        3. Discrete adjoint (ADR)
+
+        The adjoint marches backward from the final step. Each flow state
+        affects the objective at that step and enters the BDF2 residuals
+        at the next two steps. The adjoint solve combines these contributions
+        and accumulates the objective gradient with respect to all design
+        inputs. The sweep continues through the first step even when the
+        objective is averaged over only the final part of the simulation.
+
+        To recover the flow states needed by the adjoint, the primal solver
+        restores each checkpoint and recomputes the missing steps forward
+        in time. The adjoint then traverses that interval in reverse before
+        moving to the preceding interval.
 
 \*---------------------------------------------------------------------------*/
 
@@ -115,6 +139,14 @@ protected:
     /// unsteady: write the fields every writeInterval time steps (rhoJST.unsteady.writeInterval)
     label writeInterval_ = 1;
 
+    // Checkpoints span the trajectory. Only one replayed interval is resident.
+    label checkpointInterval_ = 1;
+    List<DANewtonKrylov::Checkpoint> checkpoints_;
+    List<scalarList> replay_;
+    label replayStart_ = -1;
+    // Forward sensitivities must survive across replay intervals.
+    scalarList tangentOld_, tangentOldOld_;
+
     /// run the unsteady primal: one ANK/NK solve of the unsteady residuals per physical time step
     label solveUnsteady();
 
@@ -138,7 +170,13 @@ public:
     /// solve the primal equations
     virtual label solvePrimal();
 
-    /// Solve the steady tangent equation using the primal solver's transposed preconditioner.
+    /// Replay the requested interval and return three time levels and the BDF order.
+    label getJSTStep(label step, double* levels);
+
+    /// Load the replayed states into the AD solver, retaining earlier tangent seeds.
+    void setJSTStep(label step, label order, const double* levels);
+
+    /// Solve the current tangent equation using the primal solver's transposed preconditioner.
     label solveForward(Mat dRdWTPC);
 
     /// Prepare the steady stability operator and return its local PETSc vector size.

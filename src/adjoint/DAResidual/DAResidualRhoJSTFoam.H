@@ -4,7 +4,7 @@
     Version : v5
 
     Description:
-        Child class for DARhoJSTFoam: a steady-state density-based solver using
+        Child class for DARhoJSTFoam: a density-based solver using
         JST (Jameson-Schmidt-Turkel) scheme. 
         
         DARhoJSTFoam is a reimplementation of ADflow (https://github.com/mdolab/adflow)
@@ -243,6 +243,16 @@ protected:
 public:
     TypeName("DARhoJSTFoam");
 
+    /// Set only for AD at a replayed time step. Restart history is fixed.
+    label bdfOrder = 0;
+    scalarField restartHistory;
+
+    /// Add the physical time derivative after both spatial residuals are assembled.
+    /// Reconstruct rho, rhoU, rhoE and rho*q from each primitive time level
+    /// so ADF and ADR include the density dependence of the modelStates q.
+    /// See DARhoJSTFoam.H for how both AD modes use the flow history.
+    void addTimeResidual(const wordList& modelStates);
+
     /// 5x5 Jacobian block, ordering: rho, rhoUx, rhoUy, rhoUz, rhoE
     typedef scalar JacBlock[5][5];
 
@@ -310,7 +320,7 @@ public:
 
     /// approximate Jacobian of the flow residuals (preconditioner of DANewtonKrylov and the adjoint),
     /// update it together with calcResiduals when the flow equations change. Non-AD mode only
-    void calcApproxJacobian(const AddJacBlockFunc& addBlock);
+    void calcApproxJacobian(const AddJacBlockFunc& addBlock, const scalar mass = 0.0);
 
     /// Euler flux Jacobian d(F.S)/dW at the cell state (rho, m, E), used by calcApproxJacobian
     void eulerFluxJacobian(

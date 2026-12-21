@@ -429,6 +429,26 @@ public:
     /// Evaluate primitive fields and boundary conditions at base + amplitude*direction.
     void perturbEigenBase(Vec direction, scalar amplitude);
 
+    /// At checkpoint s, advanceTime has already shifted levels for the solve at s+1.
+    /// old and oldOld hold Q_s and Q_{s-1} at full precision. The primitive
+    /// copies supply AD history. Boundary fluxes preserve inletOutlet choices,
+    /// cfl resumes ANK and steps determines the BDF startup order.
+    struct Checkpoint
+    {
+        scalarField old, oldOld;
+        List<scalarField> flux;
+        scalar cfl;
+        label steps;
+        scalarList primitive, previous;
+    };
+
+    /// Capture or restore the two conservative levels, boundary flux and ANK history.
+    void saveCheckpoint(Checkpoint& cp) const;
+    void restoreCheckpoint(const Checkpoint& cp);
+
+    /// Select the physical time coefficients for a primal or replayed step.
+    void setBDFOrder(label order);
+
     /// unsteady: start a new physical time step of size deltaT from the current fields. The current conservative
     /// states become time level n (the old n becomes n-1). The first step uses BDF1, later steps BDF2
     /// firstStep: true for the first step of a time integration (BDF1, no old time levels from a previous run)

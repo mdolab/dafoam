@@ -5,6 +5,7 @@
 
 \*---------------------------------------------------------------------------*/
 
+#include "DAResidualRhoJSTFoam.H"
 #include "DAUtility.H"
 #include "DASolver.H"
 #include "functionObject.H"
@@ -2918,6 +2919,13 @@ void DASolver::calcResiduals(label isPC)
     options.set("isPC", isPC);
     daResidualPtr_->calcResiduals(options);
     daModelPtr_->calcResiduals(options);
+#if defined(CODI_ADF) || defined(CODI_ADR)
+    // JST advances conservative variables outside the spatial residual in the primal.
+    if (isA<DAResidualRhoJSTFoam>(daResidualPtr_()))
+    {
+        refCast<DAResidualRhoJSTFoam>(daResidualPtr_()).addTimeResidual(stateInfo_["modelStates"]);
+    }
+#endif
 }
 
 void DASolver::updateStateBoundaryConditions()

@@ -1,18 +1,18 @@
 #!/usr/bin/env python
 """
-Check the unsteady (dual time stepping, BDF2) primal of DARhoJSTFoam: an impulsively started transonic NACA0012
-at 3 deg angle of attack, run for 20 time steps. Verify the final CD and CL, and the time-averaged CD.
+Compare checkpointed BDF2 adjoint and forward AD twist derivatives for a
+20-step impulsively started transonic NACA0012. Check final CD, CL and mean CD.
 """
 
 from mpi4py import MPI
 import os
 import numpy as np
-from testFuncs import reg_write_dict
+from testFuncs import reg_write_dict, run_tests
 
 import openmdao.api as om
-from mphys.core import Multipoint
-from dafoam.mphys import DAFoamBuilder
-from mphys.scenarios import ScenarioAerodynamic
+from mphys import MPhysVariables
+from dafoam.mphys.mphys_dafoam import DAFoamBuilderUnsteady
+from pygeo.mphys import OM_DVGEOCOMP
 
 gcomm = MPI.COMM_WORLD
 
@@ -39,11 +39,15 @@ nuTilda0 = 4.5e-5
 daOptions = {
     "designSurfaces": ["wing"],
     "solverName": "DARhoJSTFoam",
-    # primal only
-    "useAD": {"mode": "none"},
+    "useAD": {"mode": "reverse"},
+    "decomposeParDict": {"args": ["-force"]},
+    "unsteadyCompOutput": {"CD": ["CD"], "CL": ["CL"], "CDMean": ["CDMean"]},
+    "adjEqnOption": {"gmresRelTol": 1e-13, "gmresAbsTol": 1e-20, "pcFillLevel": 1, "jacMatReOrdering": "natural"},
+    "adjStateOrdering": "cell",
+    "inputInfo": {"aero_vol_coords": {"type": "volCoord", "components": ["solver", "function"]}},
     "rhoJST": {
         # 20 time steps of 5e-5 s (about a quarter of the chord flow-through time), write the last step only
-        "unsteady": {"active": True, "deltaT": 5e-5, "endTime": 1e-3, "writeInterval": 20},
+        "unsteady": {"active": True, "deltaT": 5e-5, "endTime": 1e-3, "writeInterval": 20, "checkpointInterval": 6},
         "shockSensor": "entropy",
         "jst_coeffs": {"jst_k2": 0.25, "jst_k4": 0.0156},
         # each time step: ANK until the residual drops 1e-5 relative to the initial residual of that step
@@ -80,7 +84,7 @@ daOptions = {
             "direction": [-sinA, cosA, 0.0],
             "scale": 1.0 / (0.5 * rho0 * U0 * U0 * A0),
         },
-        # the average of all time steps
+        # Average the final four steps, including a checkpoint boundary.
         "CDMean": {
             "type": "force",
             "source": "patchToFace",
@@ -89,26 +93,65 @@ daOptions = {
             "direction": [cosA, sinA, 0.0],
             "scale": 1.0 / (0.5 * rho0 * U0 * U0 * A0),
             "timeOp": "average",
+            "nStepsFrac": 0.2,
         },
     },
     "normalizeStates": {"U": U0, "p": p0, "T": T0, "nuTilda": 1e-3},
 }
 
 
-class Top(Multipoint):
+meshOptions = {
+    "gridFile": os.getcwd(),
+    "fileType": "OpenFOAM",
+    # point and normal for the symmetry plane
+    "symmetryPlanes": [[[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]], [[0.0, 0.0, 0.1], [0.0, 0.0, 1.0]]],
+}
+
+
+class Top(om.Group):
     def setup(self):
-        dafoam_builder = DAFoamBuilder(daOptions, None, scenario="aerodynamic")
-        dafoam_builder.initialize(self.comm)
+        # The forward reference uses the original trajectory, independently
+        # checking the adjoint's replay of the missing intermediate steps.
+        if daOptions["useAD"]["mode"] == "forward":
+            daOptions["rhoJST"]["unsteady"]["checkpointInterval"] = 1
+        self.add_subsystem("dvs", om.IndepVarComp(), promotes=["*"])
+        self.add_subsystem("geometry", OM_DVGEOCOMP(file="FFD/wingFFD.xyz", type="ffd"), promotes=["*"])
+        self.add_subsystem(
+            "cruise", DAFoamBuilderUnsteady(solver_options=daOptions, mesh_options=meshOptions), promotes=["*"]
+        )
+        self.connect("x_aero0_geometry_output", "x_aero")
 
-        # primal only: one scenario without design variables
-        self.mphys_add_scenario("cruise", ScenarioAerodynamic(aero_builder=dafoam_builder))
+    def configure(self):
+        points = self.cruise.get_surface_mesh()
+        self.geometry.nom_add_discipline_coords(MPhysVariables.Aerodynamics.Surface.Geometry, points)
+        self.cruise.solver.add_dvgeo(self.geometry.nom_getDVGeo())
+        self.geometry.nom_addRefAxis(name="wingAxis", xFraction=0.25, alignIndex="k")
+
+        def twist(val, geo):
+            """Rotate both spanwise sections equally, keeping the initial freestream fixed."""
+            geo.rot_z["wingAxis"].coef[:] = -val[0]
+
+        self.geometry.nom_addGlobalDV(dvName="twist", value=np.zeros(1), func=twist)
+        self.dvs.add_output("x_aero0_geometry_input", val=points, distributed=True)
+        self.dvs.add_output("twist", val=np.zeros(1))
+        self.add_design_var("twist", lower=-5.0, upper=5.0)
+        self.add_objective("CDMean")
+        self.add_constraint("CL", equals=0.2)
+        self.add_constraint("CD", upper=0.1)
 
 
-prob = om.Problem()
-prob.model = Top()
-prob.setup(mode="rev")
-prob.run_model()
+funcDict = {}
+derivDict = {}
+funcNames = ["CD", "CL", "CDMean"]
+run_tests(om, Top, gcomm, daOptions, funcNames, ["twist"], [[0]], funcDict, derivDict)
 
 if gcomm.rank == 0:
-    funcDict = {name: prob.get_val(f"cruise.aero_post.{name}").copy() for name in ("CD", "CL", "CDMean")}
     reg_write_dict(funcDict, 1e-10, 1e-12)
+    reg_write_dict(derivDict, 1e-8, 1e-12)
+    # Check the two AD modes directly, independently of the stored references.
+    for name in funcNames:
+        pair = derivDict[name]
+        adjoint = pair["twist0-Adjoint"][0]
+        forward = pair["twist0-ForwardAD"]
+        print(f"{name} twist relative error: {abs(adjoint - forward) / abs(forward):.4e}")
+        np.testing.assert_allclose(adjoint, forward, rtol=1e-12, atol=0.0, equal_nan=False)

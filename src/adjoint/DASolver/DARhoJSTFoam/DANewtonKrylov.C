@@ -1071,7 +1071,10 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
     };
 
     // flow equations: the approximate Jacobian of the JST residual
-    daResidual_.calcApproxJacobian(addBlock);
+    // The primal PC adds its own time diagonal below. For the adjoint,
+    // transform the mass block to primitive variables with the spatial blocks.
+    const scalar mass = adjointMode && unsteady_ ? bdfCoeffs_[0] / dtPhys_ : 0.0;
+    daResidual_.calcApproxJacobian(addBlock, mass);
 
     // --- turbulence: approximate Jacobian of the turbulence residuals from
     // the coefficients of their fvMatrix (DATurbulenceModel::
@@ -1115,7 +1118,7 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
 
         forAll(D, cellI)
         {
-            addTurb(cellI, cellI, D[cellI]);
+            addTurb(cellI, cellI, D[cellI] + mass * V[cellI] * rho_[cellI]);
         }
         // upper: (owner row, neighbour column), lower: (neighbour row, owner column)
         forAll(owner, faceI)
@@ -2505,6 +2508,42 @@ void DANewtonKrylov::finishEigenOperator()
     this->destroyPETScObjects();
 }
 
+void DANewtonKrylov::saveCheckpoint(Checkpoint& cp) const
+{
+    // Called after advanceTime, before any pseudo-time updates.
+    cp.old = wOld_;
+    cp.oldOld = wOldOld_;
+    cp.cfl = lastConvergedANKCFL_;
+    cp.steps = nTimeSteps_;
+    cp.flux.setSize(phi_.boundaryField().size());
+    forAll(cp.flux, patchI)
+    {
+        cp.flux[patchI] = phi_.boundaryField()[patchI];
+    }
+}
+
+void DANewtonKrylov::restoreCheckpoint(const Checkpoint& cp)
+{
+    // The primitive turbulence fields were restored separately. Preserve the
+    // exact conservative flow state used by the first ANK residual evaluation.
+    wOld_ = cp.old;
+    wOldOld_ = cp.oldOld;
+    lastConvergedANKCFL_ = cp.cfl;
+    nTimeSteps_ = cp.steps;
+    forAll(rho_, i)
+    {
+        const label k = nVars_ * i;
+        rho_[i] = wOld_[k];
+        rhoU_[i] = vector(wOld_[k + 1], wOld_[k + 2], wOld_[k + 3]);
+        rhoE_[i] = wOld_[k + 4];
+    }
+    forAll(cp.flux, patchI)
+    {
+        phi_.boundaryFieldRef()[patchI] = cp.flux[patchI];
+    }
+    this->setBDFOrder(nTimeSteps_ == 1 ? 1 : 2);
+}
+
 void DANewtonKrylov::advanceTime(const scalar deltaT, const bool firstStep)
 {
     /*
@@ -2559,7 +2598,13 @@ void DANewtonKrylov::advanceTime(const scalar deltaT, const bool firstStep)
 
     nTimeSteps_++;
     dtPhys_ = deltaT;
-    if (nTimeSteps_ == 1)
+    this->setBDFOrder(nTimeSteps_ == 1 ? 1 : 2);
+}
+
+void DANewtonKrylov::setBDFOrder(label order)
+{
+    // Use the same coefficients for ANK and the tangent/adjoint PC.
+    if (order == 1)
     {
         bdfCoeffs_[0] = 1.0;
         bdfCoeffs_[1] = -1.0;

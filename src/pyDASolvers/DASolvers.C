@@ -23,7 +23,18 @@ DASolvers::DASolvers(
     DASolverPtr_.reset(DASolver::New(argsAll, pyOptions));
 }
 
-// The steady tangent solve is specific to JST, just like the stability operator below.
+// Each library owns a separate solver. Only passive field values cross this boundary.
+label DASolvers::getJSTStep(label step, double* levels)
+{
+    return refCast<DARhoJSTFoam>(DASolverPtr_()).getJSTStep(step, levels);
+}
+
+void DASolvers::setJSTStep(label step, label order, const double* levels)
+{
+    refCast<DARhoJSTFoam>(DASolverPtr_()).setJSTStep(step, order, levels);
+}
+
+// The tangent solve is specific to JST, just like the stability operator below.
 label DASolvers::solveForward(Mat dRdWTPC)
 {
     return refCast<DARhoJSTFoam>(DASolverPtr_()).solveForward(dRdWTPC);
