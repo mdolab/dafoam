@@ -580,6 +580,9 @@ class DAOPTION(object):
         #       Larger skews make the central flux anti-dissipative on poor meshes (thin warped prism layers,
         #       layer terminations) and can stall the solver. The default 1/6 keeps the linear weights of
         #       regular faces, 2:1 octree transitions, and growth ratios up to 2.
+        #     jst_normalizeLaplacian: Scale the undivided Laplacian of the 4th order dissipation by 6/nFaces of
+        #       the cell (no change on hexahedra), so the many-faced polyhedra of snappyHexMesh layer terminations
+        #       do not get nFaces times too much 4th order dissipation.
         #
         # NewtonKrylov: the solver runs four modes in order: ANKD (ANK with the turbulence decoupled), ANK, ANKE (ANK
         # exact: exact Jacobian-vector products, as in NK), and NK. A mode ends at its maxIters or once the residual relative to the first
@@ -658,6 +661,7 @@ class DAOPTION(object):
                 "jst_k4": 0.02,
                 "jst_sigma": 6.0,
                 "jst_maxWeightSkew": 1.0 / 6.0,
+                "jst_normalizeLaplacian": True,
             },
             "NewtonKrylov": {
                 "ANKD_maxIters": 0,

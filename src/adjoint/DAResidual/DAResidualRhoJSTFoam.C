@@ -89,11 +89,13 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
     jst_k4_ = coeffs.get<scalar>("jst_k4");
     jst_sigma_ = coeffs.get<scalar>("jst_sigma");
     jst_maxWeightSkew_ = coeffs.getOrDefault<scalar>("jst_maxWeightSkew", 1.0 / 6.0);
+    jst_normalizeLaplacian_ = coeffs.getOrDefault<label>("jst_normalizeLaplacian", 1);
     jst_zeta_ = lowMach ? machRef_ : scalar(1.0);
 
     Info << "DAResidualRhoJSTFoam: jst_k2: " << jst_k2_ << ", jst_k4: " << jst_k4_
          << ", shockSensor: " << sensor << ", jst_sigma: " << jst_sigma_
          << ", jst_zeta: " << jst_zeta_ << ", jst_maxWeightSkew: " << jst_maxWeightSkew_
+         << ", jst_normalizeLaplacian: " << jst_normalizeLaplacian_
          << ", inviscid: " << inviscid_ << endl;
 }
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -397,10 +399,28 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
         // undivided Laplacian d2W_P = sum_f (W_N - W_P) of each cell.
         // fvc::div divides by the cell volume, so multiply it back. The
         // processor values are updated for the coupled faces
+        // With jst_normalizeLaplacian, d2W_P is scaled by 6/(number of faces of
+        // the cell), identity on hexahedra. Otherwise d2W grows with the face
+        // count: on the many-faced polyhedra of snappyHexMesh layer terminations
+        // (20-100 faces) the 4th order dissipation of the cell and its small
+        // neighbours is that many times too large, and far from the lumped
+        // approximation R1 used by ANK
+        scalarField nbrScale(mesh.nCells(), 1.0);
+        if (jst_normalizeLaplacian_)
+        {
+            forAll(nbrScale, cellI)
+            {
+                nbrScale[cellI] = 6.0 / mesh.cells()[cellI].size();
+            }
+        }
         auto undividedLaplacian = [&](const auto& dW, const dimensionSet& dims) {
             auto td2W = fvc::div(dW);
             auto& d2W = td2W.ref();
             d2W.primitiveFieldRef() *= mesh.V().field();
+            if (jst_normalizeLaplacian_)
+            {
+                d2W.primitiveFieldRef() *= nbrScale;
+            }
             d2W.dimensions().reset(dims);
             d2W.correctBoundaryConditions();
             return td2W;

@@ -123,6 +123,8 @@ protected:
     scalar jst_sigma_;
     /// bound of |w - 0.5| of the central flux weights (times jst_zeta)
     scalar jst_maxWeightSkew_;
+    /// scale the undivided Laplacian of the 4th order dissipation by 6/nFaces
+    label jst_normalizeLaplacian_;
     //@}
 
     /// Internal JST acoustic scale: MachRef for low-Mach treatment, 1 otherwise.
