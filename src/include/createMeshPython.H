@@ -31,12 +31,17 @@
 Info << "Create mesh for time = " << runTimePtr_().timeName() << endl;
 
 word regionName = fvMesh::defaultRegion;
-meshPtr_.reset(
-    new fvMesh(
-        IOobject(
-            regionName,
-            runTimePtr_().timeName(),
-            runTimePtr_(),
-            IOobject::MUST_READ)));
+const IOobject meshIO(regionName, runTimePtr_().timeName(), runTimePtr_(), IOobject::MUST_READ);
+// Python passes the solver name as argv[0]. Only JST uses OpenFOAM's
+// factory, which returns a staticFvMesh when dynamicMeshDict is absent.
+const bool isJST = args.executable() == "DARhoJSTFoam";
+if (isJST)
+{
+    meshPtr_.reset(dynamicFvMesh::New(meshIO).ptr());
+}
+else
+{
+    meshPtr_.reset(new fvMesh(meshIO));
+}
 
 daGlobalVarPtr_.reset(new DAGlobalVar(meshPtr_()));

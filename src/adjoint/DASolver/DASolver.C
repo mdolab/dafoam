@@ -13,6 +13,7 @@
 #include "wallPolyPatch.H"
 #include "fixedValueFvPatchFields.H"
 #include "fluidThermo.H"
+#include "dynamicFvMesh.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 // initialize the static variable, which will be used in forward mode AD
@@ -73,12 +74,15 @@ DASolver::DASolver(
 
     daOptionPtr_.reset(new DAOption(meshPtr_(), pyOptions_));
 
-    // Select the wall-distance method before the turbulence model initializes.
-    this->freezeWallDistance();
+    // Native JST motion needs live wall distances and owns its mesh history.
+    if (!isJST || !dynamic_cast<dynamicFvMesh&>(meshPtr_()).dynamic())
+    {
+        this->freezeWallDistance();
+    }
 
     // if the dynamic mesh is used, set moving to true here
     dictionary allOptions = daOptionPtr_->getAllOptions();
-    if (allOptions.subDict("dynamicMesh").getLabel("active"))
+    if (!isJST && allOptions.subDict("dynamicMesh").getLabel("active"))
     {
         meshPtr_->moving(true);
         // if we have volCoord as the input, there is no need to save the initial

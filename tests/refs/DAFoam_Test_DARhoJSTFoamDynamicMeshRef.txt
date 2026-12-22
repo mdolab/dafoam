@@ -1,0 +1,2 @@
+Dictionary Key: CD
+@value         1.6953924209065088 1e-10 1e-12

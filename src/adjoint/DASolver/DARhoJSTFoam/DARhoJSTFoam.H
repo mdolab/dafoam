@@ -20,6 +20,26 @@
         jst_sigma), solver options in rhoJST.NewtonKrylov. ANKD and ANKE are
         disabled by default.
 
+        Adaptive mesh refinement (CFD only)
+
+        The solver averages the JST shock sensor over each cell's faces,
+        weighting by face area. OpenFOAM uses this indicator to refine cells
+        near shocks and coarsen them where the flow becomes smooth.
+
+        After refinement or coarsening, rebuildAfterRefinement() rebuilds
+        the state indices, PETSc addressing, residual and ANK/NK solver
+        objects for the new mesh. It reconstructs the primitive variables
+        from the mapped conserved fields and updates the boundary conditions.
+
+        For steady flow, the solver checks the mesh after selected nonlinear
+        iterations. When the mesh changes, it maps the current solution to
+        the new mesh and restarts ANK/NK with the remaining iteration budget.
+
+        For unsteady flow, the solver adapts the mesh between physical time
+        steps so refinement follows moving shocks. It maps both time levels
+        needed by BDF2 to the new mesh and holds the mesh fixed throughout
+        the inner iterations of each step.
+
         Unsteady flow and sensitivities
 
         1. Forward flow solve
@@ -146,6 +166,19 @@ protected:
     label replayStart_ = -1;
     // Forward sensitivities must survive across replay intervals.
     scalarList tangentOld_, tangentOldOld_;
+
+    /// Steady AMR uses the nonlinear iteration as the OpenFOAM time index.
+    label refineInterval_ = 0;
+    bool useJSTSensor_ = false;
+
+    /// Construct mesh-dependent models and solver data for the current topology.
+    void initMeshObjects();
+
+    /// Rebuild solver addressing and restore mapped flow fields after a topology change.
+    void rebuildAfterRefinement();
+
+    /// Run OpenFOAM refinement at the current time index and report topology changes.
+    bool refineMesh();
 
     /// run the unsteady primal: one ANK/NK solve of the unsteady residuals per physical time step
     label solveUnsteady();

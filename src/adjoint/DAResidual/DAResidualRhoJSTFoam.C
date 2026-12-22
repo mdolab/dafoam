@@ -235,6 +235,18 @@ tmp<surfaceScalarField> DAResidualRhoJSTFoam::calcJSTShockSensor() const
     return tsensor;
 }
 
+tmp<surfaceScalarField> DAResidualRhoJSTFoam::frameFlux() const
+{
+    // Combine frame and swept-volume fluxes so the existing relative
+    // convection, absolute pressure work and wave speeds also apply to ALE.
+    auto flux = MRF_.frameFlux();
+    if (mesh_.moving())
+    {
+        flux.ref() += fvc::meshPhi(U_);
+    }
+    return flux;
+}
+
 void DAResidualRhoJSTFoam::calcJSTFluxes()
 {
     /*
@@ -269,8 +281,7 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     volScalarField c("c", jst_zeta_ * sqrt(thermo_.Cp() / thermo_.Cv() * rPsi));
     const volScalarField rhoH(rhoE_ + p_);
 
-    // MRF frame volume flux (Omega x r) & Sf, zero outside the rotating zones
-    const surfaceScalarField Vf(MRF_.frameFlux());
+    const surfaceScalarField Vf(frameFlux());
 
 #if !defined(CODI_ADF) && !defined(CODI_ADR)
     // local spectral radius at faces: |U_f & n - Vf/|S|| + zeta*c_f, with the
@@ -553,7 +564,7 @@ void DAResidualRhoJSTFoam::calcJSTFaceFlux(
     Input:
         w, wC: linear and central interpolation weights of P
         Sf, magSf: face area vector and its magnitude
-        Vf: MRF frame volume flux (Omega x r) & Sf, zero outside the zones
+        Vf: frame plus mesh volume flux through the face
         P, N: owner and neighbour side values
         sensor: shock sensor of the face
         lowMachF: face values of the low Mach number preconditioner
@@ -607,7 +618,7 @@ void DAResidualRhoJSTFoam::calcJSTFaceFlux(
     }
 
     // central fluxes minus the dissipation fluxes, with the relative normal
-    // velocities UnP and UnN (Vf = 0 outside the MRF zones)
+    // velocities UnP and UnN in the moving frame
     const scalar wCN = 1.0 - wC;
     const scalar UnP = (P.U & Sf) - Vf;
     const scalar UnN = (N.U & Sf) - Vf;
@@ -1098,9 +1109,8 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock, c
     const surfaceScalarField& deltaCoeffs = mesh_.deltaCoeffs();
     const scalarField& V = mesh_.V();
 
-    // MRF: frame volume flux (Omega x r) & Sf, zero outside the rotating zones
-    const MRFZoneListDF& MRF = MRF_;
-    const surfaceScalarField Vf(MRF.frameFlux());
+    // Linearize with the same relative velocities as the residual.
+    const surfaceScalarField Vf(frameFlux());
 
     auto cellState = [&](label cellI) {
         return CellState {
@@ -1137,7 +1147,7 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock, c
     };
 
     // derivatives of the face flux F_f (out of the owner cell) wrt the owner
-    // (P) and neighbour (N) states. vf is the MRF frame volume flux: the
+    // (P) and neighbour (N) states. vf is the total frame volume flux: the
     // relative flux F - vf*W subtracts vf from the diagonal
     auto faceJacobian = [&](
                             scalar wf, const vector& S, scalar magS, scalar vf, scalar dCoeff, scalar eps, const CellState& sP, const CellState& sN, JacBlock& dFdWP, JacBlock& dFdWN) {
@@ -1456,6 +1466,7 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock, c
     }
 
     // --- MRF: the momentum source V*(Omega x rhoU) of the rotating zones
+    const MRFZoneListDF& MRF = MRF_;
     forAll(MRF, zoneI)
     {
         const MRFZoneDF& zone = MRF[zoneI];

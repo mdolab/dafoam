@@ -15,6 +15,7 @@
 #if !defined(CODI_ADF) && !defined(CODI_ADR)
 
 #include "IOmanip.H"
+#include "dynamicFvMesh.H"
 #include <algorithm>
 #include <sstream>
 #include <iomanip>
@@ -699,10 +700,14 @@ void DANewtonKrylov::getResidualVec(Vec rVec)
             rArray[i0 + 5 + t] = turbFrozen_ ? 0.0 : turbRes_[t][cellI] * vt / rho_[cellI] * s / WRef_[5 + t];
         }
 
-        // unsteady: add the physical time term V*(c0*W + c1*W^n + c2*W^(n-1))/dt (BDF1 or BDF2) with the same
+        // Add the physical time term BDF(V*W)/dt with the same
         // scaling as the residuals. The turbulence rows are divided by rho as above
         if (unsteady_ && nTimeSteps_ > 0)
         {
+            // Each old conservative state belongs to its own control volume.
+            // V is factored out below, preserving the fixed-grid scaling.
+            const scalar c1 = mesh_.moving() ? bdfCoeffs_[1] * mesh_.V0()[cellI] / V[cellI] : bdfCoeffs_[1];
+            const scalar c2 = mesh_.moving() ? bdfCoeffs_[2] * mesh_.V00()[cellI] / V[cellI] : bdfCoeffs_[2];
             for (label k = 0; k < nVars_; k++)
             {
                 if (k >= 5 && turbFrozen_)
@@ -710,8 +715,8 @@ void DANewtonKrylov::getResidualVec(Vec rVec)
                     continue;
                 }
                 const scalar dWdt =
-                    (bdfCoeffs_[0] * this->cellConsState(cellI, k) + bdfCoeffs_[1] * wOld_[i0 + k]
-                     + bdfCoeffs_[2] * wOldOld_[i0 + k])
+                    (bdfCoeffs_[0] * this->cellConsState(cellI, k) + c1 * wOld_[i0 + k]
+                     + c2 * wOldOld_[i0 + k])
                     / dtPhys_;
                 const scalar rhoDiv = k >= 5 ? rho_[cellI] : 1.0;
                 rArray[i0 + k] += V[cellI] * dWdt / rhoDiv * s / WRef_[k];
@@ -1659,7 +1664,7 @@ void DANewtonKrylov::printConvergenceInfo(
 
     if (iterCallback_)
     {
-        iterCallback_(iterI);
+        meshChanged_ = iterCallback_(iterI);
     }
 
     if (!unsteady_)
@@ -1945,6 +1950,12 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
         VecNorm(rVec0_, NORM_2, &resNorm);
 
         this->printConvergenceInfo(modeNames[mode], iterI, lambda, linRes, kspOpts_.GMRESRelTol, resNorm, updatePC);
+        // Leave this mesh before another residual or preconditioner evaluation.
+        if (meshChanged_ || iterI >= iterationLimit_)
+        {
+            useCTS_ = false;
+            return false;
+        }
 
         // --- update the PC in the next iteration if the linear solve failed
         // with a lagged PC or the step was rejected
@@ -2083,6 +2094,11 @@ void DANewtonKrylov::solveNK(
         VecNorm(rVec0_, NORM_2, &resNorm);
 
         this->printConvergenceInfo("NK", iterI, stepSize, linRes, kspOpts_.GMRESRelTol, resNorm, updatePC);
+        // Leave this mesh before another residual or preconditioner evaluation.
+        if (meshChanged_ || iterI >= iterationLimit_)
+        {
+            return;
+        }
     }
 }
 
@@ -2165,6 +2181,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
         the number of nonlinear iterations across all active stages
     */
 
+    meshChanged_ = false;
     const bool nkActive = nkMaxIters_ > 0;
 
     nFuncEvals_ = 0;
@@ -2219,6 +2236,13 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     if (this->solveANK(resNormRef, iter, resumeANK))
     {
         this->solveNK(resNormRef, iter);
+    }
+
+    // The caller will rebuild the solver and evaluate the mapped state.
+    if (meshChanged_)
+    {
+        this->destroyPETScObjects();
+        return iter;
     }
 
     // make sure the solver variables are at the final state
@@ -2508,6 +2532,36 @@ void DANewtonKrylov::finishEigenOperator()
     this->destroyPETScObjects();
 }
 
+void DANewtonKrylov::exportOldState(PtrList<volScalarField>& fields) const
+{
+    // Only the older level needs temporary fields. The current solution
+    // already lives in the mesh registry. Pack rho*turbulence, as in BDF2.
+    fields.setSize(nVars_);
+    forAll(fields, k)
+    {
+        fields.set(k, new volScalarField(IOobject("jstOld" + Foam::name(k), mesh_.time().timeName(), mesh_, IOobject::NO_READ, IOobject::NO_WRITE), mesh_, dimensionedScalar(dimless, Zero)));
+        forAll(rho_, cellI)
+        {
+            fields[k][cellI] = wOld_[nVars_ * cellI + k];
+        }
+    }
+}
+
+void DANewtonKrylov::importOldState(const PtrList<volScalarField>& fields, label completedSteps)
+{
+    // The reconstructed solver has no time history until the mapped level
+    // is unpacked. advanceTime fills the other slot from the current fields.
+    nTimeSteps_ = completedSteps;
+    wOld_.setSize(nCells_ * nVars_);
+    forAll(fields, k)
+    {
+        forAll(rho_, cellI)
+        {
+            wOld_[nVars_ * cellI + k] = fields[k][cellI];
+        }
+    }
+}
+
 void DANewtonKrylov::saveCheckpoint(Checkpoint& cp) const
 {
     // Called after advanceTime, before any pseudo-time updates.
@@ -2575,7 +2629,8 @@ void DANewtonKrylov::advanceTime(const scalar deltaT, const bool firstStep)
         nTimeSteps_ = 0;
         // restart: if the start folder has the old time level (written by writeOldTime), load W^(n-1) into wOld_;
         // the shift below moves it to wOldOld_ and nTimeSteps_ = 2 gives BDF2 from the first step
-        if (this->readOldTime())
+        // Mesh motion starts from time zero with the first swept volume.
+        if (!dynamic_cast<dynamicFvMesh&>(mesh_).dynamic() && this->readOldTime())
         {
             nTimeSteps_ = 1;
             Info << "Unsteady restart: old time level read, BDF2 from the first step" << endl;

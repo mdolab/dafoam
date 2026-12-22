@@ -9,6 +9,8 @@
 \*---------------------------------------------------------------------------*/
 
 #include "DARhoJSTFoam.H"
+#include "dynamicMotionSolverFvMesh.H"
+#include "dynamicRefineFvMesh.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -56,7 +58,7 @@ void DARhoJSTFoam::initSolver()
 
     Info << "Initializing fields for DARhoJSTFoam" << endl;
     Time& runTime = runTimePtr_();
-    fvMesh& mesh = meshPtr_();
+    dynamicFvMesh& mesh = dynamic_cast<dynamicFvMesh&>(meshPtr_());
 
     // the primal convergence tolerance is NewtonKrylov finalRelTol (not primalMinResTol). checkPrimalFailure compares
     // the final relative residual with it
@@ -67,6 +69,51 @@ void DARhoJSTFoam::initSolver()
     // and end time in runTime before createAdjoint.H, which sizes the function lists of each time step with them
     const dictionary& unsteadyDict = rhoJST.subDict("unsteady");
     unsteady_ = unsteadyDict.getOrDefault<label>("active", 0);
+    // Refinement is primal-only. Moving meshes use a separate ALE path.
+    if (isA<dynamicRefineFvMesh>(mesh))
+    {
+        if (daOptionPtr_->getAllOptions().subDict("useAD").getWord("mode") != "none")
+        {
+            FatalErrorInFunction
+                << "JST refinement requires CFD with useAD.mode = none"
+                << exit(FatalError);
+        }
+        const IOdictionary dynamicDict(IOobject(
+            "dynamicMeshDict", runTime.constant(), mesh, IOobject::MUST_READ, IOobject::NO_WRITE, false));
+        const dictionary& coeffs = dynamicDict.optionalSubDict("dynamicRefineFvMeshCoeffs");
+        refineInterval_ = coeffs.get<label>("refineInterval");
+        if (refineInterval_ < 0 || dynamicDict.found("solvers"))
+        {
+            FatalErrorInFunction
+                << "JST refinement requires refineInterval >= 0 and no motion solvers"
+                << exit(FatalError);
+        }
+        useJSTSensor_ = coeffs.getOrDefault<word>("field", "") == "jstSensor";
+    }
+    else if (mesh.dynamic())
+    {
+        if (!unsteady_ || daOptionPtr_->getAllOptions().subDict("useAD").getWord("mode") != "none")
+        {
+            FatalErrorInFunction
+                << "Moving JST requires rhoJST.unsteady.active and useAD.mode = none"
+                << exit(FatalError);
+        }
+        if (!isA<dynamicMotionSolverFvMesh>(mesh))
+        {
+            FatalErrorInFunction
+                << "Moving JST requires dynamicMotionSolverFvMesh in constant/dynamicMeshDict"
+                << exit(FatalError);
+        }
+        // movingWallVelocity and the JST flux must use the same BDF mesh
+        // velocity. JST supplies the turbulence time derivative itself.
+        const auto& schemes = mesh.lookupObject<fvSchemes>("fvSchemes").subDict("ddtSchemes");
+        if (schemes.getWord("default") != "steadyState" || schemes.getWord("ddt(U)") != "backward")
+        {
+            FatalErrorInFunction
+                << "Moving JST requires default steadyState and ddt(U) backward in ddtSchemes"
+                << exit(FatalError);
+        }
+    }
     if (unsteady_)
     {
         const scalar deltaT = unsteadyDict.get<scalar>("deltaT");
@@ -97,6 +144,35 @@ void DARhoJSTFoam::initSolver()
     }
 
 #include "createFieldsRhoJST.H"
+
+    this->initMeshObjects();
+}
+
+void DARhoJSTFoam::initMeshObjects()
+{
+    // Keep OpenFOAM's mapped flow fields. Recreate the objects that cache
+    // wall cells, function faces, local/global indices and PETSc addressing.
+    fvMesh& mesh = meshPtr_();
+    if (daIndexPtr_.valid())
+    {
+        daNewtonKrylovPtr_.clear();
+        daFvSourcePtr_.clear();
+        // These non-owning lists contain the objects allocated by setDAFunctionList.
+        forAll(daFunctionPtrList_, i)
+        {
+            delete daFunctionPtrList_.set(i, nullptr);
+            delete daTimeOpPtrList_.set(i, nullptr);
+        }
+        daResidualPtr_.clear();
+        daFieldPtr_.clear();
+        daIndexPtr_.clear();
+        daStateInfoPtr_.clear();
+        daRegressionPtr_.clear();
+        daModelPtr_.clear();
+        daTurbulenceModelPtr_.clear();
+        // Rotating zones cache face indices as well.
+        MRFPtr_().MRFZoneListDF::reset(MRFPtr_());
+    }
 
     // read the RAS model from constant/turbulenceProperties
     const word turbModelName(
@@ -145,6 +221,55 @@ void DARhoJSTFoam::initSolver()
 #endif
 }
 
+void DARhoJSTFoam::rebuildAfterRefinement()
+{
+    // Refresh wall functions and mass flux before evaluating mapped BCs.
+    const_cast<nearWallDist&>(turbulencePtr_->y()).correct();
+    phiPtr_() = fvc::flux(rhoUPtr_());
+    List<scalarList> history;
+    history.transfer(functionTimeSteps_);
+    this->initMeshObjects();
+    functionTimeSteps_.transfer(history);
+    // For merged cells derive pressure and temperature from mapped mass,
+    // momentum and energy before recomputing turbulence and boundary data.
+    refCast<DAResidualRhoJSTFoam>(daResidualPtr_()).updatePrimitiveFromConservative();
+    this->updateStateBoundaryConditions();
+}
+
+bool DARhoJSTFoam::refineMesh()
+{
+    // OpenFOAM handles selection, refinement, coarsening and field mapping.
+    dynamicFvMesh& mesh = dynamic_cast<dynamicFvMesh&>(meshPtr_());
+    // Expose the area-weighted face sensor as a registered cell field only
+    // during mesh.update(). Other fields (e.g. rho) are already registered.
+    autoPtr<volScalarField> sensor;
+    if (useJSTSensor_)
+    {
+        const auto& residual = refCast<DAResidualRhoJSTFoam>(daResidualPtr_());
+        sensor.reset(new volScalarField(
+            IOobject("jstSensor", mesh.time().timeName(), mesh, IOobject::NO_READ, IOobject::NO_WRITE),
+            fvc::average(residual.calcJSTShockSensor())));
+    }
+    // Coarsening must average the transported density times each turbulence
+    // variable. Restore its primitive value on the mapped grid.
+    const volScalarField& rho = rhoPtr_();
+    const wordList& names = stateInfo_["modelStates"];
+    PtrList<volScalarField> conserved(names.size());
+    forAll(names, i)
+    {
+        conserved.set(i, new volScalarField(IOobject("jstRho" + names[i], mesh.time().timeName(), mesh, IOobject::NO_READ, IOobject::NO_WRITE), rho * mesh.lookupObject<volScalarField>(names[i])));
+    }
+    if (!mesh.update())
+    {
+        return false;
+    }
+    forAll(names, i)
+    {
+        mesh.lookupObjectRef<volScalarField>(names[i]).ref() = conserved[i]() / rho();
+    }
+    return true;
+}
+
 label DARhoJSTFoam::solvePrimal()
 {
     /*
@@ -172,19 +297,22 @@ label DARhoJSTFoam::solvePrimal()
     // Save the starting states (the last converged solution, or the initial fields). If this solve
     // fails, they are restored below, so that the next primal solve (e.g., a shorter line-search
     // step after a failed trial design) does not warm start from the diverged fields.
-    const wordList& vectorStateNames = stateInfo_["volVectorStates"];
+    const wordList vectorStateNames(stateInfo_["volVectorStates"]);
     wordList scalarStateNames(stateInfo_["volScalarStates"]);
     scalarStateNames.append(stateInfo_["modelStates"]);
     List<vectorField> vectorStates0(vectorStateNames.size());
-    forAll(vectorStateNames, idxI)
-    {
-        vectorStates0[idxI] = mesh.lookupObject<volVectorField>(vectorStateNames[idxI]).primitiveField();
-    }
     List<scalarField> scalarStates0(scalarStateNames.size());
-    forAll(scalarStateNames, idxI)
-    {
-        scalarStates0[idxI] = mesh.lookupObject<volScalarField>(scalarStateNames[idxI]).primitiveField();
-    }
+    auto saveStates = [&]() {
+        forAll(vectorStateNames, idxI)
+        {
+            vectorStates0[idxI] = mesh.lookupObject<volVectorField>(vectorStateNames[idxI]).primitiveField();
+        }
+        forAll(scalarStateNames, idxI)
+        {
+            scalarStates0[idxI] = mesh.lookupObject<volScalarField>(scalarStateNames[idxI]).primitiveField();
+        }
+    };
+    saveStates();
 
     // the number of steps for the function value lists (endTime/deltaT)
     const label nSteps = round(runTime.endTime().value() / runTime.deltaT().value());
@@ -209,22 +337,40 @@ label DARhoJSTFoam::solvePrimal()
         return this->solveUnsteady();
     }
 
-    // Record and print functions with yPlus at each iteration,
-    // with the time index set to the iteration index
-    daNewtonKrylovPtr_->setIterCallback(
-        [this, &runTime, nSteps](label iterI) {
-            if (iterI >= 1 && iterI <= nSteps)
-            {
-                runTime.setTime(scalar(iterI), iterI);
+    // Restart ANK/NK only after a topology change. Preserve the total
+    // iteration budget and the function history across grid changes.
+    scalar relResNorm = 1.0;
+    label nIters = 0;
+    while (true)
+    {
+        bool changed = false;
+        daNewtonKrylovPtr_->setIterCallback(
+            [this, &runTime, &changed, nIters, nSteps](label iterI) {
+                if (!iterI)
+                {
+                    return false;
+                }
+                const label step = nIters + iterI;
+                runTime.setTime(scalar(step), step);
                 daTurbulenceModelPtr_->printYPlus(true);
                 this->calcAllFunctions(true);
-            }
-        });
+                // Leave at least one iteration to solve on the new mesh.
+                changed = refineInterval_ && step < nSteps && step % refineInterval_ == 0 && this->refineMesh();
+                return changed;
+            },
+            nIters ? nSteps - nIters : labelMax);
 
-    // run the ANKD, ANK, ANKE, and NK modes. The reference residual norm for finalRelTol is the one
-    // of the first (cold start) primal solution
-    scalar relResNorm = 1.0;
-    label nIters = daNewtonKrylovPtr_->solve(nkResNormRef_, relResNorm);
+        nIters += daNewtonKrylovPtr_->solve(nkResNormRef_, relResNorm);
+        daNewtonKrylovPtr_->setIterCallback(nullptr);
+        if (!changed)
+        {
+            break;
+        }
+
+        this->rebuildAfterRefinement();
+        // A failed retry must restore fields sized for the current topology.
+        saveStates();
+    }
 
     // the primal residual for checkPrimalFailure: the final residual norm
     // relative to the reference residual norm
@@ -238,6 +384,11 @@ label DARhoJSTFoam::solvePrimal()
     this->calcAllFunctions(1);
     this->printElapsedTime(runTime, 1);
 
+    // Write connectivity beside the final fields, even if refinement was earlier.
+    if (refineInterval_)
+    {
+        mesh.setInstance(runTime.timeName());
+    }
     runTime.writeNow();
     prevPrimalSolTime_ = runTime.value();
     primalFinalTimeIndex_ = finalIndex;
@@ -253,7 +404,7 @@ label DARhoJSTFoam::solvePrimal()
     if (primalFail)
     {
         // Restore all primary fields before rebuilding boundary and conservative fields for the retry.
-        Info << "Restoring the states to their values at the start of this primal solve" << endl;
+        Info << "Restoring the saved states on the current mesh" << endl;
         forAll(vectorStateNames, idxI)
         {
             volVectorField& state = mesh.lookupObjectRef<volVectorField>(vectorStateNames[idxI]);
@@ -391,11 +542,11 @@ label DARhoJSTFoam::solveUnsteady()
     Description:
         Unsteady primal with dual time stepping. For each physical time step (rhoJST.unsteady deltaT, up to
         endTime), DANewtonKrylov::advanceTime stores the current conservative states as the old time level, then
-        ANK/NK (DANewtonKrylov::solve) converge the unsteady residuals R(W) + V*dW/dt = 0 with the second order
+        ANK/NK (DANewtonKrylov::solve) converge the unsteady residuals R(W) + d(V*W)/dt = 0 with the second order
         backward scheme (BDF1 for the first step). The convergence (finalRelTol) of each step is relative to the
         initial residual of that step. The functions are computed at every time step, and the fields are written
-        every rhoJST.unsteady writeInterval time steps and at the last step, with the old time level (rho_0,
-        rhoU_0, rhoE_0, <turb>_0). Restart: start from a written time folder copied to 0 (with its _0 files and
+        every rhoJST.unsteady writeInterval time steps and at the last step. Moving meshes start at time zero.
+        Fixed-grid restart: start from a written time folder copied to 0 (with its _0 files and
         the same deltaT), the first step then uses BDF2. The fields must be at the initial state when called.
 
     Output:
@@ -406,7 +557,10 @@ label DARhoJSTFoam::solveUnsteady()
     return 1;
 #else
     Time& runTime = runTimePtr_();
-    fvMesh& mesh = meshPtr_();
+    dynamicFvMesh& mesh = dynamic_cast<dynamicFvMesh&>(meshPtr_());
+
+    const bool amr = isA<dynamicRefineFvMesh>(mesh);
+    const bool motion = mesh.dynamic() && !amr;
 
     // deltaT and endTime are set from rhoJST.unsteady in initSolver
     const scalar deltaT = runTime.deltaT().value();
@@ -429,8 +583,29 @@ label DARhoJSTFoam::solveUnsteady()
     checkpoints_.setSize(save ? (nSteps - 1) / checkpointInterval_ + 2 : 0);
     for (label step = 1; step <= nSteps; step++)
     {
-        // the converged fields of the previous step become the old time level. setTime with step*deltaT
-        // avoids the round-off accumulation of ++runTime in the time names
+        // Map the two converged time levels before forming the next BDF
+        // derivative. No topology changes are allowed inside the inner solve.
+        if (amr)
+        {
+            runTime.setTime(step * deltaT, step);
+            if (refineInterval_ && step % refineInterval_ == 0)
+            {
+                PtrList<volScalarField> old;
+                if (step > 1)
+                {
+                    daNewtonKrylovPtr_->exportOldState(old);
+                }
+                if (this->refineMesh())
+                {
+                    this->rebuildAfterRefinement();
+                    if (step > 1)
+                    {
+                        daNewtonKrylovPtr_->importOldState(old, step - 1);
+                    }
+                }
+            }
+        }
+        // Shift the converged fields into the previous time level.
         daNewtonKrylovPtr_->advanceTime(deltaT, step == 1);
         if (save && (step - 1) % checkpointInterval_ == 0)
         {
@@ -445,12 +620,43 @@ label DARhoJSTFoam::solveUnsteady()
         {
             daFieldPtr_->ofField2State(previous.begin());
         }
-        runTime.setTime(step * deltaT, step);
+        if (motion)
+        {
+            // Advance deltaT0 for backward meshPhi, then use the exact JST time.
+            ++runTime;
+        }
+        if (!amr)
+        {
+            runTime.setTime(step * deltaT, step);
+        }
+        if (motion)
+        {
+            mesh.update();
+            // Allocate the second volume level before the next movePoints.
+            mesh.V00();
+            this->updateStateBoundaryConditions();
+        }
         const bool writeStep = (step % writeInterval_ == 0) || (step == nSteps);
 
         // Courant number at the start of the step, as OpenFOAM's compressibleCourantNo.H (rhoPimpleFoam), with the
         // mass flux of the interpolated momentum: Co = 0.5*deltaT*sum_faces(|phi|)/(rho*V), mean volume weighted
-        const scalarField sumPhi(fvc::surfaceSum(mag(linearInterpolate(rhoUPtr_()) & mesh.Sf()))().primitiveField());
+        surfaceScalarField massFlux(linearInterpolate(rhoUPtr_()) & mesh.Sf());
+        if (motion)
+        {
+            // Report the Courant number relative to the moving faces.
+            const surfaceScalarField meshFlux(fvc::meshPhi(UPtr_()));
+            massFlux -= linearInterpolate(rhoPtr_()) * meshFlux;
+
+            // Geometric conservation: the swept face volumes must balance
+            // BDF(V) in each cell, including the first (Euler) step.
+            const scalarField& V = mesh.V();
+            const scalarField& V0 = mesh.V0();
+            const scalarField& V00 = mesh.V00();
+            const scalarField volumeChange(step == 1 ? V - V0 : 1.5 * (V - V0) - 0.5 * (V0 - V00));
+            const scalarField error(volumeChange / V - deltaT * fvc::div(meshFlux)().primitiveField());
+            Info << "Max relative geometric conservation error = " << gMax(mag(error)) << endl;
+        }
+        const scalarField sumPhi(fvc::surfaceSum(mag(massFlux))().primitiveField());
         const scalarField& rhoCells = rhoPtr_().primitiveField();
         const scalarField Co(0.5 * deltaT * sumPhi / mesh.V().field() / rhoCells);
         const scalar CoMin = gMin(Co);
@@ -466,6 +672,11 @@ label DARhoJSTFoam::solveUnsteady()
         scalar relResNorm = 1.0;
         daNewtonKrylovPtr_->solve(resNormRef, relResNorm);
 
+        // Write connectivity alongside both scheduled and diagnostic output.
+        if (amr && (writeStep || !std::isfinite(relResNorm)))
+        {
+            mesh.setInstance(runTime.timeName());
+        }
         if (!std::isfinite(relResNorm))
         {
             Info << "Time step " << step << " gave a non-finite residual. Primal solution failed!" << endl;
@@ -487,8 +698,11 @@ label DARhoJSTFoam::solveUnsteady()
 
         if (writeStep)
         {
-            // also write the old time level (rho_0, ...) so that a restart from this time uses BDF2
-            daNewtonKrylovPtr_->writeOldTime();
+            // The BDF2 restart format only stores flow history on a fixed grid.
+            if (!mesh.dynamic())
+            {
+                daNewtonKrylovPtr_->writeOldTime();
+            }
             runTime.writeNow();
         }
     }
@@ -505,13 +719,13 @@ label DARhoJSTFoam::solveUnsteady()
     prevPrimalSolTime_ = runTime.value();
     primalFinalTimeIndex_ = runTime.timeIndex();
 
-    // write the mesh to files
+    // Dynamic meshes report missed convergence to the CFD driver.
     mesh.write();
 
     Info << "End\n"
          << endl;
 
-    return 0;
+    return mesh.dynamic() ? this->checkPrimalFailure() : 0;
 #endif
 }
 
