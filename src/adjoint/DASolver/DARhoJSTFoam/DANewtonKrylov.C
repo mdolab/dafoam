@@ -15,6 +15,7 @@
 #if !defined(CODI_ADF) && !defined(CODI_ADR)
 
 #include "IOmanip.H"
+#include "dynamicFvMesh.H"
 #include <algorithm>
 #include <sstream>
 #include <iomanip>
@@ -699,10 +700,14 @@ void DANewtonKrylov::getResidualVec(Vec rVec)
             rArray[i0 + 5 + t] = turbFrozen_ ? 0.0 : turbRes_[t][cellI] * vt / rho_[cellI] * s / WRef_[5 + t];
         }
 
-        // unsteady: add the physical time term V*(c0*W + c1*W^n + c2*W^(n-1))/dt (BDF1 or BDF2) with the same
+        // Add the physical time term BDF(V*W)/dt with the same
         // scaling as the residuals. The turbulence rows are divided by rho as above
         if (unsteady_ && nTimeSteps_ > 0)
         {
+            // Each old conservative state belongs to its own control volume.
+            // V is factored out below, preserving the fixed-grid scaling.
+            const scalar c1 = mesh_.moving() ? bdfCoeffs_[1] * mesh_.V0()[cellI] / V[cellI] : bdfCoeffs_[1];
+            const scalar c2 = mesh_.moving() ? bdfCoeffs_[2] * mesh_.V00()[cellI] / V[cellI] : bdfCoeffs_[2];
             for (label k = 0; k < nVars_; k++)
             {
                 if (k >= 5 && turbFrozen_)
@@ -710,8 +715,8 @@ void DANewtonKrylov::getResidualVec(Vec rVec)
                     continue;
                 }
                 const scalar dWdt =
-                    (bdfCoeffs_[0] * this->cellConsState(cellI, k) + bdfCoeffs_[1] * wOld_[i0 + k]
-                     + bdfCoeffs_[2] * wOldOld_[i0 + k])
+                    (bdfCoeffs_[0] * this->cellConsState(cellI, k) + c1 * wOld_[i0 + k]
+                     + c2 * wOldOld_[i0 + k])
                     / dtPhys_;
                 const scalar rhoDiv = k >= 5 ? rho_[cellI] : 1.0;
                 rArray[i0 + k] += V[cellI] * dWdt / rhoDiv * s / WRef_[k];
@@ -2575,7 +2580,8 @@ void DANewtonKrylov::advanceTime(const scalar deltaT, const bool firstStep)
         nTimeSteps_ = 0;
         // restart: if the start folder has the old time level (written by writeOldTime), load W^(n-1) into wOld_;
         // the shift below moves it to wOldOld_ and nTimeSteps_ = 2 gives BDF2 from the first step
-        if (this->readOldTime())
+        // Mesh motion starts from time zero with the first swept volume.
+        if (!dynamic_cast<dynamicFvMesh&>(mesh_).dynamic() && this->readOldTime())
         {
             nTimeSteps_ = 1;
             Info << "Unsteady restart: old time level read, BDF2 from the first step" << endl;

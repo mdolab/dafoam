@@ -188,6 +188,9 @@ protected:
         }
     };
 
+    /// Return the frame and mesh volume flux for the residual and ANK matrix.
+    tmp<surfaceScalarField> frameFlux() const;
+
     /// compute the JST fluxes phi_, phiUp_, phiEp_ and amaxSf_ from the current fields
     void calcJSTFluxes();
 

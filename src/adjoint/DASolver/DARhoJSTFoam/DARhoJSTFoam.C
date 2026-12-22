@@ -9,6 +9,7 @@
 \*---------------------------------------------------------------------------*/
 
 #include "DARhoJSTFoam.H"
+#include "dynamicMotionSolverFvMesh.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -56,7 +57,7 @@ void DARhoJSTFoam::initSolver()
 
     Info << "Initializing fields for DARhoJSTFoam" << endl;
     Time& runTime = runTimePtr_();
-    fvMesh& mesh = meshPtr_();
+    dynamicFvMesh& mesh = dynamic_cast<dynamicFvMesh&>(meshPtr_());
 
     // the primal convergence tolerance is NewtonKrylov finalRelTol (not primalMinResTol). checkPrimalFailure compares
     // the final relative residual with it
@@ -67,6 +68,31 @@ void DARhoJSTFoam::initSolver()
     // and end time in runTime before createAdjoint.H, which sizes the function lists of each time step with them
     const dictionary& unsteadyDict = rhoJST.subDict("unsteady");
     unsteady_ = unsteadyDict.getOrDefault<label>("active", 0);
+    // Cell-indexed JST matrices and histories require fixed topology.
+    if (mesh.dynamic())
+    {
+        if (!unsteady_ || daOptionPtr_->getAllOptions().subDict("useAD").getWord("mode") != "none")
+        {
+            FatalErrorInFunction
+                << "Moving JST requires rhoJST.unsteady.active and useAD.mode = none"
+                << exit(FatalError);
+        }
+        if (!isA<dynamicMotionSolverFvMesh>(mesh))
+        {
+            FatalErrorInFunction
+                << "Moving JST requires dynamicMotionSolverFvMesh in constant/dynamicMeshDict"
+                << exit(FatalError);
+        }
+        // movingWallVelocity and the JST flux must use the same BDF mesh
+        // velocity. JST supplies the turbulence time derivative itself.
+        const auto& schemes = mesh.lookupObject<fvSchemes>("fvSchemes").subDict("ddtSchemes");
+        if (schemes.getWord("default") != "steadyState" || schemes.getWord("ddt(U)") != "backward")
+        {
+            FatalErrorInFunction
+                << "Moving JST requires default steadyState and ddt(U) backward in ddtSchemes"
+                << exit(FatalError);
+        }
+    }
     if (unsteady_)
     {
         const scalar deltaT = unsteadyDict.get<scalar>("deltaT");
@@ -391,11 +417,11 @@ label DARhoJSTFoam::solveUnsteady()
     Description:
         Unsteady primal with dual time stepping. For each physical time step (rhoJST.unsteady deltaT, up to
         endTime), DANewtonKrylov::advanceTime stores the current conservative states as the old time level, then
-        ANK/NK (DANewtonKrylov::solve) converge the unsteady residuals R(W) + V*dW/dt = 0 with the second order
+        ANK/NK (DANewtonKrylov::solve) converge the unsteady residuals R(W) + d(V*W)/dt = 0 with the second order
         backward scheme (BDF1 for the first step). The convergence (finalRelTol) of each step is relative to the
         initial residual of that step. The functions are computed at every time step, and the fields are written
-        every rhoJST.unsteady writeInterval time steps and at the last step, with the old time level (rho_0,
-        rhoU_0, rhoE_0, <turb>_0). Restart: start from a written time folder copied to 0 (with its _0 files and
+        every rhoJST.unsteady writeInterval time steps and at the last step. Moving meshes start at time zero.
+        Fixed-grid restart: start from a written time folder copied to 0 (with its _0 files and
         the same deltaT), the first step then uses BDF2. The fields must be at the initial state when called.
 
     Output:
@@ -406,7 +432,7 @@ label DARhoJSTFoam::solveUnsteady()
     return 1;
 #else
     Time& runTime = runTimePtr_();
-    fvMesh& mesh = meshPtr_();
+    dynamicFvMesh& mesh = dynamic_cast<dynamicFvMesh&>(meshPtr_());
 
     // deltaT and endTime are set from rhoJST.unsteady in initSolver
     const scalar deltaT = runTime.deltaT().value();
@@ -445,12 +471,40 @@ label DARhoJSTFoam::solveUnsteady()
         {
             daFieldPtr_->ofField2State(previous.begin());
         }
+        if (mesh.dynamic())
+        {
+            // Advance deltaT0 for backward meshPhi, then use the exact JST time.
+            ++runTime;
+        }
         runTime.setTime(step * deltaT, step);
+        if (mesh.dynamic())
+        {
+            mesh.update();
+            // Allocate the second volume level before the next movePoints.
+            mesh.V00();
+            this->updateStateBoundaryConditions();
+        }
         const bool writeStep = (step % writeInterval_ == 0) || (step == nSteps);
 
         // Courant number at the start of the step, as OpenFOAM's compressibleCourantNo.H (rhoPimpleFoam), with the
         // mass flux of the interpolated momentum: Co = 0.5*deltaT*sum_faces(|phi|)/(rho*V), mean volume weighted
-        const scalarField sumPhi(fvc::surfaceSum(mag(linearInterpolate(rhoUPtr_()) & mesh.Sf()))().primitiveField());
+        surfaceScalarField massFlux(linearInterpolate(rhoUPtr_()) & mesh.Sf());
+        if (mesh.dynamic())
+        {
+            // Report the Courant number relative to the moving faces.
+            const surfaceScalarField meshFlux(fvc::meshPhi(UPtr_()));
+            massFlux -= linearInterpolate(rhoPtr_()) * meshFlux;
+
+            // Geometric conservation: the swept face volumes must balance
+            // BDF(V) in each cell, including the first (Euler) step.
+            const scalarField& V = mesh.V();
+            const scalarField& V0 = mesh.V0();
+            const scalarField& V00 = mesh.V00();
+            const scalarField volumeChange(step == 1 ? V - V0 : 1.5 * (V - V0) - 0.5 * (V0 - V00));
+            const scalarField error(volumeChange / V - deltaT * fvc::div(meshFlux)().primitiveField());
+            Info << "Max relative geometric conservation error = " << gMax(mag(error)) << endl;
+        }
+        const scalarField sumPhi(fvc::surfaceSum(mag(massFlux))().primitiveField());
         const scalarField& rhoCells = rhoPtr_().primitiveField();
         const scalarField Co(0.5 * deltaT * sumPhi / mesh.V().field() / rhoCells);
         const scalar CoMin = gMin(Co);
@@ -487,8 +541,11 @@ label DARhoJSTFoam::solveUnsteady()
 
         if (writeStep)
         {
-            // also write the old time level (rho_0, ...) so that a restart from this time uses BDF2
-            daNewtonKrylovPtr_->writeOldTime();
+            // The BDF2 restart format only stores flow history on a fixed grid.
+            if (!mesh.dynamic())
+            {
+                daNewtonKrylovPtr_->writeOldTime();
+            }
             runTime.writeNow();
         }
     }
@@ -505,13 +562,13 @@ label DARhoJSTFoam::solveUnsteady()
     prevPrimalSolTime_ = runTime.value();
     primalFinalTimeIndex_ = runTime.timeIndex();
 
-    // write the mesh to files
+    // A moving-grid run should report missed convergence to the CFD driver.
     mesh.write();
 
     Info << "End\n"
          << endl;
 
-    return 0;
+    return mesh.dynamic() ? this->checkPrimalFailure() : 0;
 #endif
 }
 
