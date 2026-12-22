@@ -265,8 +265,10 @@ private:
     /// scaled 5x5 pseudo-time blocks of the flow equations of each cell (row major)
     scalarField ctsBlocks_;
 
-    /// function called after each nonlinear iteration (e.g., to print the functions)
-    std::function<void(label)> iterCallback_;
+    /// A topology change invalidates all cell-indexed vectors and matrices.
+    std::function<bool(label)> iterCallback_;
+    bool meshChanged_ = false;
+    label iterationLimit_ = labelMax;
 
     /// \name PETSc objects
     //@{
@@ -402,10 +404,11 @@ public:
 
     // Member Functions
 
-    /// set the function called after each nonlinear iteration with the iteration index
-    void setIterCallback(std::function<void(label)> callback)
+    /// The callback returns true on remeshing. Limit the solve to the remaining steady iterations.
+    void setIterCallback(std::function<bool(label)> callback, label iterationLimit = labelMax)
     {
         iterCallback_ = callback;
+        iterationLimit_ = iterationLimit;
     }
 
     /// Run ANK and optionally NK from the current fields.
@@ -441,6 +444,12 @@ public:
         label steps;
         scalarList primitive, previous;
     };
+
+    /// Pack the previous conservative level into registered fields for OpenFOAM mapping.
+    void exportOldState(PtrList<volScalarField>& fields) const;
+
+    /// Restore the mapped level before advanceTime shifts it into the older BDF2 slot.
+    void importOldState(const PtrList<volScalarField>& fields, label completedSteps);
 
     /// Capture or restore the two conservative levels, boundary flux and ANK history.
     void saveCheckpoint(Checkpoint& cp) const;
