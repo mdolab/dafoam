@@ -18,6 +18,11 @@
         destruction:  +Cw1*(nuTilda/y)^2 (fw = -1), which damps nuTilda toward zero
         diffusivity:  (nu + fn*nuTilda)/sigmaNut, fn = (Cn1 + chi^3)/(Cn1 - chi^3) > 0
         nut:          0, so these cells act as laminar for the flow equations
+    Where nuTilda >= 0, Stilda uses the C1-smooth limiting of the same paper (eq. 11-12)
+    instead of max(Stilda, Cs*Omega), whose kink slows down the Newton solver:
+        Sbar = fv2*nuTilda/(kappa*y)^2
+        Stilda = Omega + Sbar                                            if Sbar >= -Cv2*Omega
+        Stilda = Omega + Omega*(Cv2^2*Omega + Cv3*Sbar)/((Cv3 - 2*Cv2)*Omega - Sbar)  otherwise
 
     To use it, set in constant/turbulenceProperties
         RAS
@@ -83,7 +88,8 @@ protected:
     dimensionedScalar Cw2_;
     dimensionedScalar Cw3_;
     dimensionedScalar Cv1_;
-    dimensionedScalar Cs_;
+    dimensionedScalar Cv2_;
+    dimensionedScalar Cv3_;
     dimensionedScalar Cn1_;
     //@}
 

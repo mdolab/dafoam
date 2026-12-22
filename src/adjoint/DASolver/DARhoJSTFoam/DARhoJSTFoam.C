@@ -72,10 +72,11 @@ void DARhoJSTFoam::initSolver()
         const scalar deltaT = unsteadyDict.get<scalar>("deltaT");
         const scalar endTime = unsteadyDict.get<scalar>("endTime");
         writeInterval_ = unsteadyDict.get<label>("writeInterval");
-        if (!(deltaT > 0 && endTime >= deltaT && writeInterval_ > 0))
+        checkpointInterval_ = unsteadyDict.getOrDefault<label>("checkpointInterval", 1);
+        if (!(deltaT > 0 && endTime >= deltaT && writeInterval_ > 0 && checkpointInterval_ > 0))
         {
             FatalErrorIn("DARhoJSTFoam::initSolver")
-                << "rhoJST.unsteady needs deltaT > 0, endTime >= deltaT, and writeInterval > 0. Got deltaT "
+                << "rhoJST.unsteady needs deltaT > 0, endTime >= deltaT, writeInterval > 0 and checkpointInterval > 0. Got deltaT "
                 << deltaT << ", endTime " << endTime << ", writeInterval " << writeInterval_ << abort(FatalError);
         }
         runTime.setDeltaT(deltaT);
@@ -157,8 +158,8 @@ label DARhoJSTFoam::solvePrimal()
 
 #if defined(CODI_ADF) || defined(CODI_ADR)
     FatalErrorIn("DARhoJSTFoam::solvePrimal")
-        << "DARhoJSTFoam does not support the primal solution in the AD modes "
-        << "(e.g., useAD-mode: forward). Use useAD-mode: reverse"
+        << "Run the JST primal on the non-AD solver. "
+        << "For forward mode call solveForward on the ADF solver afterwards."
         << abort(FatalError);
     return 1;
 #else
@@ -270,6 +271,120 @@ label DARhoJSTFoam::solvePrimal()
 #endif
 }
 
+label DARhoJSTFoam::solveForward(Mat dRdWTPC)
+{
+    /*
+    Description:
+        Solve R_W W' = -R_x x' at the converged primal solution. The design seed
+        x' is already in the mesh and input fields. The adjoint preconditioner
+        approximates (R_W S)^T, where S contains the state normalization factors.
+    */
+#ifdef CODI_ADF
+    const label n = daIndexPtr_->nLocalAdjointStates;
+    scalarList states(n), residual(n);
+    daFieldPtr_->ofField2State(states.begin());
+    autoPtr<DAOutput> output = DAOutput::New(
+        "residual", "residual", meshPtr_(), daOptionPtr_(), daModelPtr_(), daIndexPtr_(), daResidualPtr_(), daFunctionPtrList_);
+
+    // JST reconstructs phi from the primitive states. Refresh the flux before
+    // inletOutlet selects its branches, just as for the adjoint residual.
+    this->calcResiduals();
+    this->updateStateBoundaryConditions();
+    this->calcResiduals();
+
+    // With zero state seeds the residual gradient is the direct input contribution.
+    this->updateStateBoundaryConditions();
+    output->run(residual);
+    Vec rhs, solution;
+    VecCreateMPI(PETSC_COMM_WORLD, n, PETSC_DECIDE, &rhs);
+    VecDuplicate(rhs, &solution);
+    VecSet(solution, 0.0);
+    PetscScalar* b;
+    VecGetArray(rhs, &b);
+    forAll(residual, i)
+    {
+        b[i] = -residual[i].getGradient();
+    }
+    VecRestoreArray(rhs, &b);
+
+    // Convert normalized Krylov directions to primitive state sensitivities.
+    List<double> scale(n, 1.0);
+    this->normalizeGradientVec(scale.begin());
+    auto seedStates = [&](Vec direction, double factor) {
+        const PetscScalar* v;
+        VecGetArrayRead(direction, &v);
+        forAll(states, i)
+        {
+            states[i].setGradient(factor * scale[i] * v[i]);
+        }
+        VecRestoreArrayRead(direction, &v);
+        this->updateOFFields(states.begin());
+    };
+
+    // The design seed stays active. Remove its contribution from each directional
+    // derivative so that GMRES sees only the linear operator R_W S.
+    // A right-preconditioned direction has a residual of order one. Scale its
+    // seed relative to the direct residual to avoid cancellation on subtraction.
+    PetscReal rhsNorm;
+    VecNorm(rhs, NORM_2, &rhsNorm);
+    const double factor = std::max(1.0, rhsNorm) / std::sqrt(std::numeric_limits<double>::epsilon());
+    auto multiply = [&](Vec x, Vec y) {
+        seedStates(x, factor);
+        output->run(residual);
+        PetscScalar* values;
+        VecGetArray(y, &values);
+        forAll(residual, i)
+        {
+            values[i] = residual[i].getGradient();
+        }
+        VecRestoreArray(y, &values);
+        VecAXPY(y, 1.0, rhs);
+        VecScale(y, 1.0 / factor);
+    };
+    Mat jac, pc;
+    MatCreateShell(PETSC_COMM_WORLD, n, n, PETSC_DECIDE, PETSC_DECIDE, &multiply, &jac);
+    auto matVec = +[](Mat mat, Vec x, Vec y) -> PetscErrorCode {
+        decltype(multiply)* action;
+        MatShellGetContext(mat, &action);
+        (*action)(x, y);
+        return 0;
+    };
+    MatShellSetOperation(jac, MATOP_MULT, (void (*)(void))matVec);
+    MatTranspose(dRdWTPC, MAT_INITIAL_MATRIX, &pc);
+    KSP ksp;
+    KSPCreate(PETSC_COMM_WORLD, &ksp);
+    daLinearEqnPtr_->createMLRKSP(jac, pc, ksp);
+    label fail = daLinearEqnPtr_->solveLinearEqn(ksp, rhs, solution);
+    KSPConvergedReason reason;
+    KSPGetConvergedReason(ksp, &reason);
+    if (!fail && reason > 0)
+    {
+        // Accumulate one sample per physical step with both direct and state seeds.
+        seedStates(solution, 1.0);
+        if (!unsteady_)
+        {
+            runTimePtr_->setTime(1.0, 1);
+        }
+        if (unsteady_)
+        {
+            tangentOldOld_.transfer(tangentOld_);
+            tangentOld_ = states;
+        }
+        primalFinalTimeIndex_ = runTimePtr_->timeIndex();
+        this->calcAllFunctions(1);
+    }
+    KSPDestroy(&ksp);
+    MatDestroy(&pc);
+    MatDestroy(&jac);
+    VecDestroy(&solution);
+    VecDestroy(&rhs);
+    return fail || reason <= 0;
+#else
+    FatalErrorInFunction << "The tangent solve requires the ADF build" << abort(FatalError);
+    return 1;
+#endif
+}
+
 label DARhoJSTFoam::solveUnsteady()
 {
     /*
@@ -305,11 +420,31 @@ label DARhoJSTFoam::solveUnsteady()
     scalar maxRelResNorm = 0.0;
     label nNotConverged = 0;
 
+    // Do not retain checkpoints for a primal-only simulation.
+    const bool save = daOptionPtr_->getAllOptions().subDict("useAD").getWord("mode") != "none";
+    const label n = daIndexPtr_->nLocalAdjointStates;
+    scalarList previous(n);
+    replayStart_ = -1;
+    replay_.clear();
+    checkpoints_.setSize(save ? (nSteps - 1) / checkpointInterval_ + 2 : 0);
     for (label step = 1; step <= nSteps; step++)
     {
         // the converged fields of the previous step become the old time level. setTime with step*deltaT
         // avoids the round-off accumulation of ++runTime in the time names
         daNewtonKrylovPtr_->advanceTime(deltaT, step == 1);
+        if (save && (step - 1) % checkpointInterval_ == 0)
+        {
+            auto& cp = checkpoints_[(step - 1) / checkpointInterval_];
+            daNewtonKrylovPtr_->saveCheckpoint(cp);
+            cp.primitive.setSize(n);
+            daFieldPtr_->ofField2State(cp.primitive.begin());
+            cp.previous = step == 1 ? cp.primitive : previous;
+        }
+        // BDF2 needs the primitive state preceding the next checkpoint too.
+        if (save && step % checkpointInterval_ == 0)
+        {
+            daFieldPtr_->ofField2State(previous.begin());
+        }
         runTime.setTime(step * deltaT, step);
         const bool writeStep = (step % writeInterval_ == 0) || (step == nSteps);
 
@@ -358,6 +493,11 @@ label DARhoJSTFoam::solveUnsteady()
         }
     }
 
+    if (save)
+    {
+        checkpoints_.last().primitive.setSize(n);
+        daFieldPtr_->ofField2State(checkpoints_.last().primitive.begin());
+    }
     Info << "Unsteady: max relative residual " << maxRelResNorm << " of " << nSteps << " time steps, "
          << nNotConverged << " time steps did not reach relTol " << relTol << endl;
     daGlobalVarPtr_->primalMaxRes = maxRelResNorm;
@@ -372,6 +512,140 @@ label DARhoJSTFoam::solveUnsteady()
          << endl;
 
     return 0;
+#endif
+}
+
+label DARhoJSTFoam::getJSTStep(label step, double* levels)
+{
+#if defined(CODI_ADF) || defined(CODI_ADR)
+    FatalErrorInFunction << "Replay requires the primal build" << abort(FatalError);
+    return 0;
+#else
+    // The same interval can be traversed in either direction. Replay only
+    // missing interior steps and take its endpoint from the next checkpoint.
+    const label block = (step - 1) / checkpointInterval_;
+    const label start = block * checkpointInterval_;
+    if (step < 1 || step > primalFinalTimeIndex_ || block >= checkpoints_.size())
+    {
+        FatalErrorInFunction << "No JST checkpoint for step " << step << abort(FatalError);
+    }
+    const label n = daIndexPtr_->nLocalAdjointStates;
+    const scalar dt = runTimePtr_->deltaTValue();
+    const auto& cp = checkpoints_[block];
+    if (replayStart_ != start)
+    {
+        const label end = min(start + checkpointInterval_, primalFinalTimeIndex_);
+        Info << "JST checkpoint " << start << ", replay through " << end - 1 << endl;
+        replay_.setSize(end - start + 2);
+        replay_[0] = cp.previous;
+        replay_[1] = cp.primitive;
+        replay_.last() = checkpoints_[block + 1].primitive;
+        runTimePtr_->setTime(start * dt, start);
+        this->updateOFFields(cp.primitive.begin());
+        daNewtonKrylovPtr_->restoreCheckpoint(cp);
+        for (label i = start + 1; i < end; i++)
+        {
+            if (i > start + 1)
+            {
+                daNewtonKrylovPtr_->advanceTime(dt, false);
+            }
+            runTimePtr_->setTime(i * dt, i);
+            scalar ref = -1.0, rel = 1.0;
+            daNewtonKrylovPtr_->solve(ref, rel);
+            if (!std::isfinite(rel))
+            {
+                replayStart_ = -1;
+                return 0;
+            }
+            auto& state = replay_[i - start + 1];
+            state.setSize(n);
+            daFieldPtr_->ofField2State(state.begin());
+        }
+        replayStart_ = start;
+    }
+    for (label k = 0; k < 3; k++)
+    {
+        const auto& state = replay_[step - start + 1 - k];
+        std::copy(state.begin(), state.end(), levels + k * n);
+    }
+    // The primal fields are used to assemble the preconditioner at this step.
+    runTimePtr_->setTime(step * dt, step);
+    this->updateOFFields(levels);
+    const label order = step == 1 && cp.steps == 1 ? 1 : 2;
+    // Replay ends at the last interior step. The PC must use the order
+    // of the requested step, in particular at the BDF1 startup.
+    daNewtonKrylovPtr_->setBDFOrder(order);
+    if (step == 1 && order == 2)
+    {
+        // A restart supplies fixed conservative data at t = -dt.
+        std::copy(cp.oldOld.begin(), cp.oldOld.end(), levels + 2 * n);
+    }
+    return order;
+#endif
+}
+
+void DARhoJSTFoam::setJSTStep(label step, label order, const double* levels)
+{
+#if defined(CODI_ADF) || defined(CODI_ADR)
+    // Set the clock before touching oldTime so OpenFOAM cannot shift the
+    // history after we assign it. Both AD modes differentiate the same BDF.
+    const label n = daIndexPtr_->nLocalAdjointStates;
+    runTimePtr_->setTime(step * runTimePtr_->deltaTValue(), step);
+    auto& residual = refCast<DAResidualRhoJSTFoam>(daResidualPtr_());
+    residual.bdfOrder = order;
+    residual.restartHistory.clear();
+    if (step == 1 && order == 2)
+    {
+        residual.restartHistory.setSize(n);
+        std::copy(levels + 2 * n, levels + 3 * n, residual.restartHistory.begin());
+    }
+    scalarList current(n);
+    std::copy(levels, levels + n, current.begin());
+    this->updateOFFields(current.begin());
+
+    // Initial data are fixed. At later steps ADF carries both previous
+    // solutions' derivatives, while ADR registers each old level separately.
+    auto history = [&](label k, label i) -> scalar {
+#ifdef CODI_ADF
+        if (step > k)
+        {
+            return k == 1 ? tangentOld_[i] : tangentOldOld_[i];
+        }
+#endif
+        return levels[k * n + i];
+    };
+    wordList names(stateInfo_["volScalarStates"]);
+    names.append(stateInfo_["modelStates"]);
+    // oldTime() allocates lazily. Its next access can shift the current
+    // field into the old level, so create both levels before assigning either.
+    UPtr_->oldTime().oldTime();
+    for (const word& name : names)
+    {
+        meshPtr_->lookupObjectRef<volScalarField>(name).oldTime().oldTime();
+    }
+    for (label k = 1; k <= 2; k++)
+    {
+        auto& U = k == 1 ? UPtr_->oldTime() : UPtr_->oldTime().oldTime();
+        forAll(U, i)
+        {
+            for (label d = 0; d < 3; d++)
+            {
+                U[i][d] = history(k, daIndexPtr_->getLocalAdjointStateIndex("U", i, d));
+            }
+        }
+        for (const word& name : names)
+        {
+            auto& field = meshPtr_->lookupObjectRef<volScalarField>(name);
+            auto& old = k == 1 ? field.oldTime() : field.oldTime().oldTime();
+            forAll(old, i)
+            {
+                old[i] = history(k, daIndexPtr_->getLocalAdjointStateIndex(name, i));
+            }
+        }
+    }
+    // Refresh inletOutlet branch decisions before evaluating functions or taping.
+    this->calcResiduals();
+    this->updateStateBoundaryConditions();
 #endif
 }
 

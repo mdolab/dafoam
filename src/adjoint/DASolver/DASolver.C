@@ -5,6 +5,7 @@
 
 \*---------------------------------------------------------------------------*/
 
+#include "DAResidualRhoJSTFoam.H"
 #include "DAUtility.H"
 #include "DASolver.H"
 #include "functionObject.H"
@@ -2918,6 +2919,13 @@ void DASolver::calcResiduals(label isPC)
     options.set("isPC", isPC);
     daResidualPtr_->calcResiduals(options);
     daModelPtr_->calcResiduals(options);
+#if defined(CODI_ADF) || defined(CODI_ADR)
+    // JST advances conservative variables outside the spatial residual in the primal.
+    if (isA<DAResidualRhoJSTFoam>(daResidualPtr_()))
+    {
+        refCast<DAResidualRhoJSTFoam>(daResidualPtr_()).addTimeResidual(stateInfo_["modelStates"]);
+    }
+#endif
 }
 
 void DASolver::updateStateBoundaryConditions()
@@ -4752,7 +4760,7 @@ void DASolver::freezeWallDistance()
 {
     /*
     Description:
-        Select the frozen variant of meshWave or Poisson in memory for adjoint mesh perturbations.
+        Select the frozen variant of meshWave, Poisson or exactDistance in memory for adjoint mesh perturbations.
     */
 
     if (!daOptionPtr_->getAllOptions().getLabel("wallDistanceFrozen"))
@@ -4780,7 +4788,7 @@ void DASolver::freezeWallDistance()
     }
 
     // Leave explicitly frozen and unrelated methods unchanged.
-    if (method == "meshWave" || method == "Poisson")
+    if (method == "meshWave" || method == "Poisson" || method == "exactDistance")
     {
         const word frozenMethod(method + "Frozen");
         Info << "Replacing wallDist.method " << method << " -> " << frozenMethod << nl;

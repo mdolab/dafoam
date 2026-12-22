@@ -74,10 +74,14 @@ DASpalartAllmarasNEG::DASpalartAllmarasNEG(
           "Cv1",
           this->coeffDict_,
           7.1)),
-      Cs_(dimensioned<scalar>::lookupOrAddToDict(
-          "Cs",
+      Cv2_(dimensioned<scalar>::lookupOrAddToDict(
+          "Cv2",
           this->coeffDict_,
-          0.3)),
+          0.7)),
+      Cv3_(dimensioned<scalar>::lookupOrAddToDict(
+          "Cv3",
+          this->coeffDict_,
+          0.9)),
       Cn1_(dimensioned<scalar>::lookupOrAddToDict(
           "Cn1",
           this->coeffDict_,
@@ -153,15 +157,22 @@ tmp<volScalarField> DASpalartAllmarasNEG::Stilda(
 {
     volScalarField Omega(::sqrt(2.0) * mag(skew(fvc::grad(U_))));
 
-    // SA-neg: standard Stilda where nuTilda >= 0, the vorticity Omega where nuTilda < 0
+    // SA-neg: Stilda with the C1-smooth limiting (Allmaras et al. 2012, eq. 11-12)
+    // where nuTilda >= 0, the vorticity Omega where nuTilda < 0
     const volScalarField posNuTilda(pos0(nuTilda_));
+    const volScalarField Sbar(fv2(chi, fv1) * nuTilda_ / sqr(kappa_ * y_));
+    // limited branch, used only where Sbar < -Cv2*Omega, so its denominator
+    // (Cv3 - 2*Cv2)*Omega - Sbar > (Cv3 - Cv2)*Omega > 0 there
+    const volScalarField limited(
+        Omega
+        + Omega * (sqr(Cv2_) * Omega + Cv3_ * Sbar)
+            / max(
+                (Cv3_ - 2.0 * Cv2_) * Omega - Sbar,
+                dimensionedScalar("SMALL", Omega.dimensions(), SMALL)));
+    const volScalarField unlimited(pos0(Sbar + Cv2_ * Omega));
 
     return (
-        posNuTilda
-            * max(
-                Omega
-                    + fv2(chi, fv1) * nuTilda_ / sqr(kappa_ * y_),
-                Cs_ * Omega)
+        posNuTilda * (unlimited * (Omega + Sbar) + (1.0 - unlimited) * limited)
         + (1.0 - posNuTilda) * Omega);
 }
 
@@ -216,7 +227,8 @@ void DASpalartAllmarasNEG::calcStildaFw(
     const scalar Cv1 = Cv1_.value();
     const scalar Cw2 = Cw2_.value();
     const scalar Cw3 = Cw3_.value();
-    const scalar Cs = Cs_.value();
+    const scalar Cv2 = Cv2_.value();
+    const scalar Cv3 = Cv3_.value();
     const scalar kappa = kappa_.value();
 
     DALocalJacobian localJac;
@@ -236,7 +248,17 @@ void DASpalartAllmarasNEG::calcStildaFw(
             const scalar fv1 = chi3 / (chi3 + pow3(Cv1));
             const scalar fv2 = 1.0 - chi / (1.0 + chi * fv1);
             const scalar kappaY2 = sqr(kappa * y);
-            Stilda[cellI] = max(Omega + fv2 * nuTilda / kappaY2, Cs * Omega);
+            // C1-smooth limiting of Stilda (Allmaras et al. 2012, eq. 11-12)
+            const scalar Sbar = fv2 * nuTilda / kappaY2;
+            // Assign separately because the two CoDiPack expressions have different types.
+            if (Sbar >= -Cv2 * Omega)
+            {
+                Stilda[cellI] = Omega + Sbar;
+            }
+            else
+            {
+                Stilda[cellI] = Omega + Omega * (sqr(Cv2) * Omega + Cv3 * Sbar) / ((Cv3 - 2.0 * Cv2) * Omega - Sbar);
+            }
 
             const scalar r = min(nuTilda / (max(Stilda[cellI], scalar(SMALL)) * kappaY2), scalar(10.0));
             const scalar g = r + Cw2 * (pow6(r) - r);

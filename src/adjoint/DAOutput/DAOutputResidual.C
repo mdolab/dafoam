@@ -5,6 +5,7 @@
 
 \*---------------------------------------------------------------------------*/
 
+#include "DAResidualRhoJSTFoam.H"
 #include "DAOutputResidual.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -51,6 +52,13 @@ void DAOutputResidual::run(scalarList& output)
     resOptions.set("isPC", isPC);
     daResidual_.calcResiduals(resOptions);
     daModel_.calcResiduals(resOptions);
+#if defined(CODI_ADF) || defined(CODI_ADR)
+    // JST advances conservative variables outside the spatial residual in the primal.
+    if (isA<DAResidualRhoJSTFoam>(daResidual_))
+    {
+        refCast<DAResidualRhoJSTFoam>(daResidual_).addTimeResidual(stateInfo_["modelStates"]);
+    }
+#endif
 
     // assign the calculated residuals to output
     forAll(stateInfo_["volVectorStates"], idxI)

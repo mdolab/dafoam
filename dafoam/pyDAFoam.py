@@ -435,7 +435,8 @@ class DAOPTION(object):
         self.adjPCLag = 10000
 
         ## Whether to use AD: Mode options: forward, reverse, or fd. If forward mode AD is used
-        ## the seedIndex will be set to compute derivative by running the whole primal solver.
+        ## seedIndex selects the input direction. DARhoJSTFoam solves the linearized
+        ## residual at each converged state. Other solvers propagate the seed through the primal iterations.
         ## dvName is the name of design variable to set the seed for the forward AD
         ## setting seedIndex to -1 for dFdField will assign seeds for all design variables.
         ## If reverse mode is used, the adjoint will be computed by a Jacobian free approach
@@ -458,7 +459,7 @@ class DAOPTION(object):
         self.useConstrainHbyA = True
 
         ## Freeze the initial wall distance during mesh perturbations for parallel adjoints.
-        ## At startup, replace meshWave with meshWaveFrozen and Poisson with PoissonFrozen.
+        ## At startup, map meshWave, Poisson and exactDistance to meshWaveFrozen, PoissonFrozen and exactDistanceFrozen.
         ## Set False to use the method specified in fvSchemes without substitution.
         self.wallDistanceFrozen = True
 
@@ -559,10 +560,14 @@ class DAOPTION(object):
         #   unsteady: Time-accurate primal with dual time stepping and the second order backward time derivative
         #     (backward Euler for the first step). Each time step runs the NewtonKrylov modes until finalRelTol,
         #     relative to the initial residual of that step (e.g., finalRelTol 1e-4). Keep ddtSchemes steadyState.
-        #     The time controls below are used instead of system/controlDict. The unsteady adjoint is not supported.
+        #     The time controls below are used instead of system/controlDict. Use DAFoamBuilderUnsteady for MPhys totals.
         #     active: Set True to run unsteady.
         #     deltaT, endTime: The physical time step and end time in seconds (required when active).
         #     writeInterval: Write the fields every writeInterval time steps (and at the last step).
+        #     checkpointInterval: Save an in-memory checkpoint every K physical steps for AD.
+        #       The default (1) stores every state and skips replay. Larger K saves fewer checkpoints
+        #       and caches one longer interval. For 20 steps and K = 6, the adjoint starts with
+        #       steps 20 and 19, replaying 19 from checkpoint 18. Disk output follows writeInterval.
         #   lowMach: Enable for low-Mach flows (e.g., Ma < 0.3) when standard JST dissipation is too strong.
         #   MachRef: Required with lowMach=True. Set it to the inlet or freestream Mach number.
         #   shockSensor: Use "pressure" for pressure jumps or "entropy" for variations in p/rho^gamma.
@@ -571,6 +576,13 @@ class DAOPTION(object):
         #     jst_k2: Increase to damp oscillations near shocks.
         #     jst_k4: Increase to damp high-frequency oscillations in smooth regions.
         #     jst_sigma: Increase for more damping in the approximate linear solves if GMRES struggles.
+        #     jst_maxWeightSkew: Bound of |w - 0.5| of the central flux weights w (times MachRef if lowMach).
+        #       Larger skews make the central flux anti-dissipative on poor meshes (thin warped prism layers,
+        #       layer terminations) and can stall the solver. The default 1/6 keeps the linear weights of
+        #       regular faces, 2:1 octree transitions, and growth ratios up to 2.
+        #     jst_normalizeLaplacian: Scale the undivided Laplacian of the 4th order dissipation by 6/nFaces of
+        #       the cell (no change on hexahedra), so the many-faced polyhedra of snappyHexMesh layer terminations
+        #       do not get nFaces times too much 4th order dissipation.
         #
         # NewtonKrylov: the solver runs four modes in order: ANKD (ANK with the turbulence decoupled), ANK, ANKE (ANK
         # exact: exact Jacobian-vector products, as in NK), and NK. A mode ends at its maxIters or once the residual relative to the first
@@ -631,6 +643,7 @@ class DAOPTION(object):
                 "deltaT": -1.0,
                 "endTime": -1.0,
                 "writeInterval": 100,
+                "checkpointInterval": 1,
             },
             "lowMach": False,
             "MachRef": -1.0,
@@ -647,6 +660,8 @@ class DAOPTION(object):
                 "jst_k2": 0.5,
                 "jst_k4": 0.02,
                 "jst_sigma": 6.0,
+                "jst_maxWeightSkew": 1.0 / 6.0,
+                "jst_normalizeLaplacian": True,
             },
             "NewtonKrylov": {
                 "ANKD_maxIters": 0,
@@ -988,7 +1003,30 @@ class PYDAFOAM(object):
         # self.primalFail: if the primal solution fails, assigns 1, otherwise 0
         self.primalFail = 0
         if self.getOption("useAD")["mode"] == "forward":
-            self.primalFail = self.solverAD.solvePrimal()
+            if self.getOption("solverName") == "DARhoJSTFoam":
+                # Newton-Krylov runs in double precision. Differentiate the converged residual
+                # with the seeded ADF solver, using the same primal state as the adjoint.
+                self.primalFail = self.solver.solvePrimal()
+                unsteady = self.getOption("rhoJST")["unsteady"]
+                steps = 1
+                if unsteady["active"]:
+                    steps = round(unsteady["endTime"] / unsteady["deltaT"])
+                    levels = np.empty(3 * self.getNLocalAdjointStates())
+                for step in range(1, steps + 1):
+                    if self.primalFail:
+                        break
+                    if unsteady["active"]:
+                        self.loadJSTStep(step, levels)
+                    else:
+                        self.solverAD.updateOFFields(self.getStates())
+                    pc = PETSc.Mat().create(self.comm)
+                    try:
+                        self.solver.calcdRdWT(1, pc)
+                        self.primalFail = self.solverAD.solveForward(pc)
+                    finally:
+                        pc.destroy()
+            else:
+                self.primalFail = self.solverAD.solvePrimal()
         else:
             self.primalFail = self.solver.solvePrimal()
 
@@ -998,6 +1036,13 @@ class PYDAFOAM(object):
         self.nSolvePrimals += 1
 
         return
+
+    def loadJSTStep(self, step, levels):
+        """Replay a physical JST step into the supplied three-state buffer and load the AD solver."""
+        order = self.solver.getJSTStep(step, levels)
+        if not order:
+            raise Error(f"JST replay failed at step {step}")
+        self.solverAD.setJSTStep(step, order, levels)
 
     def computeEigenvalues(self, nModes=None, shift=0.0, tol=1e-4, linearTol=1e-7, oscillatory=False, maxIters=20):
         """

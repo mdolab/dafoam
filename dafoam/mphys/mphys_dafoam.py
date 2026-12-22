@@ -1537,6 +1537,13 @@ class DAFoamSolverUnsteady(ExplicitComponent):
 
         # here we define a set of unsteady component output, they can be a linear combination
         # of the functions defined in DAOption->function
+        # JST has its own physical clock and in-memory BDF history. Preserve
+        # the configured initial conditions across design iterations.
+        self.jst = DASolver.getOption("solverName") == "DARhoJSTFoam"
+        if self.jst:
+            if not DASolver.getOption("rhoJST")["unsteady"]["active"] or DASolver.getOption("dynamicMesh")["active"]:
+                raise AnalysisError("Unsteady JST requires an active, fixed-grid trajectory")
+            self.initialStates = DASolver.getStates()
         self.unsteadyCompOutput = DASolver.getOption("unsteadyCompOutput")
         if len(self.unsteadyCompOutput) == 0:
             raise AnalysisError("unsteadyCompOutput is not defined for unsteady cases")
@@ -1567,7 +1574,11 @@ class DAFoamSolverUnsteady(ExplicitComponent):
             if readZeroFields:
                 DASolver.solver.setTime(0.0, 0)
                 deltaT = DASolver.solver.getDeltaT()
-                DASolver.readStateVars(0.0, deltaT)
+                if self.jst:
+                    DASolver.solverAD.setTime(0.0, 0)
+                    DASolver.setStates(self.initialStates)
+                else:
+                    DASolver.readStateVars(0.0, deltaT)
 
             # set the solver inputs.
             # NOTE: we need to set input after we read the zero fields for forward mode
@@ -1598,8 +1609,10 @@ class DAFoamSolverUnsteady(ExplicitComponent):
             funcs = {}
             DASolver.evalFunctions(funcs)
 
-            # now we can print the residual for the endTime state
-            DASolver.solver.calcPrimalResidualStatistics("print")
+            # The generic residual omits the JST physical time term. Its
+            # nonlinear solver already reports the full step residual.
+            if not self.jst:
+                DASolver.solver.calcPrimalResidualStatistics("print")
 
             for outputName in list(self.unsteadyCompOutput.keys()):
                 outputs[outputName] = 0.0
@@ -1618,6 +1631,11 @@ class DAFoamSolverUnsteady(ExplicitComponent):
             return
 
         DASolver = self.DASolver
+
+        if self.jst:
+            with cd(self.run_directory):
+                self._solve_jst_adjoint(inputs, d_inputs, d_outputs)
+            return
 
         # run coloring
         if self.adjEqnSolMethod == "Krylov":
@@ -1897,6 +1915,91 @@ class DAFoamSolverUnsteady(ExplicitComponent):
         DASolver.solver.setTime(endTime, endTimeIndex)
         DASolver.solverAD.setTime(endTime, endTimeIndex)
         DASolver.readStateVars(endTime, deltaT)
+
+    def _solve_jst_adjoint(self, inputs, d_inputs, d_outputs):
+        """Accumulate the JST reverse product for d_outputs into d_inputs at the current inputs.
+
+        In the notation of DARhoJSTFoam.H, pending contains the contributions
+        from steps n+1 and n+2 to the right-hand side at n, before subtraction.
+        delayed holds C_{n+1}^T psi_{n+1} for step n-1. Both buffers persist
+        when loadJSTStep switches replay intervals.
+        """
+        da = self.DASolver
+        ad = da.solverAD
+        options = da.getOption("rhoJST")["unsteady"]
+        steps = round(options["endTime"] / options["deltaT"])
+        size = da.getNLocalAdjointStates()
+        levels = np.empty(3 * size)
+        functions = da.getOption("function")
+        # Combine the active output seeds so one reverse sweep handles any
+        # linear combination, including different averaging windows.
+        seeds = {}
+        for output, names in self.unsteadyCompOutput.items():
+            if output in d_outputs:
+                for name in names:
+                    seeds[name] = seeds.get(name, 0.0) + d_outputs[output][0]
+        if not any(seeds.values()):
+            return
+
+        rhs = PETSc.Vec().createMPI((size, PETSc.DECIDE), comm=self.comm)
+        psi = rhs.duplicate()
+        pending = np.zeros(size)
+        delayed = np.zeros(size)
+        product = np.empty(size)
+        final = da.getStates()
+        ad.initializedRdWTMatrixFree()
+        try:
+            for step in range(steps, 0, -1):
+                da.loadJSTStep(step, levels)
+                # Final functions contribute only at the terminal step.
+                weights = {}
+                for name, seed in seeds.items():
+                    if functions[name].get("timeOp", "final") == "final" and step != steps:
+                        continue
+                    weight = seed * da.solver.getdFScaling(name, step - 1)
+                    if weight:
+                        weights[name] = np.array([weight])
+
+                # R_n,W^T psi_n = F_n,W - contributions from n+1 and n+2.
+                right = -pending
+                for name, weight in weights.items():
+                    ad.calcJacTVecProduct("states", "stateVar", levels[:size], name, "function", weight, product)
+                    right += product
+                rhs.array[:] = right
+                psi.set(0.0)
+                pc = PETSc.Mat().create(self.comm)
+                ksp = PETSc.KSP().create(self.comm)
+                try:
+                    da.solver.calcdRdWT(1, pc)
+                    ad.createMLRKSPMatrixFree(pc, ksp)
+                    if ad.solveLinearEqn(ksp, rhs, psi) or ksp.getConvergedReason() <= 0:
+                        raise AnalysisError(f"JST adjoint failed at step {step}")
+                finally:
+                    ksp.destroy()
+                    pc.destroy()
+
+                # Accumulate direct and implicit input derivatives before moving
+                # the two BDF history contributions to the preceding steps.
+                for key in d_inputs:
+                    kind = da.getOption("inputInfo")[key]["type"]
+                    partial = np.empty_like(inputs[key])
+                    for name, weight in weights.items():
+                        ad.calcJacTVecProduct(key, kind, inputs[key], name, "function", weight, partial)
+                        d_inputs[key] += partial
+                    ad.calcJacTVecProduct(key, kind, inputs[key], "residual", "residual", psi.array, partial)
+                    d_inputs[key] -= partial
+                if step > 1:
+                    ad.calcdRdWOldTPsiAD(1, psi.array, pending)
+                    pending += delayed
+                if step > 2:
+                    ad.calcdRdWOldTPsiAD(2, psi.array, delayed)
+        finally:
+            ad.destroydRdWTMatrixFree()
+            rhs.destroy()
+            psi.destroy()
+            da.solver.setTime(steps * options["deltaT"], steps)
+            ad.setTime(steps * options["deltaT"], steps)
+            da.setStates(final)
 
 
 class DAFoamLinearConstraint(ExplicitComponent):

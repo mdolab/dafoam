@@ -1,50 +1,50 @@
 Dictionary Key: cruise.aero_post.functionals.CMZ
 Dictionary Key: actuator_disk0-Adjoint
-@value         0.4974690724960467 1e-08 1e-12
+@value         0.4974687799591772 1e-08 1e-12
 Dictionary Key: actuator_disk0-ForwardAD
-@value         0.4974687799568588 1e-08 1e-12
+@value         0.4974687799577773 1e-08 1e-12
 Dictionary Key: actuator_disk1-Adjoint
-@value        -0.1650082873413500 1e-08 1e-12
+@value        -0.1650079973303043 1e-08 1e-12
 Dictionary Key: actuator_disk1-ForwardAD
-@value        -0.1650079973420151 1e-08 1e-12
+@value        -0.1650079973234702 1e-08 1e-12
 Dictionary Key: nutilda_in0-Adjoint
-@value     -1902.1094932725159197 1e-08 1e-12
+@value     -1902.1060442139819315 1e-08 1e-12
 Dictionary Key: nutilda_in0-ForwardAD
-@value     -1902.1060325603034471 1e-08 1e-12
+@value     -1902.1060442184791555 1e-08 1e-12
 Dictionary Key: patchPField20-Adjoint
-@value         0.0011099350667880 1e-08 1e-12
+@value         0.0011099347598620 1e-08 1e-12
 Dictionary Key: patchPField20-ForwardAD
-@value         0.0011099347598356 1e-08 1e-12
+@value         0.0011099347598672 1e-08 1e-12
 Dictionary Key: patchV0-Adjoint
-@value        10.0401274135944298 1e-08 1e-12
+@value        10.0401203414277713 1e-08 1e-12
 Dictionary Key: patchV0-ForwardAD
-@value        10.0401203413146600 1e-08 1e-12
+@value        10.0401203414425204 1e-08 1e-12
 Dictionary Key: patchV1-Adjoint
-@value       -31.4135212231770993 1e-08 1e-12
+@value       -31.4135139073037628 1e-08 1e-12
 Dictionary Key: patchV1-ForwardAD
-@value       -31.4135139069869425 1e-08 1e-12
+@value       -31.4135139073108220 1e-08 1e-12
 Dictionary Key: cruise.aero_post.functionals.TP1
 Dictionary Key: actuator_disk0-Adjoint
-@value        -0.0016203128404392 1e-08 1e-12
+@value        -0.0016438389583892 1e-08 1e-12
 Dictionary Key: actuator_disk0-ForwardAD
-@value        -0.0016203154415971 1e-08 1e-12
+@value        -0.0016438389583935 1e-08 1e-12
 Dictionary Key: actuator_disk1-Adjoint
-@value        -0.0129302849152008 1e-08 1e-12
+@value        -0.0131179967420424 1e-08 1e-12
 Dictionary Key: actuator_disk1-ForwardAD
-@value        -0.0129302767613380 1e-08 1e-12
+@value        -0.0131179967420237 1e-08 1e-12
 Dictionary Key: nutilda_in0-Adjoint
-@value        -0.9377995424710882 1e-08 1e-12
+@value        -0.9514014894123700 1e-08 1e-12
 Dictionary Key: nutilda_in0-ForwardAD
-@value        -0.9377868404986196 1e-08 1e-12
+@value        -0.9514014894101351 1e-08 1e-12
 Dictionary Key: patchPField20-Adjoint
-@value         0.0000277782819912 1e-08 1e-12
+@value         0.0000281815600074 1e-08 1e-12
 Dictionary Key: patchPField20-ForwardAD
-@value         0.0000277782787755 1e-08 1e-12
+@value         0.0000281815600074 1e-08 1e-12
 Dictionary Key: patchV0-Adjoint
-@value         0.1335729141798069 1e-08 1e-12
+@value         0.1359932350206096 1e-08 1e-12
 Dictionary Key: patchV0-ForwardAD
-@value         0.1347374380826883 1e-08 1e-12
+@value         0.1359932350206331 1e-08 1e-12
 Dictionary Key: patchV1-Adjoint
-@value        -0.0050455820090572 1e-08 1e-12
+@value        -0.0051188308650728 1e-08 1e-12
 Dictionary Key: patchV1-ForwardAD
-@value        -0.0050455798301828 1e-08 1e-12
+@value        -0.0051188308650882 1e-08 1e-12

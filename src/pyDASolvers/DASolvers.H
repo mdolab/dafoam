@@ -165,6 +165,13 @@ public:
         DASolverPtr_->runColoring();
     }
 
+    /// Compute JST forward sensitivities at the current converged state.
+    label solveForward(Mat dRdWTPC);
+
+    /// Transfer a replayed time step between the primal and AD libraries.
+    label getJSTStep(label step, double* levels);
+    void setJSTStep(label step, label order, const double* levels);
+
     /// DARhoJSTFoam physical-time stability analysis on the primal solver.
     /// NOTE: these are defined in DASolvers.C, not inline here like the other functions, because
     /// they are not DASolver virtual functions and must cast to DARhoJSTFoam, which needs

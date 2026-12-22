@@ -25,6 +25,7 @@ if gcomm.rank == 0:
     os.system("cp -r system.incompressible/* system/")
     os.system("cp -r constant/turbulenceProperties.sa constant/turbulenceProperties")
     # replace_text_in_file("system/fvSchemes", "meshWave;", "meshWaveFrozen;")
+gcomm.Barrier()
 
 # aero setup
 U0 = 10.0
@@ -36,6 +37,8 @@ daOptions = {
     "designSurfaces": ["walls"],
     "solverName": "DASimpleFoam",
     "primalMinResTol": 1.0e-12,
+    # Start each seed from the same fields as the adjoint.
+    "decomposeParDict": {"args": ["-force"]},
     "primalMinResTolDiff": 1e4,
     "printDAOptions": False,
     "useAD": {"mode": "reverse", "seedIndex": 0, "dvName": "shape"},

@@ -47,6 +47,9 @@ cdef extern from "DASolvers.H" namespace "Foam":
         DASolvers(char *, object) except +
         void initSolver()
         int solvePrimal()
+        int solveForward(PetscMat)
+        int getJSTStep(int, double *)
+        void setJSTStep(int, int, const double *)
         int setupEigenOperator(double, double)
         int applyEigenOperator(PetscVec, PetscVec, int)
         void writeEigenMode(PetscVec, const char *)
@@ -163,6 +166,22 @@ cdef class pyDASolvers:
     def solvePrimal(self):
         return self._thisptr.solvePrimal()
     
+    def solveForward(self, Mat dRdWTPC):
+        """Solve the JST tangent equation with the adjoint PC and return the failure flag."""
+        return self._thisptr.solveForward(dRdWTPC.mat)
+
+    def getJSTStep(self, int step, np.ndarray[double, ndim=1, mode="c"] levels):
+        """Fill three local time levels and return the BDF order, or zero on replay failure."""
+        if len(levels) != 3 * self.getNLocalAdjointStates():
+            raise ValueError("Expected three JST state vectors")
+        return self._thisptr.getJSTStep(step, <double*>levels.data)
+
+    def setJSTStep(self, int step, int order, np.ndarray[double, ndim=1, mode="c"] levels):
+        """Load a replayed physical step and its history into the AD solver."""
+        if len(levels) != 3 * self.getNLocalAdjointStates() or order not in (1, 2):
+            raise ValueError("Invalid JST history or BDF order")
+        self._thisptr.setJSTStep(step, order, <double*>levels.data)
+
     def runColoring(self):
         self._thisptr.runColoring()
     

@@ -23,6 +23,23 @@ DASolvers::DASolvers(
     DASolverPtr_.reset(DASolver::New(argsAll, pyOptions));
 }
 
+// Each library owns a separate solver. Only passive field values cross this boundary.
+label DASolvers::getJSTStep(label step, double* levels)
+{
+    return refCast<DARhoJSTFoam>(DASolverPtr_()).getJSTStep(step, levels);
+}
+
+void DASolvers::setJSTStep(label step, label order, const double* levels)
+{
+    refCast<DARhoJSTFoam>(DASolverPtr_()).setJSTStep(step, order, levels);
+}
+
+// The tangent solve is specific to JST, just like the stability operator below.
+label DASolvers::solveForward(Mat dRdWTPC)
+{
+    return refCast<DARhoJSTFoam>(DASolverPtr_()).solveForward(dRdWTPC);
+}
+
 // Linear stability (eigenvalue) analysis interface. It is only implemented in DARhoJSTFoam,
 // so these functions cast DASolverPtr_ to DARhoJSTFoam; refCast gives a fatal error for any
 // other solver. See DARhoJSTFoam.C and DANewtonKrylov.C for the descriptions.

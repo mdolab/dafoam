@@ -42,7 +42,11 @@ nPatchFaces = 49
 daOptions = {
     "designSurfaces": ["walls"],
     "solverName": "DARhoSimpleFoam",
-    "primalMinResTol": 1.0e-11,
+    # The flow converges near 218, but the total pressure sensitivity needs about 300 iterations.
+    "primalMinIters": 299,
+    "primalMinResTol": 1.0e-12,
+    # Start each seed from the same fields as the adjoint.
+    "decomposeParDict": {"args": ["-force"]},
     "primalMinResTolDiff": 1e4,
     "useConstrainHbyA": False,
     "printDAOptions": False,

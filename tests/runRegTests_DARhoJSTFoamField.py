@@ -10,7 +10,7 @@ from mphys.core import Multipoint
 from mphys.scenarios import ScenarioAerodynamic
 
 from dafoam.mphys import DAFoamBuilder
-from testFuncs import reg_write_dict, replace_text_in_file
+from testFuncs import reg_write_dict, replace_text_in_file, run_tests
 
 gcomm = MPI.COMM_WORLD
 
@@ -29,13 +29,17 @@ replace_text_in_file(
 gcomm.Barrier()
 
 nCells = 343
-# Fixed betaK indices for the four-rank regression. Index 82 samples a negative
+# Fixed betaK indices for the four-rank regression. Index 80 samples a negative
 # wall sensitivity and index 146 samples the strongest positive sensitivity.
 fieldIndices = [80, 146]
 U0 = 50.0
 p0 = 101325.0
 daOptions = {
     "solverName": "DARhoJSTFoam",
+    # Start both forward seeds and the adjoint from the same decomposed case.
+    "decomposeParDict": {"args": ["-force"]},
+    "useAD": {"mode": "reverse", "dvName": "betaK", "seedIndex": 0},
+    "printDAOptions": False,
     "designSurfaces": ["walls"],
     "rhoJST": {
         "lowMach": True,
@@ -66,7 +70,7 @@ daOptions = {
         }
     },
     "normalizeStates": {"U": U0, "p": p0, "T": 300.0, "k": 0.06, "omega": 400.0},
-    "adjEqnOption": {"gmresRelTol": 1e-10, "jacMatReOrdering": "natural"},
+    "adjEqnOption": {"gmresRelTol": 1e-13, "gmresAbsTol": 1e-25, "jacMatReOrdering": "natural"},
     "inputInfo": {
         "betaK": {
             "type": "field",
@@ -94,28 +98,15 @@ class Top(Multipoint):
         self.add_objective("cruise.aero_post.CD", scaler=1.0)
 
 
-prob = om.Problem()
-prob.model = Top()
-prob.setup(mode="rev")
-om.n2(prob, show_browser=False, outfile="mphys_aero.html")
-prob.run_model()
+funcDict = {}
+derivDict = {}
+dvNames = ["betaK"]
+dvIndices = [fieldIndices]
+funcNames = ["cruise.aero_post.functionals.CD"]
 
-# Save drag before check_totals perturbs the two field entries.
-funcName = "cruise.aero_post.CD"
-if gcomm.rank == 0:
-    funcDict = {"CD": prob.get_val(funcName).copy()}
-
-results = prob.check_totals(
-    of=[funcName],
-    wrt=["betaK"],
-    compact_print=True,
-    step=1e-2,
-    form="central",
-    step_calc="abs",
-)
+# Compare both SST field sensitivities with independent forward solves.
+run_tests(om, Top, gcomm, daOptions, funcNames, dvNames, dvIndices, funcDict, derivDict)
 
 if gcomm.rank == 0:
-    deriv = results[(funcName, "betaK")]
-    derivDict = {"CD": {"betaK-Adjoint": deriv["J_rev"][0], "betaK-FD": deriv["J_fd"][0]}}
     reg_write_dict(funcDict, 1e-8, 1e-10)
-    reg_write_dict(derivDict, 1e-5, 5e-11)
+    reg_write_dict(derivDict, 1e-8, 1e-14)

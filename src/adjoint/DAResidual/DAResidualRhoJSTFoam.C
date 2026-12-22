@@ -88,11 +88,15 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
     jst_k2_ = coeffs.get<scalar>("jst_k2");
     jst_k4_ = coeffs.get<scalar>("jst_k4");
     jst_sigma_ = coeffs.get<scalar>("jst_sigma");
+    jst_maxWeightSkew_ = coeffs.getOrDefault<scalar>("jst_maxWeightSkew", 1.0 / 6.0);
+    jst_normalizeLaplacian_ = coeffs.getOrDefault<label>("jst_normalizeLaplacian", 1);
     jst_zeta_ = lowMach ? machRef_ : scalar(1.0);
 
     Info << "DAResidualRhoJSTFoam: jst_k2: " << jst_k2_ << ", jst_k4: " << jst_k4_
          << ", shockSensor: " << sensor << ", jst_sigma: " << jst_sigma_
-         << ", jst_zeta: " << jst_zeta_ << ", inviscid: " << inviscid_ << endl;
+         << ", jst_zeta: " << jst_zeta_ << ", jst_maxWeightSkew: " << jst_maxWeightSkew_
+         << ", jst_normalizeLaplacian: " << jst_normalizeLaplacian_
+         << ", inviscid: " << inviscid_ << endl;
 }
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -327,12 +331,19 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     }
 #endif
 
-    // central weights blended toward 0.5 by the acoustic scaling:
-    // wC = 0.5 + jst_zeta*(w - 0.5)
+    // central weights wC = 0.5 + clamp(w - 0.5, -maxSkew, maxSkew).
+    // The central flux wC*F_P + (1 - wC)*F_N adds the energy-producing term
+    // (wC - 0.5)*(W_N - W_P)^T A (W_N - W_P) per face, which the scalar
+    // dissipation cannot balance where |w - 0.5| is large (thin warped prism
+    // caps, collapsed or terminated layers). Regular faces, 2:1 octree
+    // transitions, and growth ratios <= 2 (|w - 0.5| <= 1/6) keep their linear
+    // weights. The dissipation is scaled by jst_zeta for low Mach numbers, so
+    // the bound is scaled by jst_zeta too
     const bool lowMach = (jst_zeta_ < 1.0);
-    const surfaceScalarField wC(
-        "wC",
-        lowMach ? (0.5 + jst_zeta_ * (w - 0.5))() : w);
+    const scalar maxSkew = jst_zeta_ * jst_maxWeightSkew_;
+    // Materialize the CoDiPack expression for the field-scalar max overload.
+    const scalar minSkew = -maxSkew;
+    const surfaceScalarField wC("wC", 0.5 + max(min(w - 0.5, maxSkew), minSkew));
 
     // face values of the low Mach number (Turkel) dissipation preconditioner
     tmp<surfaceScalarField> tgammaF, tc2F, te0F;
@@ -390,10 +401,28 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
         // undivided Laplacian d2W_P = sum_f (W_N - W_P) of each cell.
         // fvc::div divides by the cell volume, so multiply it back. The
         // processor values are updated for the coupled faces
+        // With jst_normalizeLaplacian, d2W_P is scaled by 6/(number of faces of
+        // the cell), identity on hexahedra. Otherwise d2W grows with the face
+        // count: on the many-faced polyhedra of snappyHexMesh layer terminations
+        // (20-100 faces) the 4th order dissipation of the cell and its small
+        // neighbours is that many times too large, and far from the lumped
+        // approximation R1 used by ANK
+        scalarField nbrScale(mesh.nCells(), 1.0);
+        if (jst_normalizeLaplacian_)
+        {
+            forAll(nbrScale, cellI)
+            {
+                nbrScale[cellI] = 6.0 / mesh.cells()[cellI].size();
+            }
+        }
         auto undividedLaplacian = [&](const auto& dW, const dimensionSet& dims) {
             auto td2W = fvc::div(dW);
             auto& d2W = td2W.ref();
             d2W.primitiveFieldRef() *= mesh.V().field();
+            if (jst_normalizeLaplacian_)
+            {
+                d2W.primitiveFieldRef() *= nbrScale;
+            }
             d2W.dimensions().reset(dims);
             d2W.correctBoundaryConditions();
             return td2W;
@@ -796,6 +825,60 @@ void DAResidualRhoJSTFoam::subtractViscousBoundaryFlux(
     localJacobian_.finish(phiUp, phiEp);
 }
 
+void DAResidualRhoJSTFoam::addTimeResidual(const wordList& modelStates)
+{
+    // Differentiate the same conservative BDF term as DANewtonKrylov::getResidualVec.
+    // Reconstruct old densities and energies from the registered primitive inputs.
+    if (!bdfOrder)
+    {
+        return;
+    }
+    const scalar invDt = 1.0 / mesh_.time().deltaTValue();
+    const scalar R = Foam::constant::thermodynamic::RR / molWeight_;
+    const wordList perVolume = daOption_.getOption<wordList>("normalizeResiduals");
+    const bool pv = perVolume.found("pRes");
+    const bool uv = perVolume.found("URes");
+    const bool tv = perVolume.found("TRes");
+    const auto& V = mesh_.V();
+    const label width = 5 + modelStates.size();
+    for (label k = 0; k <= bdfOrder; k++)
+    {
+        const scalar coeff = invDt * (bdfOrder == 1 ? (k == 0 ? 1.0 : -1.0) : (k == 0 ? 1.5 : (k == 1 ? -2.0 : 0.5)));
+        const bool restart = k == 2 && restartHistory.size();
+        auto level = [k](const auto& field) -> const auto&
+        {
+            return k == 0 ? field : (k == 1 ? field.oldTime() : field.oldTime().oldTime());
+        };
+        const auto& p = level(p_);
+        const auto& U = level(U_);
+        const auto& T = level(T_);
+        scalarField density(p.size());
+        forAll(p, i)
+        {
+            const label idx = i * width;
+            const scalar rho = restart ? restartHistory[idx] : (1.0 / T[i] / R) * p[i];
+            density[i] = rho;
+            const vector m = restart ? vector(restartHistory[idx + 1], restartHistory[idx + 2], restartHistory[idx + 3]) : rho * U[i];
+            const scalar E = restart ? restartHistory[idx + 4] : rho * (Cp_ * (T[i] - 298.15) - T[i] * R + 0.5 * magSqr(U[i]));
+            pRes_[i] += coeff * (pv ? scalar(1) : V[i]) * rho;
+            URes_[i] += coeff * (uv ? scalar(1) : V[i]) * m;
+            TRes_[i] += coeff * (tv ? scalar(1) : V[i]) * E;
+        }
+        forAll(modelStates, t)
+        {
+            const word& name = modelStates[t];
+            const auto& q = level(mesh_.lookupObject<volScalarField>(name));
+            auto& res = mesh_.lookupObjectRef<volScalarField>(name + "Res");
+            const bool normalized = perVolume.found(name + "Res");
+            forAll(q, i)
+            {
+                const scalar conserved = restart ? restartHistory[i * width + 5 + t] : density[i] * q[i];
+                res[i] += coeff * (normalized ? scalar(1) : V[i]) * conserved;
+            }
+        }
+    }
+}
+
 void DAResidualRhoJSTFoam::updateIntermediateVariables()
 {
     /*
@@ -943,7 +1026,7 @@ void DAResidualRhoJSTFoam::eulerFluxJacobian(
     A[4][4] = gamma * Un;
 }
 
-void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock)
+void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock, const scalar mass)
 {
     /*
     Description:
@@ -1007,8 +1090,9 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock)
             : turbulence_.alphaEff()());
 
     const surfaceScalarField& w = mesh_.weights();
-    // central flux weights wC = 0.5 + zeta*(w - 0.5), as in the JST fluxes
-    const surfaceScalarField wC(jst_zeta < 1.0 ? (0.5 + jst_zeta * (w - 0.5))() : w);
+    // central flux weights wC = 0.5 + clamp(w - 0.5), as in the JST fluxes
+    const scalar maxSkew = jst_zeta * jst_maxWeightSkew_;
+    const surfaceScalarField wC(0.5 + max(min(w - 0.5, maxSkew), -maxSkew));
     const surfaceVectorField& Sf = mesh_.Sf();
     const surfaceScalarField& magSf = mesh_.magSf();
     const surfaceScalarField& deltaCoeffs = mesh_.deltaCoeffs();
@@ -1022,6 +1106,21 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock)
         return CellState {
             rho_[cellI], rhoE_[cellI], gamma[cellI], e0[cellI], c[cellI], muEff[cellI], alphaEff[cellI], p_[cellI], T[cellI], Cv[cellI], rhoU_[cellI], U_[cellI]};
     };
+
+    // Physical time derivative in the unsteady adjoint preconditioner.
+    if (mass != 0.0)
+    {
+        JacBlock identity;
+        zeroBlock(identity);
+        for (label k = 0; k < 5; k++)
+        {
+            identity[k][k] = 1.0;
+        }
+        forAll(rho_, i)
+        {
+            addBlock(i, i, -1, -1, cellState(i), identity, mass * V[i]);
+        }
+    }
 
     // viscous flux Jacobian of one cell:
     // D = d(cMu*U, cAlpha*e)/dW
