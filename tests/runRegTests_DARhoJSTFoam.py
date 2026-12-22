@@ -25,6 +25,7 @@ if gcomm.rank == 0:
     # Exercise DAFoam's automatic substitution of exactDistanceFrozen at startup.
     replace_text_in_file("system/fvSchemes", "meshWave;", "exactDistance;")
     os.system("cp -r constant/turbulenceProperties.sa constant/turbulenceProperties")
+    replace_text_in_file("constant/turbulenceProperties", "SpalartAllmaras;", "SpalartAllmarasNEG;")
 gcomm.Barrier()
 
 # Mach 0.75 freestream at 300 K.
