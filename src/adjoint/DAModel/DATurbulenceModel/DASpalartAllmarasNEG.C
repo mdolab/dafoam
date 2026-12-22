@@ -250,9 +250,15 @@ void DASpalartAllmarasNEG::calcStildaFw(
             const scalar kappaY2 = sqr(kappa * y);
             // C1-smooth limiting of Stilda (Allmaras et al. 2012, eq. 11-12)
             const scalar Sbar = fv2 * nuTilda / kappaY2;
-            Stilda[cellI] = Sbar >= -Cv2 * Omega
-                ? Omega + Sbar
-                : Omega + Omega * (sqr(Cv2) * Omega + Cv3 * Sbar) / ((Cv3 - 2.0 * Cv2) * Omega - Sbar);
+            // Assign separately because the two CoDiPack expressions have different types.
+            if (Sbar >= -Cv2 * Omega)
+            {
+                Stilda[cellI] = Omega + Sbar;
+            }
+            else
+            {
+                Stilda[cellI] = Omega + Omega * (sqr(Cv2) * Omega + Cv3 * Sbar) / ((Cv3 - 2.0 * Cv2) * Omega - Sbar);
+            }
 
             const scalar r = min(nuTilda / (max(Stilda[cellI], scalar(SMALL)) * kappaY2), scalar(10.0));
             const scalar g = r + Cw2 * (pow6(r) - r);

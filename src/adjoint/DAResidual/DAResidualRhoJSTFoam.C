@@ -341,7 +341,9 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     // the bound is scaled by jst_zeta too
     const bool lowMach = (jst_zeta_ < 1.0);
     const scalar maxSkew = jst_zeta_ * jst_maxWeightSkew_;
-    const surfaceScalarField wC("wC", 0.5 + max(min(w - 0.5, maxSkew), -maxSkew));
+    // Materialize the CoDiPack expression for the field-scalar max overload.
+    const scalar minSkew = -maxSkew;
+    const surfaceScalarField wC("wC", 0.5 + max(min(w - 0.5, maxSkew), minSkew));
 
     // face values of the low Mach number (Turkel) dissipation preconditioner
     tmp<surfaceScalarField> tgammaF, tc2F, te0F;
