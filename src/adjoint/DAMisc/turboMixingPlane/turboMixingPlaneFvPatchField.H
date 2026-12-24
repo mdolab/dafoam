@@ -168,11 +168,26 @@ private:
 public:
     //- Read-only geometry for the implicit band coupling. The flow
     //  residual evaluates the patch before assembling the preconditioner.
-    const word& neighbourPatch() const { return neighbourPatch_; }
-    const Overlaps& neighbourWeights() const { return neighbourWeights_; }
-    const Overlaps& localWeights() const { return localWeights_; }
-    label nBands() const { return nBands_; }
-    scalar pitchRatio() const { return scalar(nNeighbourBlades_) / nBlades_; }
+    const word& neighbourPatch() const
+    {
+        return neighbourPatch_;
+    }
+    const Overlaps& neighbourWeights() const
+    {
+        return neighbourWeights_;
+    }
+    const Overlaps& localWeights() const
+    {
+        return localWeights_;
+    }
+    label nBands() const
+    {
+        return nBands_;
+    }
+    scalar pitchRatio() const
+    {
+        return scalar(nNeighbourBlades_) / nBlades_;
+    }
     Type cylindrical(const Type& value, const vector& centre, bool inverse) const
     {
         return transformValue(value, centre, inverse);

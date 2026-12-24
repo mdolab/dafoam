@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """
-Check the global stability analysis of DARhoJSTFoam: converge the steady subsonic NACA0012 flow,
+Check the global stability analysis of DARhoJSTFoam: converge the steady subsonic NACA0012 flow with SST,
 then compute the two eigenvalues of the flow Jacobian nearest a real shift with computeEigenvalues.
 Verify the steady CD and CL, and the real and imaginary parts of the eigenvalues.
 """
@@ -8,7 +8,7 @@ Verify the steady CD and CL, and the real and imaginary parts of the eigenvalues
 from mpi4py import MPI
 import os
 import numpy as np
-from testFuncs import reg_write_dict
+from testFuncs import reg_write_dict, replace_text_in_file
 from dafoam import PYDAFOAM
 
 gcomm = MPI.COMM_WORLD
@@ -18,7 +18,12 @@ if gcomm.rank == 0:
     os.system("rm -rf 0 system processor* *.bin eigenvalues.csv")
     os.system("cp -r 0.compressible 0")
     os.system("cp -r system.rhoJST system")
-    os.system("cp -r constant/turbulenceProperties.sa constant/turbulenceProperties")
+    os.system("cp -r constant/turbulenceProperties.sst constant/turbulenceProperties")
+    # Use the JST upwind scheme for both SST transport equations.
+    replace_text_in_file("system/fvSchemes", "div(phi,nuTilda)", "div(phi,k) bounded Gauss upwind;\n    div(phi,omega)")
+    # Relax k and omega during the segregated ANKD startup.
+    with open("system/fvSolution", "a") as f:
+        f.write("\nrelaxationFactors { equations { k 0.7; omega 0.7; } }\n")
 gcomm.Barrier()
 
 # Mach 0.5 freestream at 300 K and 3 deg angle of attack
@@ -31,7 +36,7 @@ alpha = 3.0 * np.pi / 180.0
 # plain floats: the DAFoam options do not accept numpy types
 cosA, sinA = float(np.cos(alpha)), float(np.sin(alpha))
 UInf = [U0 * cosA, U0 * sinA, 0.0]
-nuTilda0 = 4.5e-5
+k0, omega0 = 0.33, 2171.0
 
 daOptions = {
     "designSurfaces": ["wing"],
@@ -46,7 +51,8 @@ daOptions = {
             "ANKD_maxIters": 100,
             "ANK_maxIters": 300,
             "ANK_exitTol": 1e-3,
-            "NK_maxIters": 100,
+            "NK_maxIters": 200,
+            "gmresMaxIters": 200,
             "finalRelTol": 1e-10,
         },
     },
@@ -55,8 +61,9 @@ daOptions = {
         "U0": {"variable": "U", "patches": ["inout"], "value": UInf},
         "T0": {"variable": "T", "patches": ["inout"], "value": [T0]},
         "p0": {"variable": "p", "patches": ["inout"], "value": [p0]},
-        "nuTilda0": {"variable": "nuTilda", "patches": ["inout"], "value": [nuTilda0]},
-        "useWallFunction": False,
+        "k0": {"variable": "k", "patches": ["inout"], "value": [k0]},
+        "omega0": {"variable": "omega", "patches": ["inout"], "value": [omega0]},
+        "useWallFunction": True,
         "thermo:mu": 1.8e-5,
     },
     "function": {

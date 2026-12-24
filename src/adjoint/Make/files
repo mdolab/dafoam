@@ -78,6 +78,7 @@ DAModel/DATurbulenceModel/DASpalartAllmarasFv3.C
 DAModel/DATurbulenceModel/DASpalartAllmarasNEG.C
 DAModel/DATurbulenceModel/DAkOmegaSST.C
 DAModel/DATurbulenceModel/DAkOmega.C
+DAModel/DATurbulenceModel/DAGEKO.C
 DAModel/DATurbulenceModel/DAkEpsilon.C
 DAModel/DATurbulenceModel/DAkOmegaSSTLM.C
 DAModel/DATurbulenceModel/DADummyTurbulenceModel.C

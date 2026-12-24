@@ -1,4 +1,5 @@
 makeSpalartAllmarasFv3Incompressible.C
+makeGEKOIncompressible.C
 makeSpalartAllmarasNEGIncompressible.C
 makeDummyTurbulenceModelIncompressible.C
 

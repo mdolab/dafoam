@@ -65,16 +65,14 @@ void turboMixingPlaneFvPatchField<Type>::initializeGeometry(const fvPatch& neigh
     // here, then use the actual FV face area for conservative transfer.
     // Only passive overlap fractions are cached. The active face areas,
     // cylindrical bases and field values are evaluated on every AD pass.
-    auto passive = [](const scalar& value)
-    {
+    auto passive = [](const scalar& value) {
         double result;
         assignValueCheckAD(result, value);
         return result;
     };
     const double r0 = passive(hub);
     const double dr = (passive(tip) - r0) / nBands_;
-    const auto intersect = [&](const fvPatch& patch, Overlaps& weights)
-    {
+    const auto intersect = [&](const fvPatch& patch, Overlaps& weights) {
         const auto& faces = patch.patch().localFaces();
         const auto& points = patch.patch().localPoints();
         weights.setSize(faces.size());
@@ -92,8 +90,7 @@ void turboMixingPlaneFvPatchField<Type>::initializeGeometry(const fvPatch& neigh
 
             // Integrate min(height, limit) along each linear edge. An
             // edge crossing the cut contributes a clipped trapezoid.
-            const auto below = [&](double limit)
-            {
+            const auto below = [&](double limit) {
                 double area = 0;
                 forAll(f, j)
                 {
@@ -128,7 +125,7 @@ void turboMixingPlaneFvPatchField<Type>::initializeGeometry(const fvPatch& neigh
                     next = 1;
                 if (next > previous + 1e-10)
                 {
-                    weights[i].append(Overlap{b, next - previous});
+                    weights[i].append(Overlap {b, next - previous});
                     previous = next;
                 }
                 if (previous == 1)
