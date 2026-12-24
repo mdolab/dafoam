@@ -102,7 +102,7 @@ boundaryField {{
     subprocess.run(["blockMesh"], check=True)
 
 
-class StressWork(unittest.TestCase):
+class RhoStressWork(unittest.TestCase):
     def check_temperature(self, work):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
