@@ -3,8 +3,6 @@
 
 import math
 import os
-import tempfile
-from pathlib import Path
 
 import openmdao.api as om
 from dafoam.mphys import DAFoamBuilder
@@ -16,18 +14,12 @@ from pygeo import geo_utils
 from pygeo.mphys import OM_DVGEOCOMP
 
 from testFuncs import reg_write_dict, run_tests
-from turboMixingPlane.compressor import prepare_case, rotorBlades
 
 gcomm = MPI.COMM_WORLD
+os.chdir("./reg_test_files-main/TurboMixingPlane")
 
-# Build a fresh case beside the fixtures so other compressor tests are unaffected.
-testDir = Path.cwd()
-if gcomm.rank == 0:
-    work = tempfile.TemporaryDirectory(dir="reg_test_files-main")
-    prepare_case(Path(work.name), testDir / "reg_test_files-main")
-case = gcomm.bcast(work.name if gcomm.rank == 0 else None, root=0)
-os.chdir(case)
-
+# The static stage has 12 rotor blades and 15 stator blades.
+rotorBlades = 12
 # Convert the inward rotor passage flux to positive full-annulus kg/s.
 functions = {
     "MFR": {
@@ -95,7 +87,7 @@ daOptions = {
 
 meshOptions = {"gridFile": os.getcwd(), "fileType": "OpenFOAM", "symmetryPlanes": [], "evalMode": "exact"}
 # The global lattice encloses every rotor point. Only bladeR is a design surface.
-ffd = testDir / "reg_test_files-main/CompressorFluid/FFD/globalFFD.xyz"
+ffd = "FFD/globalFFD.xyz"
 
 
 class Top(Multipoint):
@@ -107,7 +99,7 @@ class Top(Multipoint):
         builder.initialize(self.comm)
         self.add_subsystem("dvs", om.IndepVarComp(), promotes=["*"])
         self.add_subsystem("mesh", builder.get_mesh_coordinate_subsystem())
-        self.add_subsystem("geometry", OM_DVGEOCOMP(file=str(ffd), type="ffd"))
+        self.add_subsystem("geometry", OM_DVGEOCOMP(file=ffd, type="ffd"))
         self.mphys_add_scenario("stage", ScenarioAerodynamic(aero_builder=builder))
         self.connect("mesh.x_aero0", "geometry.x_aero0_geometry_input")
         self.connect("geometry.x_aero0_geometry_output", "stage.x_aero")
@@ -138,8 +130,6 @@ funcNames = ["stage.aero_post.functionals." + name for name in functions]
 dvNames = ["shape", "pOut"]
 run_tests(om, Top, gcomm, daOptions, funcNames, dvNames, [[0], [0]], funcDict, derivDict)
 
-os.chdir(testDir)
-gcomm.Barrier()
 if gcomm.rank == 0:
     # Both AD modes hold the mixing-plane overlap fractions fixed during differentiation.
     # Compare each derivative directly as well as against its stored reference.
@@ -155,4 +145,3 @@ if gcomm.rank == 0:
 
     reg_write_dict(funcDict, 1e-9, 1e-11)
     reg_write_dict(derivDict, 1e-8, 1e-14)
-    work.cleanup()
