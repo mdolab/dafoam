@@ -1037,7 +1037,10 @@ void DAResidualRhoJSTFoam::eulerFluxJacobian(
     A[4][4] = gamma * Un;
 }
 
-void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock, const scalar mass)
+void DAResidualRhoJSTFoam::calcApproxJacobian(
+    const AddJacBlockFunc& addBlock,
+    const scalar mass,
+    const MixingPlaneJacobianCallback& addMixingPlaneJacobian)
 {
     /*
     Description:
@@ -1064,7 +1067,15 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock, c
         conservative variables of the column cell (state colS). col is a
         local cell, or -1 for the neighbour cell across face faceI of the
         coupled patch patchI. The caller handles the matrix indices and
-        scaling
+        scaling.
+
+        mass: coefficient of the volume-weighted diagonal term.
+
+        addMixingPlaneJacobian(patchI, faceI, dFdPrim, dPrimdW): optional
+        callback for each non-coupled face. The NK preconditioner uses
+        dF/d(p,U,T) at the boundary and d(p,U,T)/dW in the owner cell
+        to build cross-row contributions through the mixing-plane bands.
+        The callback ignores faces outside the selected patch pairs.
     */
 
     // cell quantities
@@ -1444,6 +1455,13 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(const AddJacBlockFunc& addBlock, c
                 dPrimdW[0][4] = gm1;
                 dPrimdW[4][0] = -(EI / rI - q2) / (cvI * rI);
                 dPrimdW[4][4] = 1.0 / (cvI * rI);
+
+                // Keep the boundary derivative before multiplication by
+                // valueInternalCoeffs: the neighbour is a separate column.
+                if (addMixingPlaneJacobian)
+                {
+                    addMixingPlaneJacobian(patchI, faceI, dFdPrim, dPrimdW);
+                }
 
                 // dF/dW_P = dF/dPrim_P*dPrim/dW
                 JacBlock dFdWP;

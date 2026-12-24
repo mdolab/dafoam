@@ -1,0 +1,44 @@
+Dictionary Key: stage.aero_post.functionals.CMZ
+@value         6.4133980866484706 1e-09 1e-11
+Dictionary Key: stage.aero_post.functionals.MFR
+@value         8.6423288720805083 1e-09 1e-11
+Dictionary Key: stage.aero_post.functionals.TPR
+@value         1.0307691590890837 1e-09 1e-11
+Dictionary Key: stage.aero_post.functionals.TTR
+@value         1.0153567048267682 1e-09 1e-11
+Dictionary Key: stage.aero_post.functionals.CMZ
+Dictionary Key: pOut0-Adjoint
+@value        -0.0003630262371429 1e-08 1e-14
+Dictionary Key: pOut0-ForwardAD
+@value        -0.0003630262371427 1e-08 1e-14
+Dictionary Key: shape0-Adjoint
+@value        18.2740196444634506 1e-08 1e-14
+Dictionary Key: shape0-ForwardAD
+@value        18.2740196444669891 1e-08 1e-14
+Dictionary Key: stage.aero_post.functionals.MFR
+Dictionary Key: pOut0-Adjoint
+@value        -0.0007177198751796 1e-08 1e-14
+Dictionary Key: pOut0-ForwardAD
+@value        -0.0007177198751796 1e-08 1e-14
+Dictionary Key: shape0-Adjoint
+@value         5.3853819944110608 1e-08 1e-14
+Dictionary Key: shape0-ForwardAD
+@value         5.3853819944187924 1e-08 1e-14
+Dictionary Key: stage.aero_post.functionals.TPR
+Dictionary Key: pOut0-Adjoint
+@value         0.0000013278642128 1e-08 1e-14
+Dictionary Key: pOut0-ForwardAD
+@value         0.0000013278642128 1e-08 1e-14
+Dictionary Key: shape0-Adjoint
+@value         0.0730600045544937 1e-08 1e-14
+Dictionary Key: shape0-ForwardAD
+@value         0.0730600045545992 1e-08 1e-14
+Dictionary Key: stage.aero_post.functionals.TTR
+Dictionary Key: pOut0-Adjoint
+@value         0.0000004109906500 1e-08 1e-14
+Dictionary Key: pOut0-ForwardAD
+@value         0.0000004109906500 1e-08 1e-14
+Dictionary Key: shape0-Adjoint
+@value         0.0294181883132697 1e-08 1e-14
+Dictionary Key: shape0-ForwardAD
+@value         0.0294181883132720 1e-08 1e-14

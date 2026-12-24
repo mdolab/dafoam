@@ -15,6 +15,7 @@
 #if !defined(CODI_ADF) && !defined(CODI_ADR)
 
 #include "IOmanip.H"
+#include "turboMixingPlaneFvPatchField.H"
 #include "dynamicFvMesh.H"
 #include <algorithm>
 #include <sstream>
@@ -931,6 +932,197 @@ void DANewtonKrylov::setCTSBlocks()
     }
 }
 
+PetscErrorCode DANewtonKrylov::mixingPlaneMatMult(Mat mat, Vec x, Vec y)
+{
+    /*
+    Description:
+        Apply the Richardson operator between global ASM sweeps. Multiply
+        by the sparse matrix first, then sum perturbations across MPI ranks
+        in each band and add the opposite row's flux response. Both maps
+        remain frozen until the next preconditioner assembly.
+
+    Input:
+        mat: PETSc shell matrix whose context points to DANewtonKrylov.
+        x: scaled state perturbations.
+
+    Output:
+        y: combined sparse and mixing-plane Jacobian-vector product.
+        Return zero on success or a PETSc error code.
+    */
+    DANewtonKrylov* nk = nullptr;
+    PetscCall(MatShellGetContext(mat, &nk));
+    PetscCall(MatMult(nk->dRdWPC_, x, y));
+    scalarField band(5 * nk->mixingBands_, Zero);
+    const PetscScalar* input;
+    PetscCall(VecGetArrayRead(x, &input));
+    for (const auto& patch : nk->mixingFaces_)
+    {
+        for (const auto& face : patch)
+        {
+            for (label k = 0; k < 5; k++)
+            {
+                for (label l = 0; l < 5; l++)
+                {
+                    band[5 * face.band + k] += face.gather[k][l] * input[nk->nVars_ * face.cell + l];
+                }
+            }
+        }
+    }
+    PetscCall(VecRestoreArrayRead(x, &input));
+    PetscCallMPI(MPI_Allreduce(MPI_IN_PLACE, band.begin(), band.size(), MPI_DOUBLE, MPI_SUM, PETSC_COMM_WORLD));
+    PetscScalar* output;
+    PetscCall(VecGetArray(y, &output));
+    for (const auto& patch : nk->mixingFaces_)
+    {
+        for (const auto& face : patch)
+        {
+            for (label k = 0; k < 5; k++)
+            {
+                for (label l = 0; l < 5; l++)
+                {
+                    output[nk->nVars_ * face.cell + k] += face.scatter[k][l] * band[5 * face.band + l];
+                }
+            }
+        }
+    }
+    PetscCall(VecRestoreArray(y, &output));
+    return 0;
+}
+
+void DANewtonKrylov::calcApproxJacobianWithMixingPlane(
+    const DAResidualRhoJSTFoam::AddJacBlockFunc& addBlock)
+{
+    /*
+    Description:
+        Assemble the steady primal flow preconditioner for multiple global
+        sweeps. Pair each velocity inlet with its neighbour pressure outlet
+        and reuse the boundary derivatives from calcApproxJacobian.
+
+    Input:
+        addBlock: callback for inserting signed flow Jacobian blocks.
+
+    Output:
+        The callback fills the sparse matrix. mixingBands_ counts the shared
+        bands and mixingFaces_ stores the maps used by mixingPlaneMatMult.
+    */
+    const volScalarField& T = thermo_.T();
+    // The local sparse matrix contains only the owner derivative of a
+    // non-coupled patch. Add the cross-row Euler terms in factored form
+    // to the Richardson operator, leaving the ASM subdomain graphs sparse.
+    const auto& patches = mesh_.boundary();
+    List<label> offset(patches.size(), -1);
+    mixingFaces_.setSize(patches.size());
+    forAll(patches, i)
+    {
+        const auto* plane = dynamic_cast<const turboMixingPlaneFvPatchField<vector>*>(&U_.boundaryField()[i]);
+        if (!plane)
+        {
+            continue;
+        }
+        const label j = patches.findPatchID(plane->neighbourPatch());
+        const auto* pressure = dynamic_cast<const turboMixingPlaneFvPatchField<scalar>*>(&p_.boundaryField()[j]);
+        if (!pressure || pressure->neighbourPatch() != patches[i].name()
+            || pressure->nBands() != plane->nBands() || T.boundaryField()[i].type() != "turboMixingPlane")
+        {
+            continue;
+        }
+        offset[i] = offset[j] = mixingBands_;
+        mixingBands_ += plane->nBands();
+        mixingFaces_[i].reserve(patches[i].size());
+        mixingFaces_[j].reserve(patches[j].size());
+    }
+
+    // Sum the actual overlapping face areas on the upstream and downstream sides.
+    scalarField sums(2 * mixingBands_, Zero);
+    forAll(offset, i)
+    {
+        if (offset[i] < 0 || U_.boundaryField()[i].type() != "turboMixingPlane")
+        {
+            continue;
+        }
+        const auto& plane = refCast<const turboMixingPlaneFvPatchField<vector>>(U_.boundaryField()[i]);
+        const label j = patches.findPatchID(plane.neighbourPatch());
+        forAll(plane.localWeights(), face)
+        {
+            for (const auto& w : plane.localWeights()[face])
+            {
+                sums[2 * (offset[i] + w.band) + 1] += w.fraction * patches[i].magSf()[face];
+            }
+        }
+        forAll(plane.neighbourWeights(), face)
+        {
+            for (const auto& w : plane.neighbourWeights()[face])
+            {
+                sums[2 * (offset[i] + w.band)] += w.fraction * patches[j].magSf()[face];
+            }
+        }
+    }
+    if (mixingBands_)
+    {
+        MPI_Allreduce(MPI_IN_PLACE, sums.begin(), sums.size(), MPI_DOUBLE, MPI_SUM, PETSC_COMM_WORLD);
+    }
+
+    // Gather owner-cell perturbations into bands with dPrimdW and scatter
+    // band perturbations into boundary fluxes with dFdPrim on the opposite row.
+    auto addMixingPlaneJacobian = [&](
+                                      label patchI, label faceI, const JacBlock& dFdPrim, const JacBlock& dPrimdW) {
+        if (offset[patchI] < 0)
+        {
+            return;
+        }
+        const bool downstream = U_.boundaryField()[patchI].type() == "turboMixingPlane";
+        const label inlet = downstream ? patchI : patches.findPatchID(refCast<const turboMixingPlaneFvPatchField<scalar>>(p_.boundaryField()[patchI]).neighbourPatch());
+        const auto& plane = refCast<const turboMixingPlaneFvPatchField<vector>>(U_.boundaryField()[inlet]);
+        const auto& weights = downstream ? plane.localWeights() : plane.neighbourWeights();
+        for (const auto& w : weights[faceI])
+        {
+            MixingFace map;
+            const label cell = map.cell = patches[patchI].faceCells()[faceI];
+            const label b = map.band = offset[patchI] + w.band;
+            const scalar area = w.fraction * patches[patchI].magSf()[faceI];
+            const vector& centre = patches[patchI].Cf()[faceI];
+            const scalar a = sums[2 * b], d = sums[2 * b + 1];
+            const scalar temp = T[cell];
+            const scalar axial = plane.cylindrical(U_[cell], centre, false).z();
+            daResidual_.zeroBlock(map.gather);
+            daResidual_.zeroBlock(map.scatter);
+            for (label k = 0; k < 5; k++)
+            {
+                const scalar scale = w.fraction * resScale_[cell] / WRef_[k];
+                if (downstream)
+                {
+                    map.gather[0][k] = area / d * dPrimdW[0][k] * WRef_[k];
+                    const vector df = plane.cylindrical(vector(dFdPrim[k][1], dFdPrim[k][2], dFdPrim[k][3]), centre, false);
+                    for (label l = 0; l < 3; l++)
+                    {
+                        map.scatter[k][1 + l] = scale * df[l];
+                    }
+                    // Uax = T * projected(Uax/T) on the local face.
+                    const scalar tb = T.boundaryField()[patchI][faceI];
+                    const scalar ub = plane.cylindrical(plane[faceI], centre, false).z();
+                    map.scatter[k][3] *= tb;
+                    map.scatter[k][4] = scale * (dFdPrim[k][4] + df.z() * ub / tb);
+                }
+                else
+                {
+                    const vector du = plane.cylindrical(vector(dPrimdW[1][k], dPrimdW[2][k], dPrimdW[3][k]), centre, false);
+                    const scalar dt = dPrimdW[4][k];
+                    const scalar weight = area / a * WRef_[k];
+                    map.gather[1][k] = weight * du.x();
+                    map.gather[2][k] = weight * du.y();
+                    // The fourth band variable is Uax/T.
+                    map.gather[3][k] = area * WRef_[k] * plane.pitchRatio() / d
+                        * (du.z() - axial * dt / temp) / temp;
+                    map.gather[4][k] = weight * dt;
+                    map.scatter[k][0] = scale * dFdPrim[k][0];
+                }
+            }
+            mixingFaces_[patchI].append(map);
+        }
+    };
+    daResidual_.calcApproxJacobian(addBlock, 0.0, addMixingPlaneJacobian);
+}
+
 void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
 {
     /*
@@ -1079,7 +1271,30 @@ void DANewtonKrylov::calcPCMat(const bool adjointMode, Mat adjPCMat)
     // The primal PC adds its own time diagonal below. For the adjoint,
     // transform the mass block to primitive variables with the spatial blocks.
     const scalar mass = adjointMode && unsteady_ ? bdfCoeffs_[0] / dtPhys_ : 0.0;
-    daResidual_.calcApproxJacobian(addBlock, mass);
+    // Only the steady primal Richardson iteration uses cross-row coupling.
+    // Check patch types even on ranks with no local mixing-plane faces.
+    mixingFaces_.clear();
+    mixingBands_ = 0;
+    bool hasMixingPlane = false;
+    if (!adjointMode && !unsteady_ && kspOpts_.globalPCIters > 1)
+    {
+        forAll(U_.boundaryField(), patchI)
+        {
+            if (U_.boundaryField()[patchI].type() == "turboMixingPlane")
+            {
+                hasMixingPlane = true;
+                break;
+            }
+        }
+    }
+    if (hasMixingPlane)
+    {
+        calcApproxJacobianWithMixingPlane(addBlock);
+    }
+    else
+    {
+        daResidual_.calcApproxJacobian(addBlock, mass);
+    }
 
     // --- turbulence: approximate Jacobian of the turbulence residuals from
     // the coefficients of their fvMatrix (DATurbulenceModel::
@@ -1317,6 +1532,23 @@ void DANewtonKrylov::createKSP(const KSPOptions& opt)
         PCFactorSetShiftAmount(subPC, PETSC_DECIDE);
         PCFactorSetMatOrderingType(subPC, ordering);
         PCFactorSetLevels(subPC, opt.PCFillLevel);
+    }
+
+    if (mixingBands_ && opt.globalPCIters > 1)
+    {
+        // Replace only the inner Richardson operator after PCKSP setup.
+        // ASM keeps the original sparse matrix for overlap and ILU.
+        PC master;
+        KSP inner;
+        KSPGetPC(ksp_, &master);
+        PCKSPGetKSP(master, &inner);
+        PetscInt n;
+        VecGetLocalSize(wVec0_, &n);
+        Mat op;
+        MatCreateShell(PETSC_COMM_WORLD, n, n, PETSC_DETERMINE, PETSC_DETERMINE, this, &op);
+        MatShellSetOperation(op, MATOP_MULT, (void (*)())mixingPlaneMatMult);
+        KSPSetOperators(inner, op, dRdWPC_);
+        MatDestroy(&op);
     }
 
     KSPSetNormType(ksp_, KSP_NORM_UNPRECONDITIONED);
@@ -1965,10 +2197,11 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
         }
         linResOld = linRes;
 
-        // if the linear solve failed badly, lower the minimum CFL
+        // A failed solve at high CFL must never raise the floor. Otherwise
+        // subsequent rejected line searches cannot cut the CFL any further.
         if (linRes > ankLinResMax_)
         {
-            CFLMinBase = ankCFLCutback_ * CFL_ * Foam::pow(resNorm / resNormRef, ankCFLExponent_);
+            CFLMinBase = min(CFLMinBase, ankCFLCutback_ * CFL_ * Foam::pow(resNorm / resNormRef, ankCFLExponent_));
             iterPC = -1;
             lambda = 0.0;
         }

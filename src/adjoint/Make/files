@@ -148,5 +148,6 @@ DAMisc/MULESDF/CMULESDF.C
 DAMisc/wallHeatFluxTransfer/wallHeatFluxTransferFvPatchScalarField.C
 DAMisc/totalTemperatureDF/totalTemperatureDFFvPatchScalarField.C
 DAMisc/totalPressureDF/totalPressureDFFvPatchScalarField.C
+DAMisc/turboMixingPlane/turboMixingPlaneFvPatchField.C
 
 LIB = $(DAFOAM_ROOT_PATH)/OpenFOAM/sharedLibs/libDASolver$(WM_AD_MODE)

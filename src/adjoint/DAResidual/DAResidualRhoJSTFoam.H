@@ -325,9 +325,33 @@ public:
         frozenSensorPtr_ = sensorPtr;
     }
 
-    /// approximate Jacobian of the flow residuals (preconditioner of DANewtonKrylov and the adjoint),
-    /// update it together with calcResiduals when the flow equations change. Non-AD mode only
-    void calcApproxJacobian(const AddJacBlockFunc& addBlock, const scalar mass = 0.0);
+    /// Receive the boundary flux and owner-cell Jacobians for one face.
+    using MixingPlaneJacobianCallback = std::function<void(
+        label patchI,
+        label faceI,
+        const JacBlock& dFdPrim,
+        const JacBlock& dPrimdW)>;
+
+    /**
+     * Assemble the approximate flow Jacobian d(R*V)/dW for the primal
+     * and adjoint preconditioners (non-AD mode only). Keep this consistent
+     * with calcResiduals when the flow equations change.
+     *
+     * @param addBlock Insert a signed 5x5 cell block into the sparse Jacobian.
+     * @param mass Add mass times cell volume to each diagonal entry.
+     * @param addMixingPlaneJacobian Optional callback invoked for each
+     *     non-coupled boundary face. It receives the patch index, patch-local
+     *     face index, inviscid flux derivative dFdPrim with respect to the
+     *     boundary (p, U, T), and owner-cell derivative dPrimdW of (p, U, T)
+     *     with respect to W = (rho, rhoU, rhoE). Both derivatives are 5x5.
+     *     The caller selects turboMixingPlane faces and combines derivatives
+     *     across the two patches through the band averages. Omit the callback
+     *     to assemble only the sparse Jacobian.
+     */
+    void calcApproxJacobian(
+        const AddJacBlockFunc& addBlock,
+        const scalar mass = 0.0,
+        const MixingPlaneJacobianCallback& addMixingPlaneJacobian = {});
 
     /// Euler flux Jacobian d(F.S)/dW at the cell state (rho, m, E), used by calcApproxJacobian
     void eulerFluxJacobian(
