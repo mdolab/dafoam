@@ -1,4 +1,5 @@
 makeSpalartAllmarasFv3Compressible.C
+makeGEKOCompressible.C
 makeSpalartAllmarasNEGCompressible.C
 makeDummyTurbulenceModelCompressible.C
 

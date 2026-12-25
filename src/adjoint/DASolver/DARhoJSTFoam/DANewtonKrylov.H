@@ -279,6 +279,34 @@ private:
     Vec dTInv_;
     Mat dRdW_, dRdWPC_;
     KSP ksp_;
+
+    //- Each band transports p upstream and (Ur, Utheta, Uax/T, T) downstream.
+    //  Store two small linear maps per face instead of a dense face-pair stencil.
+    struct MixingFace
+    {
+        label cell, band;
+        DAResidualRhoJSTFoam::JacBlock gather, scatter;
+    };
+    List<DynamicList<MixingFace>> mixingFaces_;
+    label mixingBands_ = 0;
+
+    /**
+     * Assemble the steady primal flow Jacobian with turboMixingPlane coupling.
+     * @param addBlock Insert each signed 5x5 flow block into the sparse PC matrix.
+     * @post mixingBands_ counts the shared bands and mixingFaces_ stores the
+     *     cell-to-band and band-to-flux maps used between global PC sweeps.
+     */
+    void calcApproxJacobianWithMixingPlane(
+        const DAResidualRhoJSTFoam::AddJacBlockFunc& addBlock);
+
+    /**
+     * Apply the sparse approximate Jacobian and the cross-row Euler coupling.
+     * @param[in] mat PETSc shell matrix with this solver as its context.
+     * @param[in] x Scaled state perturbations in local cell order.
+     * @param[out] y Scaled residual perturbations including all band contributions.
+     * @return Zero on success or a PETSc error code.
+     */
+    static PetscErrorCode mixingPlaneMatMult(Mat mat, Vec x, Vec y);
     //@}
 
     /// Real shift in inverse seconds used by the physical stability operator.

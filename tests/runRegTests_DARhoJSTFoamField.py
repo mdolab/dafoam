@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Check channel drag and its SST betaK field derivatives at two fixed field indices."""
+"""Check channel drag and its GEKO CSEP field derivatives at two fixed field indices."""
 
 import os
 
@@ -20,6 +20,7 @@ if gcomm.rank == 0:
     os.system("cp -r 0.compressible/* 0/")
     os.system("cp -r system.subsonic/* system/")
     os.system("cp -r constant/turbulenceProperties.sst constant/turbulenceProperties")
+    replace_text_in_file("constant/turbulenceProperties", "kOmegaSST", "GEKO")
 # Use the same adiabatic walls as the JST channel regression.
 replace_text_in_file(
     "0/T",
@@ -29,16 +30,16 @@ replace_text_in_file(
 gcomm.Barrier()
 
 nCells = 343
-# Fixed betaK indices for the four-rank regression. Index 80 samples a negative
-# wall sensitivity and index 146 samples the strongest positive sensitivity.
-fieldIndices = [80, 146]
+# The four-rank field uses processor-local cell ordering concatenated by rank.
+# The baseline gradient at CSEP = 1.75 has its minimum at 147 and maximum at 152.
+fieldIndices = [147, 152]
 U0 = 50.0
 p0 = 101325.0
 daOptions = {
     "solverName": "DARhoJSTFoam",
     # Start both forward seeds and the adjoint from the same decomposed case.
     "decomposeParDict": {"args": ["-force"]},
-    "useAD": {"mode": "reverse", "dvName": "betaK", "seedIndex": 0},
+    "useAD": {"mode": "reverse", "dvName": "CSEP", "seedIndex": 0},
     "printDAOptions": False,
     "designSurfaces": ["walls"],
     "rhoJST": {
@@ -72,9 +73,9 @@ daOptions = {
     "normalizeStates": {"U": U0, "p": p0, "T": 300.0, "k": 0.06, "omega": 400.0},
     "adjEqnOption": {"gmresRelTol": 1e-13, "gmresAbsTol": 1e-25, "jacMatReOrdering": "natural"},
     "inputInfo": {
-        "betaK": {
+        "CSEP": {
             "type": "field",
-            "fieldName": "betaFIK",
+            "fieldName": "CSEP",
             "fieldType": "scalar",
             "distributed": False,
             "components": ["solver", "function"],
@@ -92,21 +93,27 @@ class Top(Multipoint):
 
     def configure(self):
         # The replicated field has one scalar per channel cell.
-        self.dvs.add_output("betaK", val=np.ones(nCells), distributed=False)
-        self.connect("betaK", "cruise.betaK")
-        self.add_design_var("betaK", lower=-5.0, upper=10.0, scaler=1.0, indices=fieldIndices)
+        self.dvs.add_output("CSEP", val=np.full(nCells, 1.75), distributed=False)
+        self.connect("CSEP", "cruise.CSEP")
+        self.add_design_var("CSEP", lower=0.5, upper=3.0, scaler=1.0, indices=fieldIndices)
         self.add_objective("cruise.aero_post.CD", scaler=1.0)
 
 
 funcDict = {}
 derivDict = {}
-dvNames = ["betaK"]
+dvNames = ["CSEP"]
 dvIndices = [fieldIndices]
 funcNames = ["cruise.aero_post.functionals.CD"]
 
-# Compare both SST field sensitivities with independent forward solves.
+# Compare both GEKO field sensitivities with independent forward solves.
 run_tests(om, Top, gcomm, daOptions, funcNames, dvNames, dvIndices, funcDict, derivDict)
 
 if gcomm.rank == 0:
+    # Check the unrounded derivatives before writing the fixed-precision reference values.
+    derivatives = derivDict[funcNames[0]]
+    for index in fieldIndices:
+        adjoint = derivatives[f"CSEP{index}-Adjoint"][0]
+        forward = derivatives[f"CSEP{index}-ForwardAD"]
+        np.testing.assert_allclose(adjoint, forward, rtol=1e-8, atol=0.0, equal_nan=False)
     reg_write_dict(funcDict, 1e-8, 1e-10)
-    reg_write_dict(derivDict, 1e-8, 1e-14)
+    reg_write_dict(derivDict, 1e-8, 1e-16)

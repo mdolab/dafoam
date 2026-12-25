@@ -186,11 +186,12 @@ void DARhoJSTFoam::initMeshObjects()
                 false))
             .subDict("RAS")
             .lookup("RASModel"));
-    // the supported RAS models: SA, SA-neg, and SST
-    if (turbModelName != "SpalartAllmaras" && turbModelName != "SpalartAllmarasNEG" && turbModelName != "kOmegaSST")
+    // the supported RAS models: SA, SA-neg, SST, and GEKO
+    if (turbModelName != "SpalartAllmaras" && turbModelName != "SpalartAllmarasNEG"
+        && turbModelName != "kOmegaSST" && turbModelName != "GEKO")
     {
         FatalErrorIn("DARhoJSTFoam::initSolver")
-            << "DARhoJSTFoam supports only the SpalartAllmaras, SpalartAllmarasNEG, and kOmegaSST RAS models, not "
+            << "DARhoJSTFoam supports only the SpalartAllmaras, SpalartAllmarasNEG, kOmegaSST, and GEKO RAS models, not "
             << turbModelName << abort(FatalError);
     }
     daTurbulenceModelPtr_.reset(DATurbulenceModel::New(turbModelName, mesh, daOptionPtr_()));
@@ -321,7 +322,7 @@ label DARhoJSTFoam::solvePrimal()
     // variables (rho, rhoU, rhoE, nut, alphat) from p, U, T, nuTilda
     this->updateStateBoundaryConditions();
 
-    // SST: set the near wall omega to its wall function value (the near wall constraint of the omega residual),
+    // SST and GEKO: set the near wall omega to its wall function value (the near wall constraint of the omega residual),
     // as the primal of the segregated solvers does at its first iteration. Otherwise, the initial near wall
     // omega (e.g., the freestream value) gives a near wall residual many orders of magnitude larger than the
     // others, which distorts the reference residual norm and the CFL ramp of ANK

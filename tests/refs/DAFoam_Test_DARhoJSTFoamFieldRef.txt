@@ -1,11 +1,11 @@
 Dictionary Key: cruise.aero_post.functionals.CD
-@value        24.5085020349539633 1e-08 1e-10
+@value        24.5084964074943557 1e-08 1e-10
 Dictionary Key: cruise.aero_post.functionals.CD
-Dictionary Key: betaK146-Adjoint
-@value         0.0000005311212774 1e-08 1e-14
-Dictionary Key: betaK146-ForwardAD
-@value         0.0000005311212774 1e-08 1e-14
-Dictionary Key: betaK80-Adjoint
-@value        -0.0000000014812239 1e-08 1e-14
-Dictionary Key: betaK80-ForwardAD
-@value        -0.0000000014812239 1e-08 1e-14
+Dictionary Key: CSEP147-Adjoint
+@value        -0.0000000003657429 1e-08 1e-16
+Dictionary Key: CSEP147-ForwardAD
+@value        -0.0000000003657429 1e-08 1e-16
+Dictionary Key: CSEP152-Adjoint
+@value         0.0000000000209245 1e-08 1e-16
+Dictionary Key: CSEP152-ForwardAD
+@value         0.0000000000209245 1e-08 1e-16
