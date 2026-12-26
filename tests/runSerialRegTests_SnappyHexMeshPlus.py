@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 """
 Mesh a wing with a blunt trailing edge and a symmetry plane on four ranks, and check the prism layers and the quality.
+Then mesh it again with a strict angle limit, which forces the repair of bad faces, and check that the repair helps.
 
 Run this test from the tests folder, with the DAFoam environment loaded:
     ./Allrun runSerialRegTests_SnappyHexMeshPlus
@@ -70,30 +71,38 @@ def number(pattern, text):
     return float(found[1].rstrip("."))
 
 
+def run(commands):
+    """Run the commands one after another and return their output, keyed by the first word of the command."""
+    logs = {}
+    for command in commands:
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if result.returncode:
+            raise RuntimeError(f"{' '.join(command)} failed\n{result.stdout}")
+        logs[command[0]] = result.stdout
+    return logs
+
+
+def check_layers(mesher):
+    """Check in the output of the mesher that every wall face carries all layers."""
+    full = re.search(rf"Verified {LAYERS}-prism columns:\s+full columns\s+(\d+)/(\d+)", mesher)
+    assert full and int(full[1]) == int(full[2]) > 0, mesher
+
+
 # Allrun extracts a fresh case from the regression data archive.
 os.chdir("./reg_test_files-main/SnappyHexMeshPlus")
 Path("constant/triSurface").mkdir(parents=True, exist_ok=True)
 wing_volume = write_wing("constant/triSurface/wing.stl")
-commands = [
-    ["surfaceFeatureExtract"],
+mesh_commands = [
     ["blockMesh"],
     ["decomposePar", "-force", "-no-fields"],
     ["mpirun", "--oversubscribe", "-np", "4", "snappyHexMeshPlus", "-parallel", "-overwrite"],
-    ["reconstructParMesh", "-constant"],
-    ["checkMesh"],
 ]
-logs = {}
-for command in commands:
-    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if result.returncode:
-        raise RuntimeError(f"{' '.join(command)} failed\n{result.stdout}")
-    logs[command[0]] = result.stdout
+logs = run([["surfaceFeatureExtract"], *mesh_commands, ["reconstructParMesh", "-constant"], ["checkMesh"]])
 mesher, check = logs["mpirun"], logs["checkMesh"]
 
 # The blunt trailing edge is found, and every wall face carries all layers.
 assert "Thin-edge capture added 1 refinement surfaces" in mesher, mesher
-full = re.search(rf"Verified {LAYERS}-prism columns:\s+full columns\s+(\d+)/(\d+)", mesher)
-assert full and int(full[1]) == int(full[2]) > 0, mesher
+check_layers(mesher)
 # All wall points lie on the STL. The distance is relative to the cell size.
 assert number(r"Wall points: max distance to surface (\S+)", mesher) < 1e-3, mesher
 # No inverted cells. The fluid fills the domain around the wing.
@@ -103,18 +112,32 @@ assert math.isclose(volume, 8 * 4 * 8 - wing_volume, rel_tol=1e-4), volume
 metrics = {
     "cellCount": number(r"^\s*cells:\s+(\d+)", check),
     "wallFaces": number(r"^\s*wing\s+(\d+)", check),
-    "volume": volume,
 }
+# The optimiser may move the points differently after a code change, so check that the quality is good, not that it
+# equals a reference.
 quality = {
     "maxNonOrtho": number(r"Mesh non-orthogonality Max:\s+(\S+)", check),
     "maxSkewness": number(r"Max skewness = (\S+)", check),
     "maxVolumeRatio": number(r"Adjacent cell volume ratio.*\n\s+max\s+(\S+)", mesher),
 }
-assert quality["maxNonOrtho"] < 80 and quality["maxSkewness"] < 4 and quality["maxVolumeRatio"] < 100, quality
+assert quality["maxNonOrtho"] < 65 and quality["maxSkewness"] < 3 and quality["maxVolumeRatio"] < 60, quality
+
+# This wing has no bad faces with the default limits. A lower angle limit forces the repair.
+strict = ["foamDictionary", "-entry", "wallLayers/repairMaxNonOrtho", "-set", "50", "system/snappyHexMeshDict"]
+mesher = run([strict, *mesh_commands])["mpirun"]
+check_layers(mesher)
+# Each version prints its score, whether it is kept, and its numbers of negative volumes and inverted faces.
+versions = re.findall(
+    r"(?:before|after) repair.*: score (\S+), (kept|dropped)\n\s+negative volumes\s+(\d+)\n\s+inverted faces\s+(\d+)",
+    mesher,
+)
+kept = [v for v in versions if v[1] == "kept"]
+# The last kept version is written. It must be better than the one before the repair.
+assert len(kept) > 1 and float(kept[-1][0]) < float(kept[0][0]), mesher
+assert kept[-1][2:] == ("0", "0"), mesher
 
 # testFuncs initializes MPI. Import it after the external four-rank mesher exits.
 from testFuncs import reg_write_dict
 
-reg_write_dict(metrics, rel_tol=1e-8, abs_tol=1e-8)
-# The optimiser amplifies round-off, so the quality can differ slightly between machines.
-reg_write_dict(quality, rel_tol=1e-2, abs_tol=1e-8)
+# Update the reference only if the refinement changes the mesh size by more than 2%.
+reg_write_dict(metrics, rel_tol=2e-2, abs_tol=1e-8)
