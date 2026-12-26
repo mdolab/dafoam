@@ -1,12 +1,12 @@
 Dictionary Key: cellCount
-@value     67613.0000000000000000 1e-08 1e-08
+@value     67332.0000000000000000 1e-08 1e-08
 Dictionary Key: volume
-@value       255.9185150886112865 1e-08 1e-08
+@value       255.9185166330254901 1e-08 1e-08
 Dictionary Key: wallFaces
-@value      4982.0000000000000000 1e-08 1e-08
+@value      4970.0000000000000000 1e-08 1e-08
 Dictionary Key: maxNonOrtho
-@value        59.0496957301641032 0.01 1e-08
+@value        58.7579636959742473 0.01 1e-08
 Dictionary Key: maxSkewness
-@value         2.2658116903854850 0.01 1e-08
+@value         2.2655356799240729 0.01 1e-08
 Dictionary Key: maxVolumeRatio
-@value        38.1627118655558633 0.01 1e-08
+@value        38.2810315823681080 0.01 1e-08

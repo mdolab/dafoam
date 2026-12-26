@@ -77,6 +77,7 @@ class wallSurface
 public:
     labelList patches; // wall patches with an STL
     labelList stl; // geometry index per mesh patch, or -1
+    labelList surfaces; // geometry indices in use; one STL can have several patches
     labelList owner; // patch that holds each wall point, or -1
     boolList curve; // wall point that follows a feature line
     boolList pinned; // wall point at a corner of a feature line
@@ -95,6 +96,7 @@ public:
             {
                 stl[k] = s;
                 patches.append(k);
+                surfaces.appendUniq(s);
             }
         }
     }
@@ -248,10 +250,10 @@ public:
         pointField x(position);
         const labelList bridges(findIndices(bridge, true));
         scalarField best(bridges.size(), GREAT);
-        for (label k : patches)
+        for (label s : surfaces)
         {
             List<pointIndexHit> hits;
-            geometry_[stl[k]].findNearest(pointField(position, bridges), sqr(best), hits);
+            geometry_[s].findNearest(pointField(position, bridges), sqr(best), hits);
             forAll(bridges, i) if (hits[i].hit() && mag(hits[i].point() - position[bridges[i]]) < best[i])
             {
                 x[bridges[i]] = hits[i].point();
@@ -262,26 +264,32 @@ public:
         for (label k : patches)
         {
             const auto& patch = mesh_.boundaryMesh()[k];
-            pointField centres(patch.size()), below(patch.size());
+            pointField centres(patch.size());
             scalarField cell(patch.size(), GREAT);
             forAll(patch, j)
             {
                 for (label p : patch[j])
                     cell[j] = min(cell[j], size[p]);
                 centres[j] = patch[j].centre(x);
-                below[j] = centres[j] + 0.01 * cell[j] * normalised(patch[j].areaNormal(x));
             }
-            const scalarField d(distance(centres)), dBelow(distance(below));
+            const scalarField d(distance(centres));
+            // Few faces are far from the surface. Look below only those.
+            DynamicList<label> away;
+            DynamicList<point> below;
             forAll(patch, j)
             {
                 const scalar area = patch[j].mag(x);
                 for (label p : patch[j])
-                {
                     all[p] += area;
-                    if (d[j] > 0.1 * cell[j] && dBelow[j] < d[j])
-                        spanning[p] += area;
+                if (d[j] > 0.1 * cell[j])
+                {
+                    away.append(j);
+                    below.append(centres[j] + 0.01 * cell[j] * normalised(patch[j].areaNormal(x)));
                 }
             }
+            const scalarField dBelow(distance(pointField(below)));
+            forAll(away, i) if (dBelow[i] < d[away[i]]) for (label p : patch[away[i]])
+                spanning[p] += patch[away[i]].mag(x);
         }
         syncTools::syncPointList(mesh_, all, plusEqOp<scalar>(), scalar(0));
         syncTools::syncPointList(mesh_, spanning, plusEqOp<scalar>(), scalar(0));
@@ -347,6 +355,20 @@ public:
         };
         for (label pass = 0; pass < 4; ++pass)
         {
+            // The other points are in place after the first pass.
+            if (pass == 1)
+            {
+                auto keep = [&](DynamicList<label>& ids) {
+                    DynamicList<label> some;
+                    for (label p : ids)
+                        if (planes[p])
+                            some.append(p);
+                    ids.transfer(some);
+                };
+                keep(lines);
+                for (auto& ids : groups)
+                    keep(ids);
+            }
             labelList which;
             List<pointIndexHit> hits;
             vectorField tangents;
@@ -403,12 +425,12 @@ public:
     {
         scalarField d(x.size(), GREAT);
         vectorField n(x.size(), Zero);
-        for (label k : patches)
+        for (label s : surfaces)
         {
             List<pointIndexHit> hits;
             vectorField found;
-            geometry_[stl[k]].findNearest(x, sqr(d), hits);
-            geometry_[stl[k]].getNormal(hits, found);
+            geometry_[s].findNearest(x, sqr(d), hits);
+            geometry_[s].getNormal(hits, found);
             forAll(x, i) if (hits[i].hit() && mag(hits[i].point() - x[i]) < d[i])
             {
                 d[i] = mag(hits[i].point() - x[i]);
@@ -438,11 +460,11 @@ public:
     scalarField distance(const pointField& x, label patch = -1) const
     {
         scalarField d(x.size(), GREAT);
-        for (label k : patches)
-            if (patch < 0 || k == patch)
+        for (label s : surfaces)
+            if (patch < 0 || s == stl[patch])
             {
                 List<pointIndexHit> hits;
-                geometry_[stl[k]].findNearest(x, sqr(d), hits);
+                geometry_[s].findNearest(x, sqr(d), hits);
                 forAll(x, i) if (hits[i].hit()) d[i] = min(d[i], mag(hits[i].point() - x[i]));
             }
         return d;
@@ -590,9 +612,12 @@ void assignPatches(meshRefinement& refiner, wallSurface& wall, pointField& octre
         forAll(patch, j) centres[j] = patch[j].centre(x);
         labelList nearest(patch.size(), k);
         best = wall.distance(centres, k) - 1e-3 * sqrt(patch.magFaceAreas());
-        // Every rank must take part in each search.
+        // Every rank must take part in each search. Patches of one STL are not
+        // told apart by distance.
         for (label other : wall.patches)
         {
+            if (wall.stl[other] == wall.stl[k])
+                continue;
             const scalarField d(wall.distance(centres, other));
             forAll(d, j) if (d[j] < best[j])
             {
@@ -669,11 +694,92 @@ class optimiser
     labelListList cellPoints_;
     bitSet master_;
     scalar eps_ = 1;
-    scalar exponent_ = 1; // above one, poor corners count more
+    bool square_ = false; // square the energy, so that poor corners count more
 
     static tensor columns(const vector& a, const vector& b, const vector& c)
     {
         return tensor(a.x(), b.x(), c.x(), a.y(), b.y(), c.y(), a.z(), b.z(), c.z());
+    }
+
+    // Values of several corners, so that the compiler can use vector
+    // instructions. The edges and the gradient are matrices by rows.
+    static constexpr label width_ = 8;
+    struct batch
+    {
+        scalar edges[9][width_], inverse[9][width_], weight[width_];
+        scalar det[width_], energy[width_], gradient[9][width_];
+    };
+
+    // Energy of the corners of a batch and its derivative with respect to the
+    // edges. Shape term |T|^2/det^(2/3) and size term (det^2+1)/det, with det
+    // replaced by a positive function chi of width eps_. The compiler needs the
+    // two options to use vector instructions.
+    __attribute__((optimize("no-math-errno", "no-trapping-math"))) void compute(batch& b) const
+    {
+        const scalar lambda = 0.1, share = 1 / (3 + 2 * lambda), eps2 = eps_ * eps_;
+        const scalar one = square_ ? 0 : 1, two = square_ ? 1 : 0;
+        for (label i = 0; i < width_; ++i)
+        {
+            // T = edges & inverse
+            const auto& a = b.edges;
+            const auto& v = b.inverse;
+            const scalar xx = a[0][i] * v[0][i] + a[1][i] * v[3][i] + a[2][i] * v[6][i];
+            const scalar xy = a[0][i] * v[1][i] + a[1][i] * v[4][i] + a[2][i] * v[7][i];
+            const scalar xz = a[0][i] * v[2][i] + a[1][i] * v[5][i] + a[2][i] * v[8][i];
+            const scalar yx = a[3][i] * v[0][i] + a[4][i] * v[3][i] + a[5][i] * v[6][i];
+            const scalar yy = a[3][i] * v[1][i] + a[4][i] * v[4][i] + a[5][i] * v[7][i];
+            const scalar yz = a[3][i] * v[2][i] + a[4][i] * v[5][i] + a[5][i] * v[8][i];
+            const scalar zx = a[6][i] * v[0][i] + a[7][i] * v[3][i] + a[8][i] * v[6][i];
+            const scalar zy = a[6][i] * v[1][i] + a[7][i] * v[4][i] + a[8][i] * v[7][i];
+            const scalar zz = a[6][i] * v[2][i] + a[7][i] * v[5][i] + a[8][i] * v[8][i];
+            // Cofactor matrix, the derivative of the determinant.
+            const scalar cxx = yy * zz - yz * zy, cxy = yz * zx - yx * zz, cxz = yx * zy - yy * zx;
+            const scalar cyx = zy * xz - zz * xy, cyy = zz * xx - zx * xz, cyz = zx * xy - zy * xx;
+            const scalar czx = xy * yz - xz * yy, czy = xz * yx - xx * yz, czz = xx * yy - xy * yx;
+            const scalar det = xx * cxx + xy * cxy + xz * cxz;
+            const scalar frob = xx * xx + xy * xy + xz * xz + yx * yx + yy * yy + yz * yz + zx * zx + zy * zy + zz * zz;
+            const scalar root = __builtin_sqrt(eps2 + det * det);
+            // The second form avoids cancellation at a negative det.
+            const scalar sum = root + __builtin_fabs(det);
+            const scalar positive = 0.5 * sum, negative = 0.5 * eps2 / sum;
+            const scalar chi = det >= 0 ? positive : negative;
+            const scalar invChi = 1 / chi;
+            // chi^(-1/3): a guess from the bits of the number, then Newton.
+            union
+            {
+                float value;
+                int bits;
+            } guess;
+            guess.value = float(chi);
+            guess.bits = 0x54a2fa8c - guess.bits / 3;
+            scalar c = guess.value;
+            c *= (4 - chi * c * c * c) * (1.0 / 3.0);
+            c *= (4 - chi * c * c * c) * (1.0 / 3.0);
+            c *= (4 - chi * c * c * c) * (1.0 / 3.0);
+            c *= (4 - chi * c * c * c) * (1.0 / 3.0);
+            const scalar power = c * c, slope = chi / root, size = (det * det + 1) * invChi;
+            // One for the ideal shape.
+            const scalar e = (frob * power + lambda * size) * share;
+            b.det[i] = det;
+            b.energy[i] = b.weight[i] * e * (one + two * e);
+            const scalar f = b.weight[i] * share * (one + 2 * two * e);
+            const scalar ft = 2 * power * f;
+            const scalar fc = f * (-2.0 / 3.0 * frob * power * slope + lambda * (2 * det - size * slope)) * invChi;
+            // (ft T + fc cofactor) & inverse.T()
+            const scalar pxx = ft * xx + fc * cxx, pxy = ft * xy + fc * cxy, pxz = ft * xz + fc * cxz;
+            const scalar pyx = ft * yx + fc * cyx, pyy = ft * yy + fc * cyy, pyz = ft * yz + fc * cyz;
+            const scalar pzx = ft * zx + fc * czx, pzy = ft * zy + fc * czy, pzz = ft * zz + fc * czz;
+            auto& g = b.gradient;
+            g[0][i] = pxx * v[0][i] + pxy * v[1][i] + pxz * v[2][i];
+            g[1][i] = pxx * v[3][i] + pxy * v[4][i] + pxz * v[5][i];
+            g[2][i] = pxx * v[6][i] + pxy * v[7][i] + pxz * v[8][i];
+            g[3][i] = pyx * v[0][i] + pyy * v[1][i] + pyz * v[2][i];
+            g[4][i] = pyx * v[3][i] + pyy * v[4][i] + pyz * v[5][i];
+            g[5][i] = pyx * v[6][i] + pyy * v[7][i] + pyz * v[8][i];
+            g[6][i] = pzx * v[0][i] + pzy * v[1][i] + pzz * v[2][i];
+            g[7][i] = pzx * v[3][i] + pzy * v[4][i] + pzz * v[5][i];
+            g[8][i] = pzx * v[6][i] + pzy * v[7][i] + pzz * v[8][i];
+        }
     }
 
 public:
@@ -742,7 +848,7 @@ public:
     {
         optimiser local(mesh_);
         local.eps_ = eps_;
-        local.exponent_ = 2;
+        local.square_ = true;
         local.kind = kind;
         local.axis = axis;
         local.scale = scale;
@@ -775,64 +881,70 @@ public:
         return local;
     }
 
-    // Energy and its gradient. Shape term |T|^2/det^(2/3) and size term
-    // (det^2+1)/det, with det replaced by a positive function of width eps_.
+    // Energy and its gradient.
     scalar evaluate(const pointField& x, vectorField& g)
     {
-        const scalar lambda = 0.1;
         g = Zero;
         scalar sum = 0;
         worst = GREAT;
         inverted = 0;
         tangled.clear();
-        for (const corner& k : corners_)
+        const labelListList& cellPoints = mesh_.cellPoints();
+        // Corners of one cell follow each other, so find its centroid once.
+        label cell = -1;
+        point centroid(Zero);
+        batch b;
+        for (label start = 0; start < corners_.size(); start += width_)
         {
-            const point& o = x[k.p[0]];
-            point top(Zero);
-            if (k.cell >= 0)
+            const label n = min(width_, corners_.size() - start);
+            for (label i = 0; i < width_; ++i)
             {
-                for (label p : mesh_.cellPoints()[k.cell])
-                    top += x[p];
-                top /= mesh_.cellPoints()[k.cell].size();
+                // Repeat the last corner without weight to fill the batch.
+                const corner& k = corners_[start + min(i, n - 1)];
+                if (k.cell >= 0 && k.cell != cell)
+                {
+                    cell = k.cell;
+                    centroid = Zero;
+                    for (label p : cellPoints[cell])
+                        centroid += x[p];
+                    centroid /= cellPoints[cell].size();
+                }
+                const point& o = x[k.p[0]];
+                const vector ends[3] = {x[k.p[1]] - o, x[k.p[2]] - o, (k.cell >= 0 ? centroid : x[k.p[3]]) - o};
+                for (direction d = 0; d < 3; ++d)
+                    for (direction e = 0; e < 3; ++e)
+                        b.edges[3 * d + e][i] = ends[e][d];
+                for (direction d = 0; d < 9; ++d)
+                    b.inverse[d][i] = k.inverse[d];
+                b.weight[i] = i < n ? k.weight : 0;
             }
-            else
-                top = x[k.p[3]];
-            tensor inverse;
-            for (direction d = 0; d < tensor::nComponents; ++d)
-                inverse[d] = k.inverse[d];
-            const tensor T = columns(x[k.p[1]] - o, x[k.p[2]] - o, top - o) & inverse;
-            const scalar det = Foam::det(T), frob = magSqr(T);
-            const scalar root = std::sqrt(eps_ * eps_ + det * det);
-            const scalar chi = det >= 0 ? 0.5 * (det + root) : 0.5 * eps_ * eps_ / (root - det);
-            const scalar slope = chi / root;
-            const scalar power = std::cbrt(1 / (chi * chi));
-            worst = min(worst, det);
-            if (det < -1e-9) // not a straight edge
+            compute(b);
+            for (label i = 0; i < n; ++i)
             {
-                ++inverted;
-                for (label i = 0; i < (k.cell < 0 ? 4 : 3); ++i)
-                    tangled.append(k.p[i]);
+                const corner& k = corners_[start + i];
+                sum += b.energy[i];
+                worst = min(worst, b.det[i]);
+                if (b.det[i] < -1e-9) // not a straight edge
+                {
+                    ++inverted;
+                    for (label j = 0; j < (k.cell < 0 ? 4 : 3); ++j)
+                        tangled.append(k.p[j]);
+                }
+                const auto& d = b.gradient;
+                const vector da(d[0][i], d[3][i], d[6][i]), db(d[1][i], d[4][i], d[7][i]), dc(d[2][i], d[5][i], d[8][i]);
+                g[k.p[1]] += da;
+                g[k.p[2]] += db;
+                g[k.p[0]] -= da + db + dc;
+                if (k.cell >= 0)
+                {
+                    const auto& cp = cellPoints[k.cell];
+                    const vector part(dc / cp.size());
+                    for (label p : cp)
+                        g[p] += part;
+                }
+                else
+                    g[k.p[3]] += dc;
             }
-            // Energy of the corner, one for the ideal shape.
-            const scalar e = (frob * power + lambda * (det * det + 1) / chi) / (3 + 2 * lambda);
-            sum += k.weight * std::pow(e, exponent_);
-            // Rows of the cofactor matrix, the derivative of the determinant.
-            const vector r1 = T.x(), r2 = T.y(), r3 = T.z();
-            const tensor cof(r2 ^ r3, r3 ^ r1, r1 ^ r2);
-            const scalar factor = -2.0 / 3.0 * frob * power / chi * slope + lambda * (2 * det - (det * det + 1) / chi * slope) / chi;
-            const tensor d = k.weight * exponent_ * std::pow(e, exponent_ - 1) / (3 + 2 * lambda) * ((2 * power * T + factor * cof) & inverse.T());
-            const vector da(d.xx(), d.yx(), d.zx()), db(d.xy(), d.yy(), d.zy()), dc(d.xz(), d.yz(), d.zz());
-            g[k.p[1]] += da;
-            g[k.p[2]] += db;
-            g[k.p[0]] -= da + db + dc;
-            if (k.cell >= 0)
-            {
-                const auto& cp = mesh_.cellPoints()[k.cell];
-                for (label p : cp)
-                    g[p] += dc / cp.size();
-            }
-            else
-                g[k.p[3]] += dc;
         }
         syncTools::syncPointList(mesh_, g, plusEqOp<vector>(), vector(Zero));
         reduce(sum, sumOp<scalar>());
@@ -843,36 +955,49 @@ public:
         return sum;
     }
 
-    scalar dot(const vectorField& a, const vectorField& b) const
-    {
-        scalar s = 0;
-        forAll(a, p) if (kind[p] != FIXED && master_[p]) s += a[p] & b[p];
-        return returnReduce(s, sumOp<scalar>());
-    }
-
-    // Limited memory BFGS from x with a fixed eps_. Return the final energy.
+    // Limited memory BFGS from x with a fixed eps_. Return the energy
+    // at the end divided by that at the start.
+    // The vectors hold only the points that move, first those that this rank
+    // owns, so that the sums count each point once.
     scalar minimise(pointField& x, label steps, scalar tolerance)
     {
-        vectorField g(x.size()), trialG(x.size());
-        scalar f = evaluate(x, g);
+        DynamicList<label> ids;
+        forAll(kind, p) if (kind[p] != FIXED && master_[p]) ids.append(p);
+        const label owned = ids.size();
+        forAll(kind, p) if (kind[p] != FIXED && !master_[p]) ids.append(p);
+        const label n = ids.size();
+        auto dot = [&](const vectorField& a, const vectorField& b) {
+            scalar s = 0;
+            for (label i = 0; i < owned; ++i)
+                s += a[i] & b[i];
+            return returnReduce(s, sumOp<scalar>());
+        };
+        vectorField all(x.size()); // gradient at all points
+        scalar f = evaluate(x, all);
+        const scalar before = f;
+        vectorField g(all, ids), d(n);
+        pointField trial(x);
         std::deque<vectorField> s, y;
         std::deque<scalar> rho;
         for (label it = 0; it < steps; ++it)
         {
             // Two loop recursion for the search direction.
-            vectorField d(-g);
+            forAll(d, i) d[i] = -g[i];
             std::vector<scalar> alpha(s.size());
-            for (label i = label(s.size()) - 1; i >= 0; --i)
+            for (label k = label(s.size()) - 1; k >= 0; --k)
             {
-                alpha[i] = rho[i] * dot(s[i], d);
-                d -= alpha[i] * y[i];
+                alpha[k] = rho[k] * dot(s[k], d);
+                forAll(d, i) d[i] -= alpha[k] * y[k][i];
             }
             if (s.size())
                 d *= 1 / (rho.back() * dot(y.back(), y.back()));
-            for (label i = 0; i < label(s.size()); ++i)
-                d += (alpha[i] - rho[i] * dot(y[i], d)) * s[i];
+            for (label k = 0; k < label(s.size()); ++k)
+            {
+                const scalar beta = alpha[k] - rho[k] * dot(y[k], d);
+                forAll(d, i) d[i] += beta * s[k][i];
+            }
             // Constraint directions change after a projection.
-            forAll(d, p) d[p] = allowed(d[p], kind[p], axis[p]);
+            forAll(d, i) d[i] = allowed(d[i], kind[ids[i]], axis[ids[i]]);
             scalar descent = dot(g, d);
             if (descent >= 0)
             {
@@ -885,13 +1010,12 @@ public:
             // No point moves more than a fraction of its local cell size.
             const scalar longest = Foam::sqrt(gMax(magSqr(d)()));
             scalar step = min(scalar(1), 0.3 / max(longest, VSMALL));
-            pointField trial(x.size());
             scalar next = f;
             bool found = false;
             for (label k = 0; k < 12 && !found; ++k, step *= 0.4)
             {
-                forAll(x, p) trial[p] = x[p] + step * scale[p] * d[p];
-                next = evaluate(trial, trialG);
+                forAll(ids, i) trial[ids[i]] = x[ids[i]] + step * scale[ids[i]] * d[i];
+                next = evaluate(trial, all);
                 found = next < f + 1e-4 * step * descent;
                 if (found)
                     break;
@@ -903,15 +1027,22 @@ public:
                 s.clear();
                 y.clear();
                 rho.clear();
-                evaluate(x, g);
+                evaluate(x, all);
                 continue;
             }
-            const vectorField ds(step * d), dy(trialG - g);
+            vectorField ds(n), dy(n);
+            forAll(ids, i)
+            {
+                ds[i] = step * d[i];
+                dy[i] = all[ids[i]] - g[i];
+                g[i] = all[ids[i]];
+                x[ids[i]] = trial[ids[i]];
+            }
             const scalar curvature = dot(ds, dy);
             if (curvature > VSMALL)
             {
-                s.push_back(ds);
-                y.push_back(dy);
+                s.push_back(std::move(ds));
+                y.push_back(std::move(dy));
                 rho.push_back(1 / curvature);
                 if (s.size() > 6)
                 {
@@ -921,13 +1052,11 @@ public:
                 }
             }
             const scalar gain = (f - next) / f;
-            x = trial;
-            g = trialG;
             f = next;
             if (gain < tolerance)
                 break;
         }
-        return f;
+        return f / before;
     }
 
     // Reduce the width towards zero as the smallest volume rises, as in
@@ -1624,11 +1753,10 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
             forAll(core, w) if (core[w] >= 0) opt.kind[w] = FIXED;
         }
         straighten();
-        const scalar before = opt.evaluate(x, g);
-        const scalar energy = opt.minimise(x, batch, 1e-6);
+        const scalar gain = opt.minimise(x, batch, 1e-6);
         if ((i + 1) % 5 == 0)
             Info << "    optimising, step " << (i + 1) * batch << " of " << batches * batch << ": " << opt.inverted << " inverted corners left" << endl;
-        opt.setWidth(energy / before);
+        opt.setWidth(gain);
         if (slide)
         {
             wall.project(x, opt.kind, opt.axis);
@@ -1683,12 +1811,12 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
             {
                 // The wall slides, except at the end of a pass.
                 forAll(core, w) if (core[w] >= 0 && i == 4) local.kind[w] = FIXED;
-                scalar before = local.evaluate(x, g);
                 if (i == 0)
+                {
+                    local.evaluate(x, g);
                     local.startWidth(0.1);
-                before = local.evaluate(x, g);
-                const scalar energy = local.minimise(x, 2 * batch, 1e-5);
-                local.setWidth(energy / before);
+                }
+                local.setWidth(local.minimise(x, 2 * batch, 1e-5));
                 if (i < 4)
                 {
                     pointField moved(x);
