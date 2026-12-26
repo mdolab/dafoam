@@ -47,11 +47,24 @@ class meshStageTiming
 public:
     void startStage()
     {
+        /*
+            Description:
+                Start the clock of a new stage.
+        */
+
         stage_.resetTime();
     }
 
     void finishStage(const char* name) const
     {
+        /*
+            Description:
+                Print the wall time of the stage and of the mesher so far.
+
+            Input:
+                name: name of the stage
+        */
+
         // Report elapsed seconds on the slowest rank, independent of MPI size.
         const double duration = returnReduce(stage_.elapsedTime(), maxOp<double>());
         const double total = returnReduce(total_.elapsedTime(), maxOp<double>());
@@ -61,6 +74,14 @@ public:
 
     double totalTime() const
     {
+        /*
+            Description:
+                Get the wall time since the start of the mesher.
+
+            Output:
+                return: time of the slowest rank [s]
+        */
+
         return returnReduce(total_.elapsedTime(), maxOp<double>());
     }
 };

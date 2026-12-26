@@ -38,7 +38,17 @@ namespace
 {
 scalarField outsideVolumes(const fvMesh& mesh)
 {
-    // Remote cell volumes for coupled faces; physical boundaries have no neighbour.
+    /*
+        Description:
+            Get the volume of the cell on the other side of each boundary face.
+            Only coupled faces have one.
+
+        Input:
+            mesh: the mesh
+
+        Output:
+            return: volume per boundary face; not meaningful on physical boundaries
+    */
 
     scalarField v(mesh.nBoundaryFaces());
     forAll(v, b)
@@ -49,13 +59,33 @@ scalarField outsideVolumes(const fvMesh& mesh)
 
 scalar ratio(scalar a, scalar b)
 {
+    /*
+        Description:
+            Compute the ratio of the larger to the smaller of two values.
+
+        Input:
+            a, b: the values, such as cell volumes
+
+        Output:
+            return: the ratio, at least 1; GREAT if a value is not positive
+    */
+
     return min(a, b) > VSMALL ? max(a, b) / min(a, b) : GREAT;
 }
 
 scalar penalty(scalar excess)
 {
-    // Score of a value that is this many times its limit: 0 at the limit, 1 at twice
-    // the limit. Capped, so that one broken face stays finite.
+    /*
+        Description:
+            Score a bad value: 0 at the limit and 1 at twice the limit. It is
+            capped, so that one broken face stays finite.
+
+        Input:
+            excess: the value divided by its limit
+
+        Output:
+            return: the score
+    */
 
     return std::log2(clamp(excess, scalar(1), scalar(1000)));
 }
@@ -64,6 +94,20 @@ scalar penalty(scalar excess)
 qualityCheck::qualityCheck(const fvMesh& mesh, const qualityLimits& l)
     : limits(l), cells(mesh.nCells(), false)
 {
+    /*
+        Description:
+            Count and score the bad faces of a mesh, with the definitions of
+            checkMesh. See prismQuality.H for the score.
+
+        Input:
+            mesh: the mesh
+            l: limits above which a face is bad
+
+        Output:
+            members: the counts, the score, the worst values and the cells of the
+                bad faces
+    */
+
     const auto master = syncTools::getMasterFaces(mesh);
     const auto remote = outsideVolumes(mesh);
     const auto cosine = polyMeshTools::faceOrthogonality(mesh, mesh.faceAreas(), mesh.cellCentres());
@@ -131,8 +175,18 @@ qualityCheck::qualityCheck(const fvMesh& mesh, const qualityLimits& l)
 
 bool qualityCheck::better(const qualityCheck& other) const
 {
-    // Fewer negative volumes first, then at most two inverted faces or else fewer,
-    // then the lower score, then lower worst values.
+    /*
+        Description:
+            Compare two versions of the mesh: fewer negative volumes first, then
+            at most two inverted faces or else fewer, then the lower score, then
+            lower worst values.
+
+        Input:
+            other: check of the other version
+
+        Output:
+            return: true if this version is better
+    */
 
     if (negative != other.negative)
         return negative < other.negative;
@@ -151,7 +205,15 @@ bool qualityCheck::better(const qualityCheck& other) const
 
 void reportMeshStatistics(const fvMesh& mesh, const char* stage, bool detailed)
 {
-    // Report the final geometry and topology. Full histograms are optional.
+    /*
+        Description:
+            Print the quality and the topology of the mesh.
+
+        Input:
+            mesh: the mesh
+            stage: text for the headings, such as "on final mesh"
+            detailed: true: also print full histograms
+    */
 
     const auto remote = outsideVolumes(mesh);
     // Count each coupled face once, but update the local cell on both ranks.

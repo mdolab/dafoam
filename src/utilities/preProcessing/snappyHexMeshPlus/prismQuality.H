@@ -61,6 +61,14 @@ struct qualityCheck
 
     label bad() const
     {
+        /*
+            Description:
+                Count everything that is bad.
+
+            Output:
+                return: number of bad faces and of cells without a positive volume
+        */
+
         return negative + inverted + angle + skewness + ratio;
     }
     bool better(const qualityCheck& other) const;

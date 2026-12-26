@@ -117,7 +117,18 @@ label sizeCoeffToRefinement(
     const scalar level0Coeff, // ratio of hex cell size v.s. defaultCellSize
     const scalar sizeCoeff)
 {
-    // Convert size (as fraction of defaultCellSize) to refinement level
+    /*
+        Description:
+            Convert a cell size to a refinement level. Both sizes are fractions
+            of defaultCellSize.
+
+        Input:
+            level0Coeff: size of the background cells
+            sizeCoeff: the wanted size
+
+        Output:
+            return: the refinement level
+    */
 
     return round(::log(level0Coeff / sizeCoeff) / ::log(2));
 }
@@ -129,6 +140,22 @@ autoPtr<refinementSurfaces> createRefinementSurfaces(
     const label gapLevelIncrement,
     const scalar level0Coeff)
 {
+    /*
+        Description:
+            Set up the refinement surfaces from foamyHexMeshDict, for the option
+            -surfaceSimplify.
+
+        Input:
+            allGeometry: all surfaces
+            surfacesDict: geometryToConformTo of foamyHexMeshDict
+            shapeControlDict: its shapeControlFunctions, with the cell sizes
+            gapLevelIncrement: extra levels in small gaps
+            level0Coeff: background cell size / defaultCellSize
+
+        Output:
+            return: the refinement surfaces with their levels
+    */
+
     autoPtr<refinementSurfaces> surfacePtr;
 
     // Count number of surfaces.
@@ -404,6 +431,18 @@ void extractSurface(
     const labelHashSet& includePatches,
     const fileName& outFileName)
 {
+    /*
+        Description:
+            Write patches of the mesh as one surface file, for the option
+            -surfaceSimplify.
+
+        Input:
+            mesh: the mesh
+            runTime: the time, for the case folder
+            includePatches: the patches to write
+            outFileName: name of the surface file
+    */
+
     const polyBoundaryMesh& bMesh = mesh.boundaryMesh();
 
     // Collect sizes. Hash on names to handle local-only patches (e.g.
@@ -537,7 +576,19 @@ void extractSurface(
 
 label checkAlignment(const polyMesh& mesh, const scalar tol, Ostream& os)
 {
-    // Check all edges aligned with one of the coordinate axes
+    /*
+        Description:
+            Check that all edges are aligned with one of the coordinate axes.
+
+        Input:
+            mesh: the mesh
+            tol: allowed deviation relative to the edge length
+            os: stream for the message
+
+        Output:
+            return: number of edges that are not aligned
+    */
+
     const faceList& faces = mesh.faces();
     const pointField& points = mesh.points();
 
@@ -585,7 +636,19 @@ scalar getMergeDistance(
     const scalar mergeTol,
     const bool dryRun)
 {
-    // Check writing tolerance before doing any serious work
+    /*
+        Description:
+            Compute the distance below which points are merged. Stop if ASCII
+            files do not have enough digits for it.
+
+        Input:
+            mesh: the mesh
+            mergeTol: distance relative to the size of the mesh
+            dryRun: true: skip the check of the digits
+
+        Output:
+            return: the distance [m]
+    */
 
     const boundBox& meshBb = mesh.bounds();
     scalar mergeDist = mergeTol * meshBb.mag();
@@ -622,12 +685,16 @@ scalar getMergeDistance(
 
 void removeZeroSizedPatches(fvMesh& mesh)
 {
-    // Remove any zero-sized ones. Assumes
-    // - processor patches are already only there if needed
-    // - all other patches are available on all processors
-    // - but coupled ones might still be needed, even if zero-size
-    //   (e.g. processorCyclic)
-    // See also logic in createPatch.
+    /*
+        Description:
+            Remove the patches without faces. Coupled patches stay, since they
+            can still be needed. All ranks must have the same patches, except
+            the processor patches.
+
+        Input:
+            mesh: the mesh to change
+    */
+
     const polyBoundaryMesh& pbm = mesh.boundaryMesh();
 
     labelList oldToNew(pbm.size(), -1);
@@ -690,7 +757,16 @@ void writeMesh(
     const meshRefinement::debugType debugLevel,
     const meshRefinement::writeType writeLevel)
 {
-    // Write mesh and additional information
+    /*
+        Description:
+            Print the size of the mesh and write it.
+
+        Input:
+            msg: text for the log, such as "Snapped mesh"
+            meshRefiner: the mesh and its refinement data
+            debugLevel: extra debug files to write
+            writeLevel: extra mesh data to write
+    */
 
     // Note: don't want to use time().cpuTimeIncrement since layer addition
     // somehow resets timer ...
@@ -734,6 +810,9 @@ static void curvatureBesideSharpEdges(const refinementSurfaces& surfaces, const 
             surfaces: the surfaces with their curvature levels already set
             cosAngle: cosine of the angle of a sharp edge
             level0: edge length of an unrefined cell
+
+        Output:
+            surfaces: the raised levels of these triangles
     */
 
     forAll(surfaces.surfaces(), s)
@@ -798,6 +877,9 @@ static void refineCurvature(meshRefinement& refiner, const refinementParameters&
             refiner: the mesh before the other refinement
             params: the refinement parameters
             decomposer, distributor: used to balance the mesh
+
+        Output:
+            refiner: the refined mesh
     */
 
     const auto& mesh = refiner.mesh();
@@ -867,6 +949,9 @@ static void addFarField(const fvMesh& mesh, dictionary& meshDict)
             box in blockMeshDict end at the symmetry plane, and put the center on that
             plane. The ends of a cylinder are the ends of the box. All other sides must
             be at least one cell outside the radius.
+
+        Output:
+            meshDict: the surface of the far field is added
     */
 
     const dictionary* input = meshDict.findDict("farField");
@@ -949,6 +1034,19 @@ static void addFarField(const fvMesh& mesh, dictionary& meshDict)
 
 int main(int argc, char* argv[])
 {
+    /*
+        Description:
+            Read the background mesh and snappyHexMeshDict, then refine, snap
+            and add the wall layers. The steps are explained at the top of this
+            file.
+
+        Input:
+            argc, argv: command line options; see snappyHexMeshPlus -help
+
+        Output:
+            return: 0 if the mesher reaches its end
+    */
+
     meshStageTiming timing;
     argList::addNote(
         "Refine and snap an existing background mesh and grow prism layers "

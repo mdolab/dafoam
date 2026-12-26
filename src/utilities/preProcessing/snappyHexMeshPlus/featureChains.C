@@ -34,8 +34,19 @@ struct featureLine
 
 void clip(const featureLine& whole, const boundBox& domain, DynamicList<featureLine>& lines, DynamicList<point>& corners)
 {
-    // Keep the parts of a line inside the domain. A new corner marks the place
-    // where the line crosses the boundary.
+    /*
+        Description:
+            Keep the parts of a feature line inside the domain. A new corner
+            marks the place where the line crosses the boundary.
+
+        Input:
+            whole: the line to cut
+            domain: bounding box of the domain
+
+        Output:
+            lines: the parts inside are appended
+            corners: the new corners are appended
+    */
 
     DynamicList<point> path;
     label from = whole.from;
@@ -81,7 +92,19 @@ void clip(const featureLine& whole, const boundBox& domain, DynamicList<featureL
 
 void collectLines(const refinementFeatures& features, const boundBox& domain, DynamicList<featureLine>& lines, DynamicList<point>& corners)
 {
-    // Split feature edges at points where lines meet, end or turn sharply.
+    /*
+        Description:
+            Split the feature edges into lines, at points where they meet, end
+            or turn sharply.
+
+        Input:
+            features: feature edges of all surfaces
+            domain: bounding box of the domain
+
+        Output:
+            lines: the lines inside the domain
+            corners: the end points of the lines
+    */
 
     for (const extendedFeatureEdgeMesh& f : features)
     {
@@ -142,7 +165,17 @@ void collectLines(const refinementFeatures& features, const boundBox& domain, Dy
 
 Tuple2<scalar, scalar> nearest(const featureLine& l, const point& p)
 {
-    // Nearest place on a line: distance, and arc length from its start.
+    /*
+        Description:
+            Find the place on a line that is nearest to a point.
+
+        Input:
+            l: the line
+            p: the point
+
+        Output:
+            return: distance to the line, and arc length of the place from its start
+    */
 
     scalar best = GREAT, at = 0, start = 0;
     for (label i = 1; i < l.x.size(); ++i)
@@ -162,7 +195,18 @@ Tuple2<scalar, scalar> nearest(const featureLine& l, const point& p)
 
 point locate(const featureLine& l, scalar s)
 {
-    // Point at an arc length s of a line. A closed line continues past its end.
+    /*
+        Description:
+            Find the point at an arc length of a line. A closed line continues
+            past its end.
+
+        Input:
+            l: the line
+            s: arc length from its start
+
+        Output:
+            return: the point
+    */
 
     if (s > l.length)
         s = l.from == l.to ? s - l.length : l.length;
@@ -178,7 +222,17 @@ point locate(const featureLine& l, scalar s)
 
 featureLine part(const featureLine& l, scalar from, scalar to)
 {
-    // Part of an open line between two arc lengths.
+    /*
+        Description:
+            Cut a part out of an open line.
+
+        Input:
+            l: the line
+            from, to: arc lengths of the two ends of the part
+
+        Output:
+            return: the part
+    */
 
     featureLine cut(l);
     DynamicList<point> path;
@@ -200,8 +254,18 @@ featureLine part(const featureLine& l, scalar from, scalar to)
 
 Foam::List<Foam::labelList> Foam::facesBeyond(const fvMesh& mesh, const labelList& patches)
 {
-    // Global label of the wall face across each edge of each wall face, or -1. The
-    // faces are in the order of the patches.
+    /*
+        Description:
+            Find the wall face across each edge of each wall face.
+
+        Input:
+            mesh: the mesh
+            patches: the wall patches
+
+        Output:
+            return: global face label per edge, or -1; the faces are in the order of
+                the patches
+    */
 
     const auto ppPtr = meshRefinement::makePatch(mesh, patches);
     const auto& pp = ppPtr();
@@ -219,8 +283,18 @@ Foam::List<Foam::labelList> Foam::facesBeyond(const fvMesh& mesh, const labelLis
 
 bool Foam::separable(const labelList& beyond, label a, label b)
 {
-    // True if a polygon may be cut between its points a and b. Each piece needs
-    // two neighbours besides the other piece to be the base of a prism.
+    /*
+        Description:
+            Check if a polygon may be cut in two. Each piece needs two
+            neighbours besides the other piece to be the base of a prism.
+
+        Input:
+            beyond: face across each edge of the polygon, from facesBeyond
+            a, b: indices of the two points to cut between
+
+        Output:
+            return: true if the cut is possible
+    */
 
     auto varied = [&](label from, label to) {
         for (label i = from; i != to; i = beyond.fcIndex(i))
@@ -233,8 +307,19 @@ bool Foam::separable(const labelList& beyond, label a, label b)
 
 Foam::scalar Foam::smallerPiece(const face& f, label a, label b, const pointField& x)
 {
-    // Area of the smaller piece of a polygon cut between its points a and b,
-    // relative to the whole. It is zero behind a hanging point.
+    /*
+        Description:
+            Compute the relative area of the smaller piece of a polygon cut in
+            two. It is zero behind a hanging point.
+
+        Input:
+            f: the polygon
+            a, b: indices of the two points to cut between, a < b
+            x: mesh points
+
+        Output:
+            return: area of the smaller piece / area of the polygon
+    */
 
     face one(b - a + 1), two(f.size() - (b - a) + 1);
     forAll(one, i) one[i] = f[a + i];
@@ -244,11 +329,26 @@ Foam::scalar Foam::smallerPiece(const face& f, label a, label b, const pointFiel
 
 Foam::featureChains Foam::findFeatureChains(const fvMesh& mesh, const labelList& patches, const refinementFeatures& features, const scalarField& size, const labelList& planes, const pointField& octree, const std::function<boolList(const pointField&, const vectorField&)>& folds, pointField& x)
 {
-    // Inputs are the wall patches, points of the undeformed octree, snapped points
-    // x, the local cell size and the
-    // number of boundary planes at each point. folds tells if the surface folds
-    // at given places of a line with given directions. The points of x that
-    // represent a line are moved onto it.
+    /*
+        Description:
+            Follow every feature line by a connected chain of wall edges and
+            polygon diagonals.
+
+        Input:
+            mesh: the mesh
+            patches: the wall patches
+            features: feature edges of all surfaces
+            size: wall cell size at each point
+            planes: number of boundary planes at each point
+            octree: mesh points before snapping
+            folds: function that tells if the surface folds at places of a line with
+                given directions
+            x: snapped points
+
+        Output:
+            x: the points that represent a line are moved onto it
+            return: the points on the lines, the corners and the polygon cuts needed
+    */
 
     // Wall points within a cell of a line, and the edges and diagonals between.
     boolList isWall(mesh.nPoints(), false);

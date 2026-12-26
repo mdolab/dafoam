@@ -46,8 +46,22 @@ void addThinEdgeCapture(
     dictionary& geometryDict,
     dictionary& refinementRegions)
 {
-    // Add cap surfaces to geometryDict and distance regions to refinementRegions.
-    // level0Size is the edge length of an unrefined background cell.
+    /*
+        Description:
+            Find thin edges, such as blunt trailing edges, and add refinement
+            around them.
+
+        Input:
+            mesh: the background mesh
+            captureDict: thinEdgeCapture section of snappyHexMeshDict
+            level0Size: edge length of a background cell
+            geometryDict: geometry section, with the surfaces to search
+            refinementRegions: refinementRegions section
+
+        Output:
+            geometryDict: surfaces of the thin edges are added
+            refinementRegions: refinement around these surfaces is added
+    */
 
     const scalar featureCos = Foam::cos(Foam::degToRad(captureDict.getOrDefault<scalar>("featureAngle", 45)));
     const scalar capCells = captureDict.getOrDefault<scalar>("capCells", 2);

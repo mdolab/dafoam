@@ -46,8 +46,20 @@ namespace
 {
 bool columnCell(const fvMesh& mesh, label celli, label bottom)
 {
-    // Check that a cell of a column continues from its bottom face: every side face
-    // crosses between the bottom points and the rest at most twice.
+    /*
+        Description:
+            Check that a cell of a column continues from its bottom face: every
+            side face crosses between the bottom points and the rest at most
+            twice.
+
+        Input:
+            mesh: the mesh
+            celli: the cell
+            bottom: its face towards the wall
+
+        Output:
+            return: true if it does
+    */
 
     const face& base = mesh.faces()[bottom];
     for (const label facei : mesh.cells()[celli])
@@ -69,7 +81,19 @@ bool columnCell(const fvMesh& mesh, label celli, label bottom)
 
 label oppositeCap(const fvMesh& mesh, label celli, label bottom)
 {
-    // The single face of a column cell sharing no point with its bottom face, or -1.
+    /*
+        Description:
+            Find the face of a column cell that shares no point with its bottom
+            face.
+
+        Input:
+            mesh: the mesh
+            celli: the cell
+            bottom: its face towards the wall
+
+        Output:
+            return: the face, or -1 if there is not exactly one
+    */
 
     label cap = -1;
     for (const label facei : mesh.cells()[celli])
@@ -89,7 +113,19 @@ label oppositeCap(const fvMesh& mesh, label celli, label bottom)
 
 bool fullWallColumn(const fvMesh& mesh, label wall, const labelList& origin, label n)
 {
-    // Verify that n cells cut from the same seed prism are stacked on a wall face.
+    /*
+        Description:
+            Check that all layers are stacked on a wall face.
+
+        Input:
+            mesh: the mesh
+            wall: the wall face
+            origin: thick prism that each cell was cut from
+            n: number of layers
+
+        Output:
+            return: true if n cells of the same prism are stacked
+    */
 
     label bottom = wall, celli = mesh.faceOwner()[wall];
     const label seed = origin[celli];
@@ -109,7 +145,16 @@ bool fullWallColumn(const fvMesh& mesh, label wall, const labelList& origin, lab
 
 scalarField sortedDistances(const scalarField& local)
 {
-    // Gather once per distribution, including ranks without any local patch faces.
+    /*
+        Description:
+            Collect the values of all ranks and sort them. A rank may have none.
+
+        Input:
+            local: values of this rank
+
+        Output:
+            return: sorted values of all ranks, on every rank
+    */
 
     List<scalarField> gathered(Pstream::nProcs());
     gathered[Pstream::myProcNo()] = local;
@@ -121,8 +166,18 @@ scalarField sortedDistances(const scalarField& local)
 
 void reportFinalMesh(const fvMesh& mesh, const labelUList& walls, const boolList& complete, label target)
 {
-    // Report all selected wall faces once. Coverage is diagnostic only.
-    // Keep face samples and area fractions separate when polygons are split.
+    /*
+        Description:
+            Print the layer coverage, the distance of the first cell centers
+            from the wall and the quality of the final mesh. Split polygons
+            change the face count but not the area, so both are printed.
+
+        Input:
+            mesh: the mesh
+            walls: the wall faces
+            complete: true for each wall face with all layers
+            target: number of layers
+    */
 
     scalarField local(walls.size());
     label full = 0;
@@ -167,8 +222,19 @@ using CutMask = uint64_t;
 
 labelList sectionLoop(const fvMesh& mesh, label c, const boolList& surface)
 {
-    // Order a single closed cross-section using the winding of the side faces.
-    // A disconnected contact cannot be divided by one plane of interfaces.
+    /*
+        Description:
+            Order the edges of a prism between the wall and its top, using the
+            winding of the side faces.
+
+        Input:
+            mesh: the mesh
+            c: the prism
+            surface: true for the wall points
+
+        Output:
+            return: the edges in order; empty if they do not form one closed loop
+    */
 
     Map<label> links;
     for (label fi : mesh.cells()[c])
@@ -209,7 +275,18 @@ labelList sectionLoop(const fvMesh& mesh, label c, const boolList& surface)
 
 scalar stackFactor(label n, scalar ratio)
 {
-    // Sum the geometric series directly to handle ratios near one.
+    /*
+        Description:
+            Compute the height of a stack of layers relative to its first layer.
+            A direct sum also works for ratios near one.
+
+        Input:
+            n: number of layers
+            ratio: growth ratio of the layers
+
+        Output:
+            return: stack height / first height
+    */
 
     scalar factor = 1;
     for (label i = 1; i < n; ++i)
@@ -219,9 +296,24 @@ scalar stackFactor(label n, scalar ratio)
 
 autoPtr<mapPolyMesh> buildColumns(const fvMesh& mesh, const boolList& surface, const labelListList& loops, const List<scalarField>& positions, const List<CutMask>& cuts, label n, autoPtr<fvMesh>& trial)
 {
-    // Build the complete trial in one topology change. Adjacent columns may omit
-    // different interfaces: the shared side uses their union, with extra vertices
-    // on its edges whenever a third column needs them.
+    /*
+        Description:
+            Cut all prisms in one change of the topology. Neighbour prisms may
+            have different cuts: their shared side then gets the cuts of both.
+
+        Input:
+            mesh: the mesh with uncut prisms
+            surface: true for the wall points
+            loops: ordered edges of each prism, from sectionLoop
+            positions: places of the cuts along each edge, 0 at the wall and 1 at
+                the top
+            cuts: bit k is set if the prism has cut k
+            n: number of layers
+
+        Output:
+            trial: the new mesh
+            return: map from the new to the old mesh
+    */
 
     polyTopoChange change(mesh);
     List<CutMask> edgeCuts(mesh.nEdges(), Zero), side(mesh.nFaces(), Zero);
@@ -373,9 +465,22 @@ autoPtr<mapPolyMesh> buildColumns(const fvMesh& mesh, const boolList& surface, c
 
 Foam::autoPtr<Foam::fvMesh> Foam::cutLayers(const fvMesh& seed, const labelList& core, const labelList& patches, label n, scalar first, scalar maxGrowth, labelList& origin)
 {
-    // Cut a seed that covers all given patches into n layers. core holds the
-    // opposite end of the rail at each wall point, or -1. origin returns the cell
-    // of the seed that each new cell comes from.
+    /*
+        Description:
+            Cut every wall prism into the same number of layers.
+
+        Input:
+            seed: the mesh with uncut prisms on all wall faces
+            core: point on top of the prism for each wall point, or -1
+            patches: the wall patches
+            n: number of layers
+            first: height of the first layer [m]
+            maxGrowth: largest growth ratio of the layers
+
+        Output:
+            origin: cell of seed that each new cell comes from
+            return: the mesh with layers
+    */
 
     if (n < 2 || n > 64 || first <= 0 || maxGrowth < 1)
         FatalErrorInFunction << "Expected 2 to 64 layers, a positive first height and a growth ratio of at least 1" << exit(FatalError);
@@ -446,7 +551,17 @@ Foam::autoPtr<Foam::fvMesh> Foam::cutLayers(const fvMesh& seed, const labelList&
 
 void Foam::writeLayers(fvMesh& mesh, const labelList& patches, const labelList& origin, label n, const word& instance)
 {
-    // Report the coverage and the quality of the cut mesh and write it.
+    /*
+        Description:
+            Print the coverage and the quality of the final mesh and write it.
+
+        Input:
+            mesh: the mesh with layers
+            patches: the wall patches
+            origin: uncut prism that each cell comes from
+            n: number of layers
+            instance: folder to write to, such as constant
+    */
 
     // Count complete stacks on the final topology.
     DynamicList<label> walls;
