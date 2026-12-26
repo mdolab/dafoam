@@ -308,9 +308,11 @@ tmp<fvScalarMatrix> DAGEKO::assemble(const dictionary& options, const word& matr
     // Update wall production while preserving perturbed states for the adjoint.
     if (solveTurbState)
     {
-        // The last residual evaluation leaves the wall patches flagged as updated and
-        // manipulated, which would skip the wall values of omega here. Clear the flags first.
-        omega_.correctBoundaryConditions();
+        if (constrainOmegaNearWall_)
+        {
+            // Clear the wall-function flags left by the residual evaluation before the ANKD solve.
+            omega_.correctBoundaryConditions();
+        }
         omega_.boundaryFieldRef().updateCoeffs();
     }
     else

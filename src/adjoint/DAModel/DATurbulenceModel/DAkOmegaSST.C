@@ -763,9 +763,11 @@ void DAkOmegaSST::calcResiduals(const dictionary& options)
 
     if (solveTurbState_)
     {
-        // The last residual evaluation leaves the wall patches flagged as updated and
-        // manipulated, which would skip the wall values of omega here. Clear the flags first.
-        omega_.correctBoundaryConditions();
+        if (constrainOmegaNearWall_)
+        {
+            // Clear the wall-function flags left by the residual evaluation before the ANKD solve.
+            omega_.correctBoundaryConditions();
+        }
         // Update omega and G at the wall
         omega_.boundaryFieldRef().updateCoeffs();
     }
