@@ -36,9 +36,10 @@ namespace Foam
 {
 namespace
 {
-// Remote cell volumes for coupled faces; physical boundaries have no neighbour.
 scalarField outsideVolumes(const fvMesh& mesh)
 {
+    // Remote cell volumes for coupled faces; physical boundaries have no neighbour.
+
     scalarField v(mesh.nBoundaryFaces());
     forAll(v, b)
         v[b] = mesh.cellVolumes()[mesh.faceOwner()[mesh.nInternalFaces() + b]];
@@ -51,10 +52,11 @@ scalar ratio(scalar a, scalar b)
     return min(a, b) > VSMALL ? max(a, b) / min(a, b) : GREAT;
 }
 
-// Score of a value that is this many times its limit: 0 at the limit, 1 at twice
-// the limit. Capped, so that one broken face stays finite.
 scalar penalty(scalar excess)
 {
+    // Score of a value that is this many times its limit: 0 at the limit, 1 at twice
+    // the limit. Capped, so that one broken face stays finite.
+
     return std::log2(clamp(excess, scalar(1), scalar(1000)));
 }
 }
@@ -129,6 +131,9 @@ qualityCheck::qualityCheck(const fvMesh& mesh, const qualityLimits& l)
 
 bool qualityCheck::better(const qualityCheck& other) const
 {
+    // Fewer negative volumes first, then at most two inverted faces or else fewer,
+    // then the lower score, then lower worst values.
+
     if (negative != other.negative)
         return negative < other.negative;
     // The solvers can run with up to two inverted faces, so those only add to the score.
@@ -146,6 +151,8 @@ bool qualityCheck::better(const qualityCheck& other) const
 
 void reportMeshStatistics(const fvMesh& mesh, const char* stage, bool detailed)
 {
+    // Report the final geometry and topology. Full histograms are optional.
+
     const auto remote = outsideVolumes(mesh);
     // Count each coupled face once, but update the local cell on both ranks.
     const auto master = syncTools::getMasterFaces(mesh);

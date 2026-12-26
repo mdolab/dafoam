@@ -35,6 +35,8 @@ Description
     to the input surfaces and grows prism layers that cover the whole wall.
     Set castellatedMesh, snap and addLayers in snappyHexMeshDict, as in
     snappyHexMesh. See wallLayers.H and thinEdgeCapture.H for the new inputs.
+    The far field is the box from blockMesh, or the part of a sphere or cylinder
+    inside that box, set in the optional farField section. See addFarField below.
 
 Mesh generation process
     1. Refine. Same as snappyHexMesh: split the background cells near the
@@ -111,11 +113,12 @@ using namespace Foam;
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
-// Convert size (as fraction of defaultCellSize) to refinement level
 label sizeCoeffToRefinement(
     const scalar level0Coeff, // ratio of hex cell size v.s. defaultCellSize
     const scalar sizeCoeff)
 {
+    // Convert size (as fraction of defaultCellSize) to refinement level
+
     return round(::log(level0Coeff / sizeCoeff) / ::log(2));
 }
 
@@ -577,12 +580,13 @@ label checkAlignment(const polyMesh& mesh, const scalar tol, Ostream& os)
     return nUnaligned;
 }
 
-// Check writing tolerance before doing any serious work
 scalar getMergeDistance(
     const polyMesh& mesh,
     const scalar mergeTol,
     const bool dryRun)
 {
+    // Check writing tolerance before doing any serious work
+
     const boundBox& meshBb = mesh.bounds();
     scalar mergeDist = mergeTol * meshBb.mag();
 
@@ -680,13 +684,14 @@ void removeZeroSizedPatches(fvMesh& mesh)
     }
 }
 
-// Write mesh and additional information
 void writeMesh(
     const string& msg,
     const meshRefinement& meshRefiner,
     const meshRefinement::debugType debugLevel,
     const meshRefinement::writeType writeLevel)
 {
+    // Write mesh and additional information
+
     // Note: don't want to use time().cpuTimeIncrement since layer addition
     // somehow resets timer ...
     cpuTime timer;
@@ -714,22 +719,23 @@ void writeMesh(
 // Split coarse octree transition cells before snapping. The cutter needs eight
 // original anchors. Leave arbitrary polyhedra for the final diagnostic.
 
-/*
-    Description:
-        Set the curvature levels of the surface triangles beside sharp edges.
-        setCurvatureMinLevelFields of OpenFOAM ignores the curvature at a sharp
-        edge and on the triangles next to it. A leading edge then loses its
-        refinement along the last triangles before the wing tip, which can be
-        long. Here the curvature is the angle between neighbour triangles
-        divided by their mean height, so sharp edges do not disturb it.
-
-    Input:
-        surfaces: the surfaces with their curvature levels already set
-        cosAngle: cosine of the angle of a sharp edge
-        level0: edge length of an unrefined cell
-*/
 static void curvatureBesideSharpEdges(const refinementSurfaces& surfaces, const scalar cosAngle, const scalar level0)
 {
+    /*
+        Description:
+            Set the curvature levels of the surface triangles beside sharp edges.
+            setCurvatureMinLevelFields of OpenFOAM ignores the curvature at a sharp
+            edge and on the triangles next to it. A leading edge then loses its
+            refinement along the last triangles before the wing tip, which can be
+            long. Here the curvature is the angle between neighbour triangles
+            divided by their mean height, so sharp edges do not disturb it.
+
+        Input:
+            surfaces: the surfaces with their curvature levels already set
+            cosAngle: cosine of the angle of a sharp edge
+            level0: edge length of an unrefined cell
+    */
+
     forAll(surfaces.surfaces(), s)
     {
         const searchableSurface& geometry = surfaces.geometry()[surfaces.surfaces()[s]];
@@ -778,21 +784,22 @@ static void curvatureBesideSharpEdges(const refinementSurfaces& surfaces, const 
     }
 }
 
-/*
-    Description:
-        Refine to the levels stored on the surface triangles, which include the
-        curvature. Cells whose edges cross the surface and cells with a triangle
-        centre are both refined. The refinement driver does the same, but finds
-        the cells in a tree that does not separate the cells near the wall when
-        the far field is distant, and one core can then search for minutes.
-
-    Input:
-        refiner: the mesh before the other refinement
-        params: the refinement parameters
-        decomposer, distributor: used to balance the mesh
-*/
 static void refineCurvature(meshRefinement& refiner, const refinementParameters& params, decompositionMethod& decomposer, fvMeshDistribute& distributor)
 {
+    /*
+        Description:
+            Refine to the levels stored on the surface triangles, which include the
+            curvature. Cells whose edges cross the surface and cells with a triangle
+            centre are both refined. The refinement driver does the same, but finds
+            the cells in a tree that does not separate the cells near the wall when
+            the far field is distant, and one core can then search for minutes.
+
+        Input:
+            refiner: the mesh before the other refinement
+            params: the refinement parameters
+            decomposer, distributor: used to balance the mesh
+    */
+
     const auto& mesh = refiner.mesh();
     const auto& surfaces = refiner.surfaces();
     for (label pass = 0; pass < 100; ++pass)
@@ -835,6 +842,109 @@ static void refineCurvature(meshRefinement& refiner, const refinementParameters&
         Info << "Curvature refinement " << pass + 1 << ": " << nCells << " cells" << endl;
         messageStream::level = verbosity;
     }
+}
+
+static void addFarField(const fvMesh& mesh, dictionary& meshDict)
+{
+    /*
+        Description:
+            Make a round far field. Without the farField section, the box from
+            blockMesh is the domain. With it, a sphere or cylinder cuts the box, and
+            the parts of the box inside it remain. This adds the exact surface to the
+            geometry and the refinement surfaces, so no STL is needed.
+        Input:
+            mesh: the box from blockMesh
+            meshDict: snappyHexMeshDict. Example:
+                farField
+                {
+                    shape   sphere;      // sphere or cylinder
+                    center  (0 0 0);     // for a cylinder, any point on its axis
+                    radius  100;
+                    axis    x;           // only for cylinders: x, y or z
+                    patch   outer;       // name of the curved patch; default outer
+                }
+            The box decides how much of the shape remains. For half a sphere, make the
+            box in blockMeshDict end at the symmetry plane, and put the center on that
+            plane. The ends of a cylinder are the ends of the box. All other sides must
+            be at least one cell outside the radius.
+    */
+
+    const dictionary* input = meshDict.findDict("farField");
+    if (!input)
+        return;
+    const dictionary& d = *input;
+    const word shape(d.get<word>("shape")), patch(d.getOrDefault<word>("patch", "outer"));
+    const point center(d.get<point>("center"));
+    const scalar radius = d.get<scalar>("radius");
+    const bool cylinder = shape == "cylinder";
+    if (!cylinder && shape != "sphere")
+        FatalIOErrorInFunction(d) << "Unknown shape " << shape << ". Use sphere or cylinder" << exit(FatalIOError);
+    if (radius <= 0)
+        FatalIOErrorInFunction(d) << "radius must be positive" << exit(FatalIOError);
+    if (mesh.boundaryMesh().findPatchID(patch) >= 0)
+        FatalIOErrorInFunction(d) << "The box already has a patch " << patch << ". Choose another name for the curved patch" << exit(FatalIOError);
+    label along = -1; // direction of the cylinder axis
+    if (cylinder)
+    {
+        const word axis(d.get<word>("axis"));
+        along = axis == "x" ? 0 : axis == "y" ? 1
+            : axis == "z"                     ? 2
+                                              : -1;
+        if (along < 0)
+            FatalIOErrorInFunction(d) << "axis must be x, y or z, not " << axis << exit(FatalIOError);
+    }
+
+    // A side of the box passes through the center, or does not touch the shape. A cut
+    // elsewhere would meet the shape at a slant, and snapping would bend that side.
+    const boundBox& box = mesh.bounds();
+    const scalar cell = gMax(cbrt(mesh.V().field()));
+    label cuts = 0;
+    for (label i = 0; i < 3; ++i)
+        for (const scalar gap : {center[i] - box.min()[i], box.max()[i] - center[i]})
+        {
+            if (i == along)
+                continue;
+            if (mag(gap) < 0.01 * cell)
+                ++cuts;
+            else if (gap < radius + cell)
+                FatalIOErrorInFunction(d) << "A side of the box is " << gap << " m from the center in direction "
+                                          << "xyz"[i]
+                                          << ". It must pass through the center, or be at least the radius plus one cell away, "
+                                          << radius + cell << " m" << exit(FatalIOError);
+        }
+
+    // The mesher keeps the side of the surface with this point.
+    point inside;
+    if (meshDict.subDict("castellatedMeshControls").readIfPresent("locationInMesh", inside))
+    {
+        vector r(inside - center);
+        if (cylinder)
+            r[along] = 0;
+        if (mag(r) >= radius)
+            FatalIOErrorInFunction(d) << "locationInMesh " << inside << " is outside the far field" << exit(FatalIOError);
+    }
+
+    dictionary surface;
+    surface.add("radius", radius);
+    if (cylinder)
+    {
+        // Make it longer than the box, so that only its curved side cuts the box.
+        point start(center), end(center);
+        start[along] = box.min()[along] - radius;
+        end[along] = box.max()[along] + radius;
+        surface.add("type", word("searchableCylinder"));
+        surface.add("point1", start);
+        surface.add("point2", end);
+    }
+    else
+    {
+        surface.add("type", word("searchableSphere"));
+        surface.add("centre", center);
+    }
+    meshDict.subDict("geometry").add(patch, surface);
+    meshDict.subDict("castellatedMeshControls").subDict("refinementSurfaces").add(patch, dictionary(IStringStream("level (0 0); patchInfo { type patch; }")()));
+    Info << "Far field: " << shape << " with radius " << radius << " m, patch " << patch << ". " << cuts
+         << " sides of the box pass through its center (0: whole, 1: half, 2: quarter)" << nl << endl;
 }
 
 int main(int argc, char* argv[])
@@ -910,6 +1020,7 @@ int main(int argc, char* argv[])
 #include "setSystemMeshDictionaryIO.H"
     IOdictionary meshDict(dictIO);
     const bool overwrite = args.found("overwrite");
+    addFarField(mesh, meshDict);
 
     // Add refinement around thin blunt edges found on the surfaces.
     if (const dictionary* capture = meshDict.findDict("thinEdgeCapture"))

@@ -82,8 +82,6 @@ SourceFiles
 #include "fvMesh.H"
 #include "dictionary.H"
 
-// Add cap surfaces to geometryDict and distance regions to refinementRegions.
-// level0Size is the edge length of an unrefined background cell.
 void addThinEdgeCapture(
     const Foam::fvMesh& mesh,
     const Foam::dictionary& captureDict,

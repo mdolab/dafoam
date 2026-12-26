@@ -40,12 +40,8 @@ Description
 
 namespace Foam
 {
-// Cut a seed that covers all given patches into n layers. core holds the
-// opposite end of the rail at each wall point, or -1. origin returns the cell
-// of the seed that each new cell comes from.
 autoPtr<fvMesh> cutLayers(const fvMesh& seed, const labelList& core, const labelList& patches, label n, scalar first, scalar maxGrowth, labelList& origin);
 
-// Report the coverage and the quality of the cut mesh and write it.
 void writeLayers(fvMesh& mesh, const labelList& patches, const labelList& origin, label n, const word& instance);
 }
 #endif

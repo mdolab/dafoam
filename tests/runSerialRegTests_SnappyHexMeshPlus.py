@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """
-Mesh a wing with a blunt trailing edge and a symmetry plane on four ranks, and check the prism layers and the quality.
+Mesh a wing with a blunt trailing edge in half a sphere on four ranks, and check the prism layers and the quality.
 Then mesh it again with a strict angle limit, which forces the repair of bad faces, and check that the repair helps.
 
 Run this test from the tests folder, with the DAFoam environment loaded:
@@ -12,7 +12,8 @@ The case is also an example of how to use snappyHexMeshPlus:
     3. Add two sections to it. wallLayers sets the prism layers: give two of firstLayerThickness, growthRatio and
        layers, and the third is calculated. thinEdgeCapture (optional) refines thin edges, such as trailing edges.
        The comments in reg_test_files-main/SnappyHexMeshPlus/system/snappyHexMeshDict explain how to set the options.
-    4. Run the commands listed below, from surfaceFeatureExtract to checkMesh.
+    4. Optional: add a farField section for a round far field. Without it, the box from blockMesh is the domain.
+    5. Run the commands listed below, from surfaceFeatureExtract to checkMesh.
 """
 
 import math
@@ -105,10 +106,12 @@ assert "Thin-edge capture added 1 refinement surfaces" in mesher, mesher
 check_layers(mesher)
 # All wall points lie on the STL. The distance is relative to the cell size.
 assert number(r"Wall points: max distance to surface (\S+)", mesher) < 1e-3, mesher
-# No inverted cells. The fluid fills the domain around the wing.
+# The far field is a sphere with radius 3.3, cut in half by the symmetry plane.
+assert math.isclose(number(r"Overall domain bounding box \((\S+)", check), -3.3, rel_tol=1e-6), check
+# No inverted cells. The fluid fills the half sphere around the wing, less a little that the flat faces cut off.
 assert number(r"Min volume = (\S+)", check) > 0, check
 volume = number(r"Total volume = (\S+)", check)
-assert math.isclose(volume, 8 * 4 * 8 - wing_volume, rel_tol=1e-4), volume
+assert math.isclose(volume, 2 / 3 * math.pi * 3.3**3 - wing_volume, rel_tol=1e-2), volume
 metrics = {
     "cellCount": number(r"^\s*cells:\s+(\d+)", check),
     "wallFaces": number(r"^\s*wing\s+(\d+)", check),

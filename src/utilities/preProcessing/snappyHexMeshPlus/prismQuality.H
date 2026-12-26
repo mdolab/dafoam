@@ -63,12 +63,9 @@ struct qualityCheck
     {
         return negative + inverted + angle + skewness + ratio;
     }
-    // Fewer negative volumes first, then at most two inverted faces or else fewer,
-    // then the lower score, then lower worst values.
     bool better(const qualityCheck& other) const;
 };
 
-// Report the final geometry and topology. Full histograms are optional.
 void reportMeshStatistics(const fvMesh&, const char* stage, bool detailed = false);
 }
 #endif

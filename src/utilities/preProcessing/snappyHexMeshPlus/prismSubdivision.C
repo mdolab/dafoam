@@ -44,10 +44,11 @@ using namespace Foam;
 
 namespace
 {
-// Check that a cell of a column continues from its bottom face: every side face
-// crosses between the bottom points and the rest at most twice.
 bool columnCell(const fvMesh& mesh, label celli, label bottom)
 {
+    // Check that a cell of a column continues from its bottom face: every side face
+    // crosses between the bottom points and the rest at most twice.
+
     const face& base = mesh.faces()[bottom];
     for (const label facei : mesh.cells()[celli])
     {
@@ -66,9 +67,10 @@ bool columnCell(const fvMesh& mesh, label celli, label bottom)
     return true;
 }
 
-// The single face of a column cell sharing no point with its bottom face, or -1.
 label oppositeCap(const fvMesh& mesh, label celli, label bottom)
 {
+    // The single face of a column cell sharing no point with its bottom face, or -1.
+
     label cap = -1;
     for (const label facei : mesh.cells()[celli])
     {
@@ -85,9 +87,10 @@ label oppositeCap(const fvMesh& mesh, label celli, label bottom)
     return cap;
 }
 
-// Verify that n cells cut from the same seed prism are stacked on a wall face.
 bool fullWallColumn(const fvMesh& mesh, label wall, const labelList& origin, label n)
 {
+    // Verify that n cells cut from the same seed prism are stacked on a wall face.
+
     label bottom = wall, celli = mesh.faceOwner()[wall];
     const label seed = origin[celli];
     for (label i = 0; i < n; ++i)
@@ -104,9 +107,10 @@ bool fullWallColumn(const fvMesh& mesh, label wall, const labelList& origin, lab
     return true;
 }
 
-// Gather once per distribution, including ranks without any local patch faces.
 scalarField sortedDistances(const scalarField& local)
 {
+    // Gather once per distribution, including ranks without any local patch faces.
+
     List<scalarField> gathered(Pstream::nProcs());
     gathered[Pstream::myProcNo()] = local;
     Pstream::allGatherList(gathered);
@@ -115,10 +119,11 @@ scalarField sortedDistances(const scalarField& local)
     return all;
 }
 
-// Report all selected wall faces once. Coverage is diagnostic only.
-// Keep face samples and area fractions separate when polygons are split.
 void reportFinalMesh(const fvMesh& mesh, const labelUList& walls, const boolList& complete, label target)
 {
+    // Report all selected wall faces once. Coverage is diagnostic only.
+    // Keep face samples and area fractions separate when polygons are split.
+
     scalarField local(walls.size());
     label full = 0;
     scalar area = 0, coveredArea = 0;
@@ -160,10 +165,11 @@ void reportFinalMesh(const fvMesh& mesh, const labelUList& walls, const boolList
 // The same bit on a shared edge always denotes the same physical point.
 using CutMask = uint64_t;
 
-// Order a single closed cross-section using the winding of the side faces.
-// A disconnected contact cannot be divided by one plane of interfaces.
 labelList sectionLoop(const fvMesh& mesh, label c, const boolList& surface)
 {
+    // Order a single closed cross-section using the winding of the side faces.
+    // A disconnected contact cannot be divided by one plane of interfaces.
+
     Map<label> links;
     for (label fi : mesh.cells()[c])
     {
@@ -201,20 +207,22 @@ labelList sectionLoop(const fvMesh& mesh, label c, const boolList& surface)
     return loop;
 }
 
-// Sum the geometric series directly to handle ratios near one.
 scalar stackFactor(label n, scalar ratio)
 {
+    // Sum the geometric series directly to handle ratios near one.
+
     scalar factor = 1;
     for (label i = 1; i < n; ++i)
         factor = 1 + ratio * factor;
     return factor;
 }
 
-// Build the complete trial in one topology change. Adjacent columns may omit
-// different interfaces: the shared side uses their union, with extra vertices
-// on its edges whenever a third column needs them.
 autoPtr<mapPolyMesh> buildColumns(const fvMesh& mesh, const boolList& surface, const labelListList& loops, const List<scalarField>& positions, const List<CutMask>& cuts, label n, autoPtr<fvMesh>& trial)
 {
+    // Build the complete trial in one topology change. Adjacent columns may omit
+    // different interfaces: the shared side uses their union, with extra vertices
+    // on its edges whenever a third column needs them.
+
     polyTopoChange change(mesh);
     List<CutMask> edgeCuts(mesh.nEdges(), Zero), side(mesh.nFaces(), Zero);
     forAll(cuts, c) if (cuts[c])
@@ -365,6 +373,10 @@ autoPtr<mapPolyMesh> buildColumns(const fvMesh& mesh, const boolList& surface, c
 
 Foam::autoPtr<Foam::fvMesh> Foam::cutLayers(const fvMesh& seed, const labelList& core, const labelList& patches, label n, scalar first, scalar maxGrowth, labelList& origin)
 {
+    // Cut a seed that covers all given patches into n layers. core holds the
+    // opposite end of the rail at each wall point, or -1. origin returns the cell
+    // of the seed that each new cell comes from.
+
     if (n < 2 || n > 64 || first <= 0 || maxGrowth < 1)
         FatalErrorInFunction << "Expected 2 to 64 layers, a positive first height and a growth ratio of at least 1" << exit(FatalError);
     boolList surface(seed.nPoints(), false);
@@ -434,6 +446,8 @@ Foam::autoPtr<Foam::fvMesh> Foam::cutLayers(const fvMesh& seed, const labelList&
 
 void Foam::writeLayers(fvMesh& mesh, const labelList& patches, const labelList& origin, label n, const word& instance)
 {
+    // Report the coverage and the quality of the cut mesh and write it.
+
     // Count complete stacks on the final topology.
     DynamicList<label> walls;
     for (label k : patches)

@@ -56,9 +56,10 @@ struct silence
     }
 };
 
-// Remove the part of a vector that the point may not follow.
 inline vector allowed(const vector& v, char kind, const vector& axis)
 {
+    // Remove the part of a vector that the point may not follow.
+
     if (kind == FREE)
         return v;
     if (kind == PLANE)
@@ -78,6 +79,8 @@ public:
     labelList patches; // wall patches with an STL
     labelList stl; // geometry index per mesh patch, or -1
     labelList surfaces; // geometry indices in use; one STL can have several patches
+    labelList curved; // patches on other snapped surfaces, such as a round far field
+    labelList curvedSurfaces; // geometry indices of these
     labelList owner; // patch that holds each wall point, or -1
     boolList curve; // wall point that follows a feature line
     boolList pinned; // wall point at a corner of a feature line
@@ -89,10 +92,15 @@ public:
     wallSurface(const fvMesh& mesh, const searchableSurfaces& geometry, const refinementFeatures& features)
         : mesh_(mesh), geometry_(geometry), features_(features), stl(mesh.boundaryMesh().size(), -1)
     {
-        forAll(geometry, s) if (isA<triSurfaceMesh>(geometry[s])) for (const word& name : geometry.regionNames()[s])
+        forAll(geometry, s) for (const word& name : geometry.regionNames()[s])
         {
             const label k = mesh.boundaryMesh().findPatchID(name);
-            if (k >= 0)
+            if (k >= 0 && !isA<triSurfaceMesh>(geometry[s]))
+            {
+                curved.append(k);
+                curvedSurfaces.appendUniq(s);
+            }
+            else if (k >= 0)
             {
                 stl[k] = s;
                 patches.append(k);
@@ -101,10 +109,11 @@ public:
         }
     }
 
-    // Collect patch membership, sizes and symmetry planes. The size uses the
-    // octree positions so that snapping does not change it.
     void classify(const pointField& octree)
     {
+        // Collect patch membership, sizes and symmetry planes. The size uses the
+        // octree positions so that snapping does not change it.
+
         const label np = mesh_.nPoints();
         // Extrusion can append processor patches.
         stl.setSize(mesh_.boundaryMesh().size(), -1);
@@ -130,7 +139,7 @@ public:
         // Points on symmetry or far field boundaries stay in that plane. Two
         // differing planes hold the point on the line between them.
         for (label k = 0; k < pbm.nNonProcessor(); ++k)
-            if (stl[k] < 0)
+            if (stl[k] < 0 && !curved.found(k))
             {
                 vectorField normal(np, Zero);
                 for (const face& f : pbm[k])
@@ -147,6 +156,12 @@ public:
                     ++planes[p];
                 }
             }
+        // Points on a curved far field do not move at all.
+        for (label k : curved)
+            for (const face& f : pbm[k])
+                for (label p : f)
+                    planes[p] = 2;
+        syncTools::syncPointList(mesh_, planes, maxEqOp<label>(), label(0));
 
         owner.setSize(np);
         owner = -1;
@@ -170,10 +185,11 @@ public:
         syncTools::syncPointList(mesh_, owner, maxEqOp<label>(), label(-1));
     }
 
-    // Choose the points that follow the feature lines. Move the others off
-    // the lines. Return the polygon cuts needed.
     edgeHashSet chooseLines(const pointField& octree, pointField& x)
     {
+        // Choose the points that follow the feature lines. Move the others off
+        // the lines. Return the polygon cuts needed.
+
         featureChains chains(findFeatureChains(
             mesh_, patches, features_, size, planes, octree, [this](const pointField& p, const vectorField& along) {
                 return folds(p, along);
@@ -185,10 +201,11 @@ public:
         return chains.cuts;
     }
 
-    // Move points that lie on a feature line without following it towards
-    // their neighbours. Return the number of such points.
     label leaveLines(pointField& x) const
     {
+        // Move points that lie on a feature line without following it towards
+        // their neighbours. Return the number of such points.
+
         DynamicList<label> ids;
         forAll(owner, p) if (owner[p] >= 0 && !curve[p]) ids.append(p);
         labelList which;
@@ -235,17 +252,18 @@ public:
         return returnReduce(found, sumOp<label>());
     }
 
-    // The wall closes slots thinner than a cell with polygons that span the
-    // slot, with the surface far below them. A narrow open corner can count as
-    // a slot too; the small bump there keeps the cells better than projecting
-    // the points into the corner. A point with mostly such polygons
-    // around it has only the edges of the slot to rest on, where its polygons
-    // would lose their area. Let it follow its neighbours instead. Points can
-    // slide to such an edge later, so look again after moving them. For this
-    // check all points rest on the surface, or one such point would lift its
-    // neighbours and the bridge would spread.
     void findBridges(const pointField& position)
     {
+        // The wall closes slots thinner than a cell with polygons that span the
+        // slot, with the surface far below them. A narrow open corner can count as
+        // a slot too; the small bump there keeps the cells better than projecting
+        // the points into the corner. A point with mostly such polygons
+        // around it has only the edges of the slot to rest on, where its polygons
+        // would lose their area. Let it follow its neighbours instead. Points can
+        // slide to such an edge later, so look again after moving them. For this
+        // check all points rest on the surface, or one such point would lift its
+        // neighbours and the bridge would spread.
+
         bridge.setSize(mesh_.nPoints(), false);
         pointField x(position);
         const labelList bridges(findIndices(bridge, true));
@@ -298,10 +316,11 @@ public:
         syncTools::syncPointList(mesh_, bridge, orEqOp<bool>(), false);
     }
 
-    // Move the points that close a slot to the mean place of the other points
-    // of their wall polygons. They do not move otherwise.
     void smoothBridges(pointField& x, List<char>& kind) const
     {
+        // Move the points that close a slot to the mean place of the other points
+        // of their wall polygons. They do not move otherwise.
+
         for (label pass = 0; pass < 10; ++pass)
         {
             vectorField sum(mesh_.nPoints(), Zero);
@@ -326,18 +345,20 @@ public:
         }
     }
 
-    // Follow a change of the mesh topology.
     void updateMesh(const labelList& pointMap)
     {
+        // Follow a change of the mesh topology.
+
         curve = boolList(curve, pointMap);
         pinned = boolList(pinned, pointMap);
         if (bridge.size())
             bridge = boolList(bridge, pointMap);
     }
 
-    // Move wall points of x to the surface. Return their motion constraints.
     void project(pointField& x, List<char>& kind, vectorField& axis)
     {
+        // Move wall points of x to the surface. Return their motion constraints.
+
         List<DynamicList<label>> groups(geometry_.size());
         DynamicList<label> lines;
         forAll(owner, p) if (owner[p] >= 0)
@@ -420,9 +441,10 @@ public:
         syncTools::syncPointList(mesh_, x, minMagSqrEqOp<point>(), point::uniform(GREAT));
     }
 
-    // Surface normals at the places nearest to given points.
     vectorField normals(const pointField& x) const
     {
+        // Surface normals at the places nearest to given points.
+
         scalarField d(x.size(), GREAT);
         vectorField n(x.size(), Zero);
         for (label s : surfaces)
@@ -440,11 +462,12 @@ public:
         return n;
     }
 
-    // True where the surface folds across a line, given places on the line
-    // and its directions. The normals are compared close to either side, above
-    // and below the surface, so that a corner of either kind shows.
     boolList folds(const pointField& x, const vectorField& along) const
     {
+        // True where the surface folds across a line, given places on the line
+        // and its directions. The normals are compared close to either side, above
+        // and below the surface, so that a corner of either kind shows.
+
         const scalar beside = 0.03 * gMin(size);
         const vectorField up(normals(x)), side(up ^ along);
         boolList result(x.size(), false);
@@ -456,9 +479,27 @@ public:
         return result;
     }
 
-    // Distance from given points to the surface of a patch, or of all patches.
+    void keepFarField(const pointField& x, pointField& octree) const
+    {
+        // The layers start again from the octree points. Near a curved far field, that
+        // would undo the snapping. So let octree take the snapped positions x of the
+        // points that are closer to the far field than to the wall.
+
+        if (curved.empty())
+            return;
+        const scalarField toWall(distance(x));
+        for (label s : curvedSurfaces)
+        {
+            List<pointIndexHit> hits;
+            geometry_[s].findNearest(x, scalarField(x.size(), GREAT), hits);
+            forAll(x, p) if (hits[p].hit() && mag(hits[p].point() - x[p]) < toWall[p]) octree[p] = x[p];
+        }
+    }
+
     scalarField distance(const pointField& x, label patch = -1) const
     {
+        // Distance from given points to the surface of a patch, or of all patches.
+
         scalarField d(x.size(), GREAT);
         for (label s : surfaces)
             if (patch < 0 || s == stl[patch])
@@ -471,9 +512,10 @@ public:
     }
 };
 
-// Angle between the two triangles on either side of a polygon diagonal.
 scalar foldAngle(const face& f, const pointField& x, label i, label j)
 {
+    // Angle between the two triangles on either side of a polygon diagonal.
+
     auto normal = [&](label a, label b) -> vector {
         vector n(Zero);
         for (label k = f.fcIndex(a); k != b; k = f.fcIndex(k))
@@ -483,13 +525,14 @@ scalar foldAngle(const face& f, const pointField& x, label i, label j)
     return radToDeg(Foam::acos(clamp(normal(i, j) & normal(j, i), scalar(-1), scalar(1))));
 }
 
-// Smallest sine of the polygon corners, negative at a reflex corner. Hanging
-// points, which are flat in the undeformed mesh, do not count. A corner with
-// both edges in a boundary plane counts as flat, since the prism rail lies in
-// the same plane and leaves no volume. A piece of a polygon is compared with
-// the normal of the whole, or a piece that is turned over would look good.
 scalar cornerSine(const face& f, const pointField& x, const pointField& octree, const wallSurface& wall, const vector& whole = vector::zero)
 {
+    // Smallest sine of the polygon corners, negative at a reflex corner. Hanging
+    // points, which are flat in the undeformed mesh, do not count. A corner with
+    // both edges in a boundary plane counts as flat, since the prism rail lies in
+    // the same plane and leaves no volume. A piece of a polygon is compared with
+    // the normal of the whole, or a piece that is turned over would look good.
+
     vector n(normalised(f.areaNormal(x)));
     if ((n & whole) < 0)
         n = -n;
@@ -511,9 +554,10 @@ scalar cornerSine(const face& f, const pointField& x, const pointField& octree, 
     return worst;
 }
 
-// Change the mesh topology and carry the point data along.
 void applyChange(polyTopoChange& change, meshRefinement& refiner, wallSurface& wall, pointField& octree)
 {
+    // Change the mesh topology and carry the point data along.
+
     fvMesh& mesh = refiner.mesh();
     const auto map = change.changeMesh(mesh, false);
     mesh.updateMesh(map());
@@ -523,11 +567,12 @@ void applyChange(polyTopoChange& change, meshRefinement& refiner, wallSurface& w
     refiner.updateMesh(map(), labelList());
 }
 
-// Split wall polygons that fold across a feature line, are badly warped or
-// have a corner flattened by snapping. A fold is cut along the feature line.
-// If diagonals are given, cut only along those.
 label splitWalls(meshRefinement& refiner, wallSurface& wall, pointField& octree, const scalar maxFold, const edgeHashSet* cuts = nullptr)
 {
+    // Split wall polygons that fold across a feature line, are badly warped or
+    // have a corner flattened by snapping. A fold is cut along the feature line.
+    // If diagonals are given, cut only along those.
+
     fvMesh& mesh = refiner.mesh();
     const pointField& x = mesh.points();
     polyTopoChange change(mesh);
@@ -597,11 +642,12 @@ label splitWalls(meshRefinement& refiner, wallSurface& wall, pointField& octree,
     return returnReduce(count, sumOp<label>());
 }
 
-// Give each wall face to the patch of the surface that it lies on. The feature
-// lines now separate the components, but the faces still have the patches of
-// the octree. A point beside a junction would project onto the wrong component.
 void assignPatches(meshRefinement& refiner, wallSurface& wall, pointField& octree, const pointField& x)
 {
+    // Give each wall face to the patch of the surface that it lies on. The feature
+    // lines now separate the components, but the faces still have the patches of
+    // the octree. A point beside a junction would project onto the wrong component.
+
     fvMesh& mesh = refiner.mesh();
     polyTopoChange change(mesh);
     for (label k : wall.patches)
@@ -634,10 +680,11 @@ void assignPatches(meshRefinement& refiner, wallSurface& wall, pointField& octre
     applyChange(change, refiner, wall, octree);
 }
 
-// Extrude every wall face by one cell. Return the wall point of each rail,
-// indexed by the core point below it (-1 elsewhere).
 labelList extrude(meshRefinement& refiner, wallSurface& wall, pointField& octree)
 {
+    // Extrude every wall face by one cell. Return the wall point of each rail,
+    // indexed by the core point below it (-1 elsewhere).
+
     fvMesh& mesh = refiner.mesh();
     const auto ppPtr = meshRefinement::makePatch(mesh, wall.patches);
     const auto& pp = ppPtr();
@@ -710,12 +757,13 @@ class optimiser
         scalar det[width_], energy[width_], gradient[9][width_];
     };
 
-    // Energy of the corners of a batch and its derivative with respect to the
-    // edges. Shape term |T|^2/det^(2/3) and size term (det^2+1)/det, with det
-    // replaced by a positive function chi of width eps_. The compiler needs the
-    // two options to use vector instructions.
     __attribute__((optimize("no-math-errno", "no-trapping-math"))) void compute(batch& b) const
     {
+        // Energy of the corners of a batch and its derivative with respect to the
+        // edges. Shape term |T|^2/det^(2/3) and size term (det^2+1)/det, with det
+        // replaced by a positive function chi of width eps_. The compiler needs the
+        // two options to use vector instructions.
+
         const scalar lambda = 0.1, share = 1 / (3 + 2 * lambda), eps2 = eps_ * eps_;
         const scalar one = square_ ? 0 : 1, two = square_ ? 1 : 0;
         for (label i = 0; i < width_; ++i)
@@ -795,10 +843,11 @@ public:
     {
     }
 
-    // Add a corner. The ideal edges a, b, c may have either orientation, which
-    // is that of a valid cell.
     void add(label p, label a, label b, label c, vector ea, vector eb, const vector& ec, label cell, scalar weight = 1)
     {
+        // Add a corner. The ideal edges a, b, c may have either orientation, which
+        // is that of a valid cell.
+
         scalar det = (ea ^ eb) & ec;
         if (mag(det) < 0.2 * mag(ea) * mag(eb) * mag(ec))
             return;
@@ -820,17 +869,19 @@ public:
         corners_.append(k);
     }
 
-    // Points that are not fixed.
     boolList movable() const
     {
+        // Points that are not fixed.
+
         boolList m(kind.size());
         forAll(m, p) m[p] = kind[p] != FIXED;
         return m;
     }
 
-    // Change the ideal height of the layers at each point by a factor.
     void scaleHeight(const scalarField& factor)
     {
+        // Change the ideal height of the layers at each point by a factor.
+
         for (corner& k : corners_)
             if (k.weight > 1 && k.cell < 0)
             {
@@ -841,11 +892,12 @@ public:
             }
     }
 
-    // An optimiser with only the corners around the given points. The total
-    // energy of the mesh hides small regions, so its minimisation ends before
-    // they are good. Copying all corners first could exceed the memory.
     optimiser focus(boolList region, const label rings) const
     {
+        // An optimiser with only the corners around the given points. The total
+        // energy of the mesh hides small regions, so its minimisation ends before
+        // they are good. Copying all corners first could exceed the memory.
+
         optimiser local(mesh_);
         local.eps_ = eps_;
         local.square_ = true;
@@ -881,9 +933,10 @@ public:
         return local;
     }
 
-    // Energy and its gradient.
     scalar evaluate(const pointField& x, vectorField& g)
     {
+        // Energy and its gradient.
+
         g = Zero;
         scalar sum = 0;
         worst = GREAT;
@@ -955,12 +1008,13 @@ public:
         return sum;
     }
 
-    // Limited memory BFGS from x with a fixed eps_. Return the energy
-    // at the end divided by that at the start.
-    // The vectors hold only the points that move, first those that this rank
-    // owns, so that the sums count each point once.
     scalar minimise(pointField& x, label steps, scalar tolerance)
     {
+        // Limited memory BFGS from x with a fixed eps_. Return the energy
+        // at the end divided by that at the start.
+        // The vectors hold only the points that move, first those that this rank
+        // owns, so that the sums count each point once.
+
         DynamicList<label> ids;
         forAll(kind, p) if (kind[p] != FIXED && master_[p]) ids.append(p);
         const label owned = ids.size();
@@ -1059,26 +1113,29 @@ public:
         return f / before;
     }
 
-    // Reduce the width towards zero as the smallest volume rises, as in
-    // Garanzha et al., Foldover-free maps in 50 lines of code (2021).
     void setWidth(scalar gain)
     {
+        // Reduce the width towards zero as the smallest volume rises, as in
+        // Garanzha et al., Foldover-free maps in 50 lines of code (2021).
+
         const scalar sigma = max(1 - gain, scalar(0.1));
         const scalar chi = 0.5 * (worst + std::sqrt(eps_ * eps_ + worst * worst));
         const scalar mu = (1 - sigma) * chi;
         const scalar next = worst < mu ? 2 * std::sqrt(mu * (mu - worst)) : 0;
         eps_ = max(min(next, 0.6 * eps_), scalar(1e-3));
     }
-    // One bad corner must not set a width that flattens all other cells.
     void startWidth(scalar least = 1e-4)
     {
+        // One bad corner must not set a width that flattens all other cells.
+
         eps_ = max(least, worst > 0 ? scalar(1e-4) : min(scalar(2), std::sqrt(1e-4 + 0.04 * worst * worst)));
     }
 };
 
-// Lower a wall point field until it changes by less than 0.3 per unit length.
 void limitSlope(const fvMesh& mesh, const wallSurface& wall, const pointField& x, scalarField& h)
 {
+    // Lower a wall point field until it changes by less than 0.3 per unit length.
+
     bool changed = true;
     while (returnReduceOr(changed))
     {
@@ -1100,14 +1157,15 @@ void limitSlope(const fvMesh& mesh, const wallSurface& wall, const pointField& x
     }
 }
 
-// Vector from each wall point to the top of its layers. In a concave corner the
-// layers of both sides need the same space, so the corner moves out along both
-// normals, and the points beside it lean away with it. The sideways part is an
-// average of the neighbours that fades over twice the height. Where the wall
-// tapers into a boundary plane, as at a sharp trailing edge on the symmetry
-// plane, the vector of a point in that plane points away from the wall.
 vectorField stackVectors(const fvMesh& mesh, const wallSurface& wall, const pointField& x, const scalarField& height)
 {
+    // Vector from each wall point to the top of its layers. In a concave corner the
+    // layers of both sides need the same space, so the corner moves out along both
+    // normals, and the points beside it lean away with it. The sideways part is an
+    // average of the neighbours that fades over twice the height. Where the wall
+    // tapers into a boundary plane, as at a sharp trailing edge on the symmetry
+    // plane, the vector of a point in that plane points away from the wall.
+
     const label np = mesh.nPoints();
     vectorField normal(np, Zero), away(np, Zero);
     scalarField count(np, Zero);
@@ -1188,11 +1246,12 @@ vectorField stackVectors(const fvMesh& mesh, const wallSurface& wall, const poin
     return push;
 }
 
-// Extend the displacement of the core wall points to the points outside. It
-// passes from row to row as an average and fades to zero at five times its
-// size, so neighbouring cells shrink by about a fifth and do not fold.
 void makeRoom(const fvMesh& mesh, const wallSurface& wall, const labelList& partner, const pointField& x, vectorField& push)
 {
+    // Extend the displacement of the core wall points to the points outside. It
+    // passes from row to row as an average and fades to zero at five times its
+    // size, so neighbouring cells shrink by about a fifth and do not fold.
+
     const label np = mesh.nPoints();
     const scalar reach = 5;
     boolList done(np, false), fixed(np, false);
@@ -1254,13 +1313,14 @@ void makeRoom(const fvMesh& mesh, const wallSurface& wall, const labelList& part
     }
 }
 
-// Read the first height, the growth ratio and the number of layers. Two are
-// enough. The third then follows from the largest wall cell: the last layer is
-// 0.8 times as high, so the step to the cell outside is 1.25. If all three are
-// given, use them as they are. Example: a first height of 0.47 mm, a growth of
-// 1.3 and cells of 25 mm give 16 layers.
 void chooseLayers(const dictionary& dict, const scalar largest, scalar& first, scalar& growth, label& layers)
 {
+    // Read the first height, the growth ratio and the number of layers. Two are
+    // enough. The third then follows from the largest wall cell: the last layer is
+    // 0.8 times as high, so the step to the cell outside is 1.25. If all three are
+    // given, use them as they are. Example: a first height of 0.47 mm, a growth of
+    // 1.3 and cells of 25 mm give 16 layers.
+
     const bool hasFirst = dict.readIfPresent("firstLayerThickness", first);
     const bool hasGrowth = dict.readIfPresent("growthRatio", growth);
     const bool hasLayers = dict.readIfPresent("layers", layers);
@@ -1288,10 +1348,39 @@ void chooseLayers(const dictionary& dict, const scalar largest, scalar& first, s
     if (growth > 1.5 || step > 5)
         Info << "    WARNING: the cells change size fast. Use more layers or a higher first layer." << endl;
 }
+
+void removeWallCells(meshRefinement& refiner, const labelHashSet& cells)
+{
+    // Remove cells that touch a snapped surface. Each face that this exposes gets
+    // the patch of the removed cell behind it, so that the names of the aircraft and
+    // the far field never mix.
+
+    const fvMesh& mesh = refiner.mesh();
+    labelList patch(mesh.nCells(), -1), across;
+    for (label k : refiner.meshedPatches())
+        for (label c : mesh.boundaryMesh()[k].faceCells())
+            patch[c] = k;
+    syncTools::swapBoundaryCellList(mesh, patch, across);
+    removeCells remover(mesh);
+    const labelList removed(cells.sortedToc());
+    const labelList exposed(remover.getExposedFaces(removed));
+    labelList patches(exposed.size());
+    forAll(exposed, i)
+    {
+        const label f = exposed[i], own = mesh.faceOwner()[f];
+        if (cells.found(own))
+            patches[i] = patch[own];
+        else
+            patches[i] = mesh.isInternalFace(f) ? patch[mesh.faceNeighbour()[f]] : across[f - mesh.nInternalFaces()];
+    }
+    refiner.doRemoveCells(removed, exposed, patches, remover);
+}
 }
 
 void Foam::cleanWallTopology(meshRefinement& refiner)
 {
+    // Remove two-sided walls and edges with four wall faces before snapping.
+
     const silence quiet;
     fvMesh& mesh = refiner.mesh();
     // Snappy puts a two-sided wall where the solid is thinner than a cell,
@@ -1353,14 +1442,12 @@ void Foam::cleanWallTopology(meshRefinement& refiner)
         }
         DynamicList<labelPair> open;
         labelHashSet inside;
-        label patch = wallPatches[0];
         forAll(flaps, i)
         {
             if (reached[i])
                 open.append(flaps[i]);
             else
             {
-                patch = pbm.whichPatch(flaps[i].first());
                 inside.insert(mesh.faceOwner()[flaps[i].first()]);
                 inside.insert(mesh.faceOwner()[flaps[i].second()]);
             }
@@ -1370,10 +1457,7 @@ void Foam::cleanWallTopology(meshRefinement& refiner)
             refiner.mergeBaffles(open, Map<label>(0));
             break;
         }
-        removeCells remover(mesh);
-        const labelList removed(inside.sortedToc());
-        const labelList exposed(remover.getExposedFaces(removed));
-        refiner.doRemoveCells(removed, exposed, labelList(exposed.size(), patch), remover);
+        removeWallCells(refiner, inside);
     }
     refiner.dupNonManifoldPoints();
     // Every wall edge needs exactly two wall faces to extrude. At an edge with
@@ -1418,20 +1502,13 @@ void Foam::cleanWallTopology(meshRefinement& refiner)
         if (!open && !returnReduce(pinched, sumOp<label>()))
             break;
         syncTools::syncEdgeList(mesh, highest, maxEqOp<scalar>(), scalar(0));
-        label patch = refiner.meshedPatches()[0];
         forAll(edgeFaces, e) if (edgeFaces[e].size() > 2) for (label f : pp.edgeFaces()[e])
         {
-            const label facei = pp.addressing()[f], c = mesh.faceOwner()[facei];
+            const label c = mesh.faceOwner()[pp.addressing()[f]];
             if (rank(c) == highest[meshEdges[e]])
-            {
                 cells.insert(c);
-                patch = mesh.boundaryMesh().whichPatch(facei);
-            }
         }
-        removeCells remover(mesh);
-        const labelList removed(cells.sortedToc());
-        const labelList exposed(remover.getExposedFaces(removed));
-        refiner.doRemoveCells(removed, exposed, labelList(exposed.size(), patch), remover);
+        removeWallCells(refiner, cells);
         // Separate points where the remaining cells are disconnected.
         refiner.dupNonManifoldPoints();
     }
@@ -1439,6 +1516,8 @@ void Foam::cleanWallTopology(meshRefinement& refiner)
 
 dictionary Foam::freeSnapQuality(const dictionary& quality)
 {
+    // Mesh quality limits that never hold a point back while snapping.
+
     dictionary d(quality);
     for (const word key : {"maxNonOrtho", "maxConcave"})
         d.set(key, 180);
@@ -1453,6 +1532,9 @@ dictionary Foam::freeSnapQuality(const dictionary& quality)
 
 void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geometry, const refinementFeatures& features, const pointField& octreePoints, const dictionary& dict)
 {
+    // Replace the snapped mesh by one with layers on all wall faces and write it.
+    // octreePoints holds the points of the same mesh before snapping.
+
     fvMesh& mesh = refiner.mesh();
     if (octreePoints.size() != mesh.nPoints())
         FatalErrorInFunction << "Snapping changed the mesh topology" << exit(FatalError);
@@ -1498,6 +1580,7 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
         pointField x(mesh.points());
         // Snapping can pull points out of the symmetry plane, so put them back.
         forAll(x, p) if (wall.planes[p]) x[p] -= ((x[p] - octree[p]) & wall.plane[p]) * wall.plane[p];
+        wall.keepFarField(x, octree);
         const edgeHashSet cuts(wall.chooseLines(octree, x));
         split(&cuts);
         {

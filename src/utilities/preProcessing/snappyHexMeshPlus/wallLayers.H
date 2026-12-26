@@ -59,14 +59,10 @@ SourceFiles
 
 namespace Foam
 {
-// Remove two-sided walls and edges with four wall faces before snapping.
 void cleanWallTopology(meshRefinement&);
 
-// Mesh quality limits that never hold a point back while snapping.
 dictionary freeSnapQuality(const dictionary& quality);
 
-// Replace the snapped mesh by one with layers on all wall faces and write it.
-// octree holds the points of the same mesh before snapping.
 void addWallLayers(meshRefinement&, const searchableSurfaces&, const refinementFeatures&, const pointField& octree, const dictionary&);
 }
 #endif

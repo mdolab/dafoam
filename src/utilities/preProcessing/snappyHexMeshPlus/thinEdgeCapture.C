@@ -46,6 +46,9 @@ void addThinEdgeCapture(
     dictionary& geometryDict,
     dictionary& refinementRegions)
 {
+    // Add cap surfaces to geometryDict and distance regions to refinementRegions.
+    // level0Size is the edge length of an unrefined background cell.
+
     const scalar featureCos = Foam::cos(Foam::degToRad(captureDict.getOrDefault<scalar>("featureAngle", 45)));
     const scalar capCells = captureDict.getOrDefault<scalar>("capCells", 2);
     const scalar minAspect = captureDict.getOrDefault<scalar>("minAspectRatio", 50);

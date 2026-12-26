@@ -1,4 +1,4 @@
 Dictionary Key: cellCount
-@value     67332.0000000000000000 0.02 1e-08
+@value     66172.0000000000000000 0.02 1e-08
 Dictionary Key: wallFaces
-@value      4970.0000000000000000 0.02 1e-08
+@value      4982.0000000000000000 0.02 1e-08
