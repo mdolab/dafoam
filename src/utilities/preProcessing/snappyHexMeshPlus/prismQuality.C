@@ -50,6 +50,13 @@ scalar ratio(scalar a, scalar b)
 {
     return min(a, b) > VSMALL ? max(a, b) / min(a, b) : GREAT;
 }
+
+// Score of a value that is this many times its limit: 0 at the limit, 1 at twice
+// the limit. Capped, so that one broken face stays finite.
+scalar penalty(scalar excess)
+{
+    return std::log2(clamp(excess, scalar(1), scalar(1000)));
+}
 }
 
 qualityCheck::qualityCheck(const fvMesh& mesh, const qualityLimits& l)
@@ -59,6 +66,10 @@ qualityCheck::qualityCheck(const fvMesh& mesh, const qualityLimits& l)
     const auto remote = outsideVolumes(mesh);
     const auto cosine = polyMeshTools::faceOrthogonality(mesh, mesh.faceAreas(), mesh.cellCentres());
     const auto skew = polyMeshTools::faceSkewness(mesh, mesh.points(), mesh.faceCentres(), mesh.faceAreas(), mesh.cellCentres());
+    // The floor caps the score of faces at 90 degrees or more.
+    auto cosineOf = [](scalar degrees) {
+        return max(Foam::cos(degToRad(degrees)), scalar(1e-3));
+    };
     scalarField own, nei;
     primitiveMeshTools::facePyramidVolume(mesh, mesh.points(), mesh.cellCentres(), own, nei);
     forAll(mesh.faces(), f)
@@ -74,7 +85,7 @@ qualityCheck::qualityCheck(const fvMesh& mesh, const qualityLimits& l)
             jump = Foam::ratio(volume, internal ? mesh.cellVolumes()[mesh.faceNeighbour()[f]] : remote[f - mesh.nInternalFaces()]);
         }
         // Same limit of the face pyramids as checkMesh.
-        const bool turned = own[f] < -SMALL || (internal && nei[f] < -SMALL) || volume <= 0;
+        const bool turned = own[f] < -SMALL || (internal && nei[f] < -SMALL);
         const bool steep = degrees > limits.angle, skewed = skew()[f] > limits.skewness, uneven = jump > limits.ratio;
         if (turned || steep || skewed || uneven)
         {
@@ -89,22 +100,43 @@ qualityCheck::qualityCheck(const fvMesh& mesh, const qualityLimits& l)
         angle += steep;
         skewness += skewed;
         ratio += uneven;
+        if (turned)
+            score += 4;
+        if (steep)
+            score += penalty(cosineOf(limits.angle) / cosineOf(degrees));
+        if (skewed)
+            score += 2 * penalty(skew()[f] / limits.skewness);
+        if (uneven)
+            score += penalty(jump / limits.ratio);
         maxAngle = max(maxAngle, degrees);
         maxSkewness = max(maxSkewness, skew()[f]);
         maxRatio = max(maxRatio, jump);
     }
-    for (label* n : {&inverted, &angle, &skewness, &ratio})
+    forAll(cells, c)
+    {
+        if (mesh.cellVolumes()[c] <= 0)
+        {
+            cells[c] = true;
+            ++negative;
+        }
+    }
+    for (label* n : {&negative, &inverted, &angle, &skewness, &ratio})
         reduce(*n, sumOp<label>());
+    reduce(score, sumOp<scalar>());
     for (scalar* v : {&maxAngle, &maxSkewness, &maxRatio})
         reduce(*v, maxOp<scalar>());
 }
 
 bool qualityCheck::better(const qualityCheck& other) const
 {
-    if (inverted != other.inverted)
+    if (negative != other.negative)
+        return negative < other.negative;
+    // The solvers can run with up to two inverted faces, so those only add to the score.
+    const label allowed = 2;
+    if (max(inverted, allowed) != max(other.inverted, allowed))
         return inverted < other.inverted;
-    if (bad() != other.bad())
-        return bad() < other.bad();
+    if (score != other.score)
+        return score < other.score;
     // Sum of the worst values relative to their limits.
     auto worst = [](const qualityCheck& q) {
         return q.maxAngle / q.limits.angle + q.maxSkewness / q.limits.skewness + q.maxRatio / q.limits.ratio;

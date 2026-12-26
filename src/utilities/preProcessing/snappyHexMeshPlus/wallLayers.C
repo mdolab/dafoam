@@ -1284,7 +1284,7 @@ void chooseLayers(const dictionary& dict, const scalar largest, scalar& first, s
         return given ? " (given)" : " (calculated)";
     };
     Info << "Layers: first height " << first << " m" << source(hasFirst) << ", growth ratio " << growth << source(hasGrowth) << ", " << layers << " layers" << source(hasLayers)
-         << ". Largest wall cell " << largest << " m, " << step << " times as high as the last layer" << endl;
+         << nl << "    Largest wall cell " << largest << " m, " << step << " times as high as the last layer" << endl;
     if (growth > 1.5 || step > 5)
         Info << "    WARNING: the cells change size fast. Use more layers or a higher first layer." << endl;
 }
@@ -1769,17 +1769,19 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
     // Cut the layers, count the faces that violate the quality targets, and
     // optimise the seed around all of them together. Where optimising is not
     // enough, there is no room for the layers, so the later passes also lower
-    // their height gradually around it, to half at most. The optimiser only
-    // sees the shape of the corners, so the count decides which version stays.
+    // their height gradually around it, down to repairMinThickness. The optimiser only
+    // sees the shape of the corners, so the score decides which version stays.
     forAll(core, w) if (core[w] >= 0) opt.kind[w] = wallKind[w];
     straighten();
     const scalarField wanted(height);
     const label passes = dict.getOrDefault<label>("repairPasses", 3);
+    // Lowest height that the repair may use, relative to the wanted height.
+    const scalar minThickness = dict.getOrDefault<scalar>("repairMinThickness", 0.5);
     qualityLimits limits;
     limits.angle = dict.getOrDefault<scalar>("repairMaxNonOrtho", limits.angle);
     limits.skewness = dict.getOrDefault<scalar>("repairMaxSkewness", limits.skewness);
     limits.ratio = dict.getOrDefault<scalar>("repairMaxVolRatio", limits.ratio);
-    Info << "    repair faces above: non-orthogonality " << limits.angle << ", skewness " << limits.skewness << ", volume ratio " << limits.ratio << endl;
+    Info << "    repair faces above: non-orthogonality " << limits.angle << ", skewness " << limits.skewness << ", volume ratio " << limits.ratio << "; minimum thickness " << minThickness << endl;
     pointField bestX;
     labelList origin;
     autoPtr<qualityCheck> best;
@@ -1800,7 +1802,7 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
             if (pass > 1)
             {
                 scalarField lower(height);
-                forAll(core, w) if (core[w] >= 0 && (bad[w] || bad[core[w]])) lower[w] = max(0.7 * lower[w], 0.5 * wanted[w]);
+                forAll(core, w) if (core[w] >= 0 && (bad[w] || bad[core[w]])) lower[w] = max(0.7 * lower[w], minThickness * wanted[w]);
                 syncTools::syncPointList(mesh, lower, minEqOp<scalar>(), GREAT);
                 limitSlope(mesh, wall, x, lower);
                 scalarField factor(np, 1);
@@ -1848,13 +1850,22 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
         // Do not keep the cut mesh, since two of them may not fit in memory.
         auto quality = autoPtr<qualityCheck>::New(cut()(), limits);
         const bool better = !best || quality().better(best());
+        // Two decimals are enough to compare the versions.
+        auto rounded = [](scalar v) {
+            return std::round(100 * v) / 100;
+        };
+        Info << "    ";
         if (pass)
-            Info << "    after repair " << pass << ": ";
+            Info << "after repair " << pass;
         else
-            Info << "    before repair: ";
-        Info << quality().bad() << " bad faces (inverted " << quality().inverted << ", non-orthogonal " << quality().angle
-             << ", skewed " << quality().skewness << ", volume jump " << quality().ratio << "), max angle " << quality().maxAngle << ", skewness " << quality().maxSkewness
-             << ", volume ratio " << quality().maxRatio << (better ? ", kept" : ", dropped") << ", time " << mesh.time().elapsedClockTime() << " s" << endl;
+            Info << "before repair";
+        Info << ": score " << rounded(quality().score) << (better ? ", kept" : ", dropped") << nl
+             << "        negative volumes    " << quality().negative << nl
+             << "        inverted faces      " << quality().inverted << nl
+             << "        non-orthogonality   " << quality().angle << " bad faces, max " << rounded(quality().maxAngle) << nl
+             << "        skewness            " << quality().skewness << " bad faces, max " << rounded(quality().maxSkewness) << nl
+             << "        volume ratio        " << quality().ratio << " bad faces, max " << rounded(quality().maxRatio) << nl
+             << "        time                " << mesh.time().elapsedClockTime() << " s" << endl;
         if (!pass)
             reportTime("cut and check the first time");
         if (better)

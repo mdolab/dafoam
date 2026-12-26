@@ -51,12 +51,12 @@ Mesh generation process
     4. Grow one thick prism on every wall polygon and optimise the points
        around it until the cells are valid (wallLayers.C). No prism is ever
        removed, so the layers cover the whole wall. Where there is no room,
-       the prisms become lower, to half the height at most.
+       the prisms become lower, down to repairMinThickness (step 5).
 
     5. Cut and repair. Cut every prism into the same number of thin layers
        (prismSubdivision.C) and count the bad faces: inverted, or above
-       repairMaxNonOrtho (default 80 degrees), repairMaxSkewness (default 6)
-       or repairMaxVolRatio (default 100) (prismQuality.C). Then run up to repairPasses iterations (default 3)
+       repairMaxNonOrtho, repairMaxSkewness, or repairMaxVolRatio 
+       (prismQuality.C). Then run up to repairPasses iterations
        to minimise them:
          - go back to the uncut prisms of the best mesh so far,
          - optimise only the points around the bad faces; from iteration 2 on,

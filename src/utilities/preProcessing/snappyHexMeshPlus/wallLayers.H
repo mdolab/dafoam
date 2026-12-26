@@ -39,9 +39,10 @@ Description
         cellRings            6;     // rows of core cells that may move
         iterations           300;   // optimiser steps
         repairPasses         3;     // most times to repair and cut again; 0: none
-        repairMaxNonOrtho    80;    // repair faces above this angle [deg],
-        repairMaxSkewness    6;     // this skewness
+        repairMaxNonOrtho    70;    // repair faces above this angle [deg],
+        repairMaxSkewness    4;     // this skewness
         repairMaxVolRatio    100;   // or this volume ratio of the two cells
+        repairMinThickness   0.5;   // lowest layer thickness in repair / original
     }
 
 SourceFiles
