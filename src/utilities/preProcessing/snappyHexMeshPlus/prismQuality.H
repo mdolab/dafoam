@@ -36,15 +36,21 @@ SourceFiles
 
 namespace Foam
 {
-// Faces that violate the quality targets of the final mesh.
+// Limits above which a face is bad and gets repaired.
+struct qualityLimits
+{
+    scalar angle = 80, skewness = 6, ratio = 100; // non-orthogonality [deg], skewness, volume ratio
+};
+
+// Faces that violate the limits, and inverted faces.
 struct qualityCheck
 {
+    const qualityLimits limits;
     label inverted = 0, angle = 0, skewness = 0, ratio = 0; // number of bad faces
     scalar maxAngle = 0, maxSkewness = 0, maxRatio = 0;
     boolList cells; // cells of the bad faces
 
-    // Targets: 80 degrees non-orthogonality, skewness 4, volume ratio 100.
-    explicit qualityCheck(const fvMesh&);
+    qualityCheck(const fvMesh&, const qualityLimits&);
 
     label bad() const
     {

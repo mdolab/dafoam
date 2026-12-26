@@ -54,9 +54,9 @@ Mesh generation process
        the prisms become lower, to half the height at most.
 
     5. Cut and repair. Cut every prism into the same number of thin layers
-       (prismSubdivision.C) and count the bad faces: inverted, non-orthogonal
-       above 80 degrees, skewness above 4, or volume ratio above 100
-       (prismQuality.C). Then run up to repairPasses iterations (default 3)
+       (prismSubdivision.C) and count the bad faces: inverted, or above
+       repairMaxNonOrtho (default 80 degrees), repairMaxSkewness (default 6)
+       or repairMaxVolRatio (default 100) (prismQuality.C). Then run up to repairPasses iterations (default 3)
        to minimise them:
          - go back to the uncut prisms of the best mesh so far,
          - optimise only the points around the bad faces; from iteration 2 on,

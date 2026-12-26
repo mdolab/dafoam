@@ -20,7 +20,7 @@ Description
     3. Untangle and smooth the cells near the wall. The energy of a cell
        corner grows without bound as its volume vanishes, so cells stay valid.
     4. Cut every seed prism into the same number of layers and count the faces
-       above 80 degrees, skewness 4 or volume ratio 100. Optimise the seed
+       that are inverted or above the repairMax limits. Optimise the seed
        around them again and lower the layers there, to half at most. Repeat
        up to repairPasses times and keep the version with the fewest bad faces.
 
@@ -39,6 +39,9 @@ Description
         cellRings            6;     // rows of core cells that may move
         iterations           300;   // optimiser steps
         repairPasses         3;     // most times to repair and cut again; 0: none
+        repairMaxNonOrtho    80;    // repair faces above this angle [deg],
+        repairMaxSkewness    6;     // this skewness
+        repairMaxVolRatio    100;   // or this volume ratio of the two cells
     }
 
 SourceFiles

@@ -1775,6 +1775,11 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
     straighten();
     const scalarField wanted(height);
     const label passes = dict.getOrDefault<label>("repairPasses", 3);
+    qualityLimits limits;
+    limits.angle = dict.getOrDefault<scalar>("repairMaxNonOrtho", limits.angle);
+    limits.skewness = dict.getOrDefault<scalar>("repairMaxSkewness", limits.skewness);
+    limits.ratio = dict.getOrDefault<scalar>("repairMaxVolRatio", limits.ratio);
+    Info << "    repair faces above: non-orthogonality " << limits.angle << ", skewness " << limits.skewness << ", volume ratio " << limits.ratio << endl;
     pointField bestX;
     labelList origin;
     autoPtr<qualityCheck> best;
@@ -1841,7 +1846,7 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
             }
         }
         // Do not keep the cut mesh, since two of them may not fit in memory.
-        auto quality = autoPtr<qualityCheck>::New(cut()());
+        auto quality = autoPtr<qualityCheck>::New(cut()(), limits);
         const bool better = !best || quality().better(best());
         if (pass)
             Info << "    after repair " << pass << ": ";

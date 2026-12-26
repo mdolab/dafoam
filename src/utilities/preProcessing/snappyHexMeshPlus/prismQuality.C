@@ -52,8 +52,8 @@ scalar ratio(scalar a, scalar b)
 }
 }
 
-qualityCheck::qualityCheck(const fvMesh& mesh)
-    : cells(mesh.nCells(), false)
+qualityCheck::qualityCheck(const fvMesh& mesh, const qualityLimits& l)
+    : limits(l), cells(mesh.nCells(), false)
 {
     const auto master = syncTools::getMasterFaces(mesh);
     const auto remote = outsideVolumes(mesh);
@@ -75,7 +75,7 @@ qualityCheck::qualityCheck(const fvMesh& mesh)
         }
         // Same limit of the face pyramids as checkMesh.
         const bool turned = own[f] < -SMALL || (internal && nei[f] < -SMALL) || volume <= 0;
-        const bool steep = degrees > 80, skewed = skew()[f] > 4, uneven = jump > 100;
+        const bool steep = degrees > limits.angle, skewed = skew()[f] > limits.skewness, uneven = jump > limits.ratio;
         if (turned || steep || skewed || uneven)
         {
             cells[c] = true;
@@ -105,7 +105,11 @@ bool qualityCheck::better(const qualityCheck& other) const
         return inverted < other.inverted;
     if (bad() != other.bad())
         return bad() < other.bad();
-    return maxAngle / 80 + maxSkewness / 4 + maxRatio / 100 < other.maxAngle / 80 + other.maxSkewness / 4 + other.maxRatio / 100;
+    // Sum of the worst values relative to their limits.
+    auto worst = [](const qualityCheck& q) {
+        return q.maxAngle / q.limits.angle + q.maxSkewness / q.limits.skewness + q.maxRatio / q.limits.ratio;
+    };
+    return worst(*this) < worst(other);
 }
 
 void reportMeshStatistics(const fvMesh& mesh, const char* stage, bool detailed)
