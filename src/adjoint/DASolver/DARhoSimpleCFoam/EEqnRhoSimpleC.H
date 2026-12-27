@@ -8,6 +8,11 @@
                : fvc::div(phi, volScalarField("K", 0.5 * magSqr(U))))
         - fvm::laplacian(turbulencePtr_->alphaEff(), he));
 
+    if (allOptions.getLabel("useStressWork"))
+    {
+        EEqn -= rhoSimpleCStressWork(U, rho * turbulencePtr_->nuEff());
+    }
+
     EEqn.relax();
 
     // get the solver performance info such as initial
