@@ -31,29 +31,52 @@ Group
     grpMeshGenerationUtilities
 
 Description
-    DAFoam extension of snappyHexMesh for generating graded prism layers.
-    Run blockMesh with system/blockMeshDict to create the background grid.
-    snappyHexMeshPlus can then refine and snap it to the input surfaces,
-    extrude seed layers on selected wall patches,
-    and subdivide them in the wall-normal direction while preserving the
-    wall faces.
+    DAFoam extension of snappyHexMesh. It refines and snaps a background mesh
+    to the input surfaces and grows prism layers that cover the whole wall.
+    Set castellatedMesh, snap and addLayers in snappyHexMeshDict, as in
+    snappyHexMesh. See wallLayers.H and thinEdgeCapture.H for the new inputs.
+    The far field is the box from blockMesh, or the part of a sphere or cylinder
+    inside that box, set in the optional farField section. See addFarField below.
 
-    In snappyHexMeshDict, use addLayersControls to select patches and set seed
-    thickness. The optional prismSubdivision dictionary sets the final
-    layer count (targetLayers), wall-outward growth ratio (growthRatio),
-    automatic first-layer sizing (optional firstLayerThickness override),
-    and optional topology and wall-distance limits. The utility reports
-    full-stack coverage before writing the subdivided mesh.
+Mesh generation process
+    1. Refine. Same as snappyHexMesh: split the background cells near the
+       surfaces and feature edges, and remove the cells outside the fluid.
+       thinEdgeCapture.C adds refinement at thin edges, such as trailing edges.
+
+    2. Snap. Same as snappyHexMesh, but no point is held back by the quality
+       limits, so the whole wall reaches the surface. Step 4 repairs bad cells.
+
+    3. Fit the wall (featureChains.C, wallLayers.C). Follow every sharp line
+       by a connected chain of wall edges, put all other wall points on the
+       surface, and split warped wall polygons.
+
+    4. Grow one thick prism on every wall polygon and optimise the points
+       around it until the cells are valid (wallLayers.C). No prism is ever
+       removed, so the layers cover the whole wall. Where there is no room,
+       the prisms become lower, down to repairMinThickness (step 5).
+
+    5. Cut and repair. Cut every prism into the same number of thin layers
+       (prismSubdivision.C) and count the bad faces: inverted, or above
+       repairMaxNonOrtho, repairMaxSkewness, or repairMaxVolRatio 
+       (prismQuality.C). Then run up to repairPasses iterations
+       to minimise them:
+         - go back to the uncut prisms of the best mesh so far,
+         - optimise only the points around the bad faces; from iteration 2 on,
+           also lower the prisms there,
+         - cut and count again, and keep the result only if it is better.
+       Stop early if no bad face is left. The best mesh is written; a few bad
+       faces can remain.
 
 \*---------------------------------------------------------------------------*/
 
 #include "argList.H"
-#include "prismSubdivision.H"
-#include "sectorGeometry.H"
-#include "cyclicPolyPatch.H"
+#include "prismQuality.H"
 #include "meshStageTiming.H"
 #include "thinEdgeCapture.H"
-#include "curvatureAlignment.H"
+#include "indexedOctree.H"
+#include "treeDataCell.H"
+#include <functional>
+#include "wallLayers.H"
 #include "Time.H"
 #include "fvMesh.H"
 #include "snappyRefineDriver.H"
@@ -65,10 +88,10 @@ Description
 #include "shellSurfaces.H"
 #include "decompositionMethod.H"
 #include "fvMeshDistribute.H"
+#include "mapDistributePolyMesh.H"
 #include "wallPolyPatch.H"
 #include "refinementParameters.H"
 #include "snapParameters.H"
-#include "layerParameters.H"
 #include "vtkCoordSetWriter.H"
 #include "vtkSurfaceWriter.H"
 #include "faceSet.H"
@@ -90,11 +113,23 @@ using namespace Foam;
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
-// Convert size (as fraction of defaultCellSize) to refinement level
 label sizeCoeffToRefinement(
     const scalar level0Coeff, // ratio of hex cell size v.s. defaultCellSize
     const scalar sizeCoeff)
 {
+    /*
+        Description:
+            Convert a cell size to a refinement level. Both sizes are fractions
+            of defaultCellSize.
+
+        Input:
+            level0Coeff: size of the background cells
+            sizeCoeff: the wanted size
+
+        Output:
+            return: the refinement level
+    */
+
     return round(::log(level0Coeff / sizeCoeff) / ::log(2));
 }
 
@@ -105,6 +140,22 @@ autoPtr<refinementSurfaces> createRefinementSurfaces(
     const label gapLevelIncrement,
     const scalar level0Coeff)
 {
+    /*
+        Description:
+            Set up the refinement surfaces from foamyHexMeshDict, for the option
+            -surfaceSimplify.
+
+        Input:
+            allGeometry: all surfaces
+            surfacesDict: geometryToConformTo of foamyHexMeshDict
+            shapeControlDict: its shapeControlFunctions, with the cell sizes
+            gapLevelIncrement: extra levels in small gaps
+            level0Coeff: background cell size / defaultCellSize
+
+        Output:
+            return: the refinement surfaces with their levels
+    */
+
     autoPtr<refinementSurfaces> surfacePtr;
 
     // Count number of surfaces.
@@ -380,6 +431,18 @@ void extractSurface(
     const labelHashSet& includePatches,
     const fileName& outFileName)
 {
+    /*
+        Description:
+            Write patches of the mesh as one surface file, for the option
+            -surfaceSimplify.
+
+        Input:
+            mesh: the mesh
+            runTime: the time, for the case folder
+            includePatches: the patches to write
+            outFileName: name of the surface file
+    */
+
     const polyBoundaryMesh& bMesh = mesh.boundaryMesh();
 
     // Collect sizes. Hash on names to handle local-only patches (e.g.
@@ -513,7 +576,19 @@ void extractSurface(
 
 label checkAlignment(const polyMesh& mesh, const scalar tol, Ostream& os)
 {
-    // Check all edges aligned with one of the coordinate axes
+    /*
+        Description:
+            Check that all edges are aligned with one of the coordinate axes.
+
+        Input:
+            mesh: the mesh
+            tol: allowed deviation relative to the edge length
+            os: stream for the message
+
+        Output:
+            return: number of edges that are not aligned
+    */
+
     const faceList& faces = mesh.faces();
     const pointField& points = mesh.points();
 
@@ -556,12 +631,25 @@ label checkAlignment(const polyMesh& mesh, const scalar tol, Ostream& os)
     return nUnaligned;
 }
 
-// Check writing tolerance before doing any serious work
 scalar getMergeDistance(
     const polyMesh& mesh,
     const scalar mergeTol,
     const bool dryRun)
 {
+    /*
+        Description:
+            Compute the distance below which points are merged. Stop if ASCII
+            files do not have enough digits for it.
+
+        Input:
+            mesh: the mesh
+            mergeTol: distance relative to the size of the mesh
+            dryRun: true: skip the check of the digits
+
+        Output:
+            return: the distance [m]
+    */
+
     const boundBox& meshBb = mesh.bounds();
     scalar mergeDist = mergeTol * meshBb.mag();
 
@@ -597,12 +685,16 @@ scalar getMergeDistance(
 
 void removeZeroSizedPatches(fvMesh& mesh)
 {
-    // Remove any zero-sized ones. Assumes
-    // - processor patches are already only there if needed
-    // - all other patches are available on all processors
-    // - but coupled ones might still be needed, even if zero-size
-    //   (e.g. processorCyclic)
-    // See also logic in createPatch.
+    /*
+        Description:
+            Remove the patches without faces. Coupled patches stay, since they
+            can still be needed. All ranks must have the same patches, except
+            the processor patches.
+
+        Input:
+            mesh: the mesh to change
+    */
+
     const polyBoundaryMesh& pbm = mesh.boundaryMesh();
 
     labelList oldToNew(pbm.size(), -1);
@@ -659,13 +751,23 @@ void removeZeroSizedPatches(fvMesh& mesh)
     }
 }
 
-// Write mesh and additional information
 void writeMesh(
     const string& msg,
     const meshRefinement& meshRefiner,
     const meshRefinement::debugType debugLevel,
     const meshRefinement::writeType writeLevel)
 {
+    /*
+        Description:
+            Print the size of the mesh and write it.
+
+        Input:
+            msg: text for the log, such as "Snapped mesh"
+            meshRefiner: the mesh and its refinement data
+            debugLevel: extra debug files to write
+            writeLevel: extra mesh data to write
+    */
+
     // Note: don't want to use time().cpuTimeIncrement since layer addition
     // somehow resets timer ...
     cpuTime timer;
@@ -692,59 +794,263 @@ void writeMesh(
 
 // Split coarse octree transition cells before snapping. The cutter needs eight
 // original anchors. Leave arbitrary polyhedra for the final diagnostic.
-static void refineComplexCells(meshRefinement& refiner, label faceLimit, label cellBudget)
+
+static void curvatureBesideSharpEdges(const refinementSurfaces& surfaces, const scalar cosAngle, const scalar level0)
 {
-    if (faceLimit == labelMax || faceLimit < 6)
-        return;
-    const auto& mesh = refiner.mesh();
-    const auto& cutter = refiner.meshCutter();
-    const label finest = gMax(cutter.cellLevel());
-    // Never refine past the existing finest level or the configured cell budget.
-    for (label pass = 0; pass < finest; ++pass)
+    /*
+        Description:
+            Set the curvature levels of the surface triangles beside sharp edges.
+            setCurvatureMinLevelFields of OpenFOAM ignores the curvature at a sharp
+            edge and on the triangles next to it. A leading edge then loses its
+            refinement along the last triangles before the wing tip, which can be
+            long. Here the curvature is the angle between neighbour triangles
+            divided by their mean height, so sharp edges do not disturb it.
+
+        Input:
+            surfaces: the surfaces with their curvature levels already set
+            cosAngle: cosine of the angle of a sharp edge
+            level0: edge length of an unrefined cell
+
+        Output:
+            surfaces: the raised levels of these triangles
+    */
+
+    forAll(surfaces.surfaces(), s)
     {
-        DynamicList<label> marked;
-        forAll(mesh.cells(), c)
+        const searchableSurface& geometry = surfaces.geometry()[surfaces.surfaces()[s]];
+        const auto* tri = isA<triSurface>(geometry);
+        const auto& control = surfaces.extendedCurvatureLevel()[surfaces.globalRegion(s, 0)];
+        if (!tri || control[0] <= 0)
+            continue;
+        const vectorField& normals = tri->faceNormals();
+        auto cosine = [&](const labelList& f) {
+            return clamp(normals[f[0]] & normals[f[1]], scalar(-1), scalar(1));
+        };
+        // The points of all triangles that touch a sharp edge.
+        boolList sharp(tri->nPoints(), false), beside(tri->nPoints(), false);
+        forAll(tri->edges(), e) if (tri->edgeFaces()[e].size() == 2 && cosine(tri->edgeFaces()[e]) < cosAngle) for (label i = 0; i < 2; ++i) sharp[tri->edges()[e][i]] = true;
+        for (const labelledTri& f : tri->localFaces())
+            if (sharp[f[0]] || sharp[f[1]] || sharp[f[2]])
+                for (label p : f)
+                    beside[p] = true;
+        scalarField curvature(tri->size(), Zero);
+        forAll(tri->edges(), e)
         {
-            const label level = cutter.cellLevel()[c];
-            if (mesh.cells()[c].size() <= faceLimit || level >= finest)
+            const labelList& f = tri->edgeFaces()[e];
+            if (f.size() != 2 || cosine(f) < cosAngle)
                 continue;
-            label anchors = 0;
-            for (const label p : mesh.cellPoints()[c])
-                anchors += cutter.pointLevel()[p] <= level;
-            if (anchors != 8)
-                continue;
-            // Snappy may already have merged boundary faces. Only original
-            // hex sides (four anchors) and quarter sides (one) can be split.
-            bool regular = true;
-            label quarters = 0, sides = 0;
-            for (const label f : mesh.cells()[c])
-            {
-                label corners = 0;
-                for (const label p : mesh.faces()[f])
-                    corners += cutter.pointLevel()[p] <= level;
-                quarters += corners == 1;
-                sides += corners == 4;
-                regular &= corners == 1 || corners == 4;
-            }
-            if (regular && quarters + 4 * sides == 24)
-                marked.append(c);
+            const scalar height = ((*tri)[f[0]].mag(tri->points()) + (*tri)[f[1]].mag(tri->points())) / tri->edges()[e].mag(tri->localPoints());
+            for (label i : f)
+                curvature[i] = max(curvature[i], Foam::acos(cosine(f)) / max(height, VSMALL));
         }
-        if (!returnReduce(marked.size(), sumOp<label>()))
-            break;
-        const auto selected = cutter.consistentRefinement(marked, false);
-        const label total = returnReduce(selected.size(), sumOp<label>());
-        if (!total || total > (cellBudget - returnReduce(mesh.nCells(), sumOp<label>())) / 7)
-            break;
-        refiner.refine(selected);
+        // Raise the levels that OpenFOAM stored on these triangles.
+        pointField centres;
+        scalarField radiusSqr;
+        geometry.boundingSpheres(centres, radiusSqr);
+        List<pointIndexHit> hits;
+        geometry.findNearest(centres, radiusSqr, hits);
+        labelList level;
+        geometry.getField(hits, level);
+        forAll(level, i)
+        {
+            const labelledTri& f = tri->localFaces()[i];
+            if (curvature[i] <= 0 || !(beside[f[0]] || beside[f[1]] || beside[f[2]]))
+                continue;
+            const label wanted = min(control[2], label(round(std::log2(control[0] * level0 * curvature[i]))));
+            level[i] = max(level[i], wanted);
+        }
+        const_cast<searchableSurface&>(geometry).setField(level);
     }
+}
+
+static void refineCurvature(meshRefinement& refiner, const refinementParameters& params, decompositionMethod& decomposer, fvMeshDistribute& distributor)
+{
+    /*
+        Description:
+            Refine to the levels stored on the surface triangles, which include the
+            curvature. Cells whose edges cross the surface and cells with a triangle
+            centre are both refined. The refinement driver does the same, but finds
+            the cells in a tree that does not separate the cells near the wall when
+            the far field is distant, and one core can then search for minutes.
+
+        Input:
+            refiner: the mesh before the other refinement
+            params: the refinement parameters
+            decomposer, distributor: used to balance the mesh
+
+        Output:
+            refiner: the refined mesh
+    */
+
+    const auto& mesh = refiner.mesh();
+    const auto& surfaces = refiner.surfaces();
+    for (label pass = 0; pass < 100; ++pass)
+    {
+        // Cells whose edges cross the surface.
+        const labelList crossed(refiner.refineCandidates(params.locationsInMesh(), params.curvature(), params.planarAngle(), false, false, false, true, true, false, false, false, false, params.maxGlobalCells(), params.maxLocalCells()));
+        bitSet marked(mesh.nCells(), crossed);
+        // Cells with a triangle centre. Up to 27 cells touch a small box, so
+        // with 50 cells per box the tree only splits where the cells are small.
+        (void)mesh.tetBasePtIs();
+        treeBoundBox box(mesh.points());
+        box.grow(1e-4 * box.mag());
+        const indexedOctree<treeDataCell> tree(treeDataCell(false, mesh, polyMesh::CELL_TETS), box, 30, 50, 20.0);
+        for (label s : surfaces.surfaces())
+        {
+            const searchableSurface& surface = surfaces.geometry()[s];
+            pointField centres;
+            scalarField radiusSqr;
+            surface.boundingSpheres(centres, radiusSqr);
+            List<pointIndexHit> hits;
+            surface.findNearest(centres, radiusSqr, hits);
+            labelList level;
+            surface.getField(hits, level);
+            forAll(level, i)
+            {
+                const label c = box.contains(centres[i]) ? tree.findInside(centres[i]) : -1;
+                if (c >= 0 && refiner.meshCutter().cellLevel()[c] < level[i])
+                    marked.set(c);
+            }
+        }
+        const labelList selected(refiner.meshCutter().consistentRefinement(marked.toc(), true));
+        if (!returnReduceOr(selected.size()))
+            break;
+        refiner.refineAndBalance("curvature refinement", decomposer, distributor, selected, params.maxLoadUnbalance(), params.maxCellUnbalance());
+
+        // The caller silences the output, so switch it on to show the progress.
+        const label nCells = mesh.globalData().nTotalCells();
+        const int verbosity = messageStream::level;
+        messageStream::level = 2;
+        Info << "Curvature refinement " << pass + 1 << ": " << nCells << " cells" << endl;
+        messageStream::level = verbosity;
+    }
+}
+
+static void addFarField(const fvMesh& mesh, dictionary& meshDict)
+{
+    /*
+        Description:
+            Make a round far field. Without the farField section, the box from
+            blockMesh is the domain. With it, a sphere or cylinder cuts the box, and
+            the parts of the box inside it remain. This adds the exact surface to the
+            geometry and the refinement surfaces, so no STL is needed.
+        Input:
+            mesh: the box from blockMesh
+            meshDict: snappyHexMeshDict. Example:
+                farField
+                {
+                    shape   sphere;      // sphere or cylinder
+                    center  (0 0 0);     // for a cylinder, any point on its axis
+                    radius  100;
+                    axis    x;           // only for cylinders: x, y or z
+                    patch   outer;       // name of the curved patch; default outer
+                }
+            The box decides how much of the shape remains. For half a sphere, make the
+            box in blockMeshDict end at the symmetry plane, and put the center on that
+            plane. The ends of a cylinder are the ends of the box. All other sides must
+            be at least one cell outside the radius.
+
+        Output:
+            meshDict: the surface of the far field is added
+    */
+
+    const dictionary* input = meshDict.findDict("farField");
+    if (!input)
+        return;
+    const dictionary& d = *input;
+    const word shape(d.get<word>("shape")), patch(d.getOrDefault<word>("patch", "outer"));
+    const point center(d.get<point>("center"));
+    const scalar radius = d.get<scalar>("radius");
+    const bool cylinder = shape == "cylinder";
+    if (!cylinder && shape != "sphere")
+        FatalIOErrorInFunction(d) << "Unknown shape " << shape << ". Use sphere or cylinder" << exit(FatalIOError);
+    if (radius <= 0)
+        FatalIOErrorInFunction(d) << "radius must be positive" << exit(FatalIOError);
+    if (mesh.boundaryMesh().findPatchID(patch) >= 0)
+        FatalIOErrorInFunction(d) << "The box already has a patch " << patch << ". Choose another name for the curved patch" << exit(FatalIOError);
+    label along = -1; // direction of the cylinder axis
+    if (cylinder)
+    {
+        const word axis(d.get<word>("axis"));
+        along = axis == "x" ? 0 : axis == "y" ? 1
+            : axis == "z"                     ? 2
+                                              : -1;
+        if (along < 0)
+            FatalIOErrorInFunction(d) << "axis must be x, y or z, not " << axis << exit(FatalIOError);
+    }
+
+    // A side of the box passes through the center, or does not touch the shape. A cut
+    // elsewhere would meet the shape at a slant, and snapping would bend that side.
+    const boundBox& box = mesh.bounds();
+    const scalar cell = gMax(cbrt(mesh.V().field()));
+    label cuts = 0;
+    for (label i = 0; i < 3; ++i)
+        for (const scalar gap : {center[i] - box.min()[i], box.max()[i] - center[i]})
+        {
+            if (i == along)
+                continue;
+            if (mag(gap) < 0.01 * cell)
+                ++cuts;
+            else if (gap < radius + cell)
+                FatalIOErrorInFunction(d) << "A side of the box is " << gap << " m from the center in direction "
+                                          << "xyz"[i]
+                                          << ". It must pass through the center, or be at least the radius plus one cell away, "
+                                          << radius + cell << " m" << exit(FatalIOError);
+        }
+
+    // The mesher keeps the side of the surface with this point.
+    point inside;
+    if (meshDict.subDict("castellatedMeshControls").readIfPresent("locationInMesh", inside))
+    {
+        vector r(inside - center);
+        if (cylinder)
+            r[along] = 0;
+        if (mag(r) >= radius)
+            FatalIOErrorInFunction(d) << "locationInMesh " << inside << " is outside the far field" << exit(FatalIOError);
+    }
+
+    dictionary surface;
+    surface.add("radius", radius);
+    if (cylinder)
+    {
+        // Make it longer than the box, so that only its curved side cuts the box.
+        point start(center), end(center);
+        start[along] = box.min()[along] - radius;
+        end[along] = box.max()[along] + radius;
+        surface.add("type", word("searchableCylinder"));
+        surface.add("point1", start);
+        surface.add("point2", end);
+    }
+    else
+    {
+        surface.add("type", word("searchableSphere"));
+        surface.add("centre", center);
+    }
+    meshDict.subDict("geometry").add(patch, surface);
+    meshDict.subDict("castellatedMeshControls").subDict("refinementSurfaces").add(patch, dictionary(IStringStream("level (0 0); patchInfo { type patch; }")()));
+    Info << "Far field: " << shape << " with radius " << radius << " m, patch " << patch << ". " << cuts
+         << " sides of the box pass through its center (0: whole, 1: half, 2: quarter)" << nl << endl;
 }
 
 int main(int argc, char* argv[])
 {
+    /*
+        Description:
+            Read the background mesh and snappyHexMeshDict, then refine, snap
+            and add the wall layers. The steps are explained at the top of this
+            file.
+
+        Input:
+            argc, argv: command line options; see snappyHexMeshPlus -help
+
+        Output:
+            return: 0 if the mesher reaches its end
+    */
+
     meshStageTiming timing;
     argList::addNote(
-        "Refine and snap an existing background mesh. prismSubdivision "
-        "can subdivide extruded seed layers into graded wall-normal prisms.");
+        "Refine and snap an existing background mesh and grow prism layers "
+        "on the whole wall.");
 
 #include "addRegionOption.H"
 #include "addOverwriteOption.H"
@@ -769,7 +1075,6 @@ int main(int argc, char* argv[])
     argList::addOption("dict", "file", "Alternative snappyHexMeshDict");
 
     argList::addBoolOption("meshStatsOnly", "Report whole-mesh volume ratios and faces per cell without remeshing");
-    argList::addBoolOption("prepareGeometry", "Generate far-field STL and prepare configured cyclic cube before decomposition");
     argList::noFunctionObjects(); // Never use function objects
 
 #include "setRootCase.H"
@@ -786,12 +1091,12 @@ int main(int argc, char* argv[])
     }
 
     const word regionName(args.getOrDefault<word>("region", polyMesh::defaultRegion));
-    sectorFvMesh mesh(IOobject(regionName, runTime.timeName(), runTime, IOobject::MUST_READ), false);
+    fvMesh mesh(IOobject(regionName, runTime.timeName(), runTime, IOobject::MUST_READ), false);
     mesh.init(true);
     Info << "Read mesh in = "
          << runTime.cpuTimeIncrement() << " s" << endl;
 
-    // Inspect an existing mesh before any geometry generation or refinement.
+    // Inspect an existing mesh before any refinement.
     if (args.found("meshStatsOnly"))
     {
         reportMeshStatistics(mesh, "on existing mesh", true);
@@ -812,40 +1117,8 @@ int main(int argc, char* argv[])
     const word dictName("snappyHexMeshDict");
 #include "setSystemMeshDictionaryIO.H"
     IOdictionary meshDict(dictIO);
-    writeFarField(mesh, meshDict);
-    const dictionary* sector = meshDict.findDict("cyclicSector");
-    if (args.found("prepareGeometry"))
-    {
-        if (sector)
-            prepareCyclicSector(mesh, *sector);
-        return 0;
-    }
-    if (sector)
-    {
-        const wordList names(sector->get<wordList>("patches"));
-        if (names.size() != 2 || names[0] == names[1])
-            FatalIOErrorInFunction(*sector) << "Expected two distinct cyclic patch names" << exit(FatalIOError);
-        forAll(names, side)
-        {
-            const label id = mesh.boundaryMesh().findPatchID(names[side]);
-            const auto* patch = id < 0 ? nullptr : isA<cyclicPolyPatch>(mesh.boundaryMesh()[id]);
-            if (!patch || patch->neighbPatchName() != names[1 - side])
-                FatalIOErrorInFunction(*sector) << "Run -prepareGeometry on the cube before decomposition" << exit(FatalIOError);
-        }
-    }
-    DynamicList<word> backgroundPatches;
-    if (sector || meshDict.found("farField"))
-    {
-        // A closed STL must remove all original physical cube faces.
-        for (label i = 0; i < mesh.boundaryMesh().nNonProcessor(); ++i)
-            if (!mesh.boundaryMesh()[i].coupled())
-                backgroundPatches.append(mesh.boundaryMesh()[i].name());
-    }
-    mesh.setSector(sector);
-    const dictionary* subdivision = meshDict.findDict("prismSubdivision");
-    const bool overwrite = args.found("overwrite") || subdivision;
-    if (subdivision && !meshDict.get<bool>("addLayers"))
-        FatalIOErrorInFunction(meshDict) << "prismSubdivision requires addLayers true" << exit(FatalIOError);
+    const bool overwrite = args.found("overwrite");
+    addFarField(mesh, meshDict);
 
     // Add refinement around thin blunt edges found on the surfaces.
     if (const dictionary* capture = meshDict.findDict("thinEdgeCapture"))
@@ -877,19 +1150,9 @@ int main(int argc, char* argv[])
     const dictionary& motionDict =
         meshRefinement::subDict(meshDict, "meshQualityControls", dryRun);
 
-    // Each later stage inherits the preceding quality controls and overrides only differences.
-    dictionary layerQuality(motionDict);
-    layerQuality.merge(meshDict.subOrEmptyDict("layerQualityControls"));
-
-    const prismLimits limits = subdivision ? prismLimits(*subdivision) : prismLimits();
-
     // snap-to-surface parameters
     const dictionary& snapDict =
         meshRefinement::subDict(meshDict, "snapControls", dryRun);
-
-    // layer addition parameters
-    const dictionary& layerDict =
-        meshRefinement::subDict(meshDict, "addLayersControls", dryRun);
 
     // absolute merge distance
     const scalar mergeDist = getMergeDistance(
@@ -900,9 +1163,7 @@ int main(int argc, char* argv[])
             dryRun),
         dryRun);
 
-    // Processor-cyclic patches cache their reference patch index. Prune empty
-    // patches after reconstruction, when no processor addressing remains.
-    const bool keepPatches((sector && Pstream::parRun()) || meshDict.getOrDefault("keepPatches", false));
+    const bool keepPatches(meshDict.getOrDefault("keepPatches", false));
 
     // Writer for writing lines
     autoPtr<coordSetWriter> setFormatter;
@@ -1091,13 +1352,20 @@ int main(int argc, char* argv[])
     }
     else
     {
+        // refineCurvature does the curvature refinement, so
+        // hide the curvature levels from the slower search of the driver.
+        dictionary surfacesDict(meshRefinement::subDict(refineDict, "refinementSurfaces", dryRun));
+        std::function<void(dictionary&)> hideCurvature = [&](dictionary& d) {
+            d.remove("curvatureLevel");
+            for (entry& e : d)
+                if (e.isDict())
+                    hideCurvature(e.dict());
+        };
+        hideCurvature(surfacesDict);
         surfacesPtr.reset(
             new refinementSurfaces(
                 allGeometry,
-                meshRefinement::subDict(
-                    refineDict,
-                    "refinementSurfaces",
-                    dryRun),
+                surfacesDict,
                 refineDict.getOrDefault("gapLevelIncrement", 0),
                 dryRun));
 
@@ -1329,9 +1597,16 @@ int main(int argc, char* argv[])
 
     Info << "Setting refinement level of surface to be consistent"
          << " with curvature." << endl;
-    surfaces.setCurvatureMinLevelFields(
-        refineParams.curvature(),
-        meshRefiner.meshCutter().level0EdgeLength());
+    if (surfaceSimplify)
+        surfaces.setCurvatureMinLevelFields(
+            refineParams.curvature(),
+            meshRefiner.meshCutter().level0EdgeLength());
+    else
+    {
+        refinementSurfaces curved(allGeometry, refineDict.subDict("refinementSurfaces"), 0, dryRun);
+        curved.setCurvatureMinLevelFields(refineParams.curvature(), meshRefiner.meshCutter().level0EdgeLength());
+        curvatureBesideSharpEdges(curved, refineParams.curvature(), meshRefiner.meshCutter().level0EdgeLength());
+    }
     Info << "Checked curvature refinement in = "
          << mesh.time().cpuTimeIncrement() << " s" << nl << endl;
 
@@ -1709,6 +1984,11 @@ int main(int argc, char* argv[])
             const_cast<Time&>(mesh.time())++;
         }
 
+        // The driver prints a block for every iteration. Print only the summary.
+        const int verbosity = messageStream::level;
+        messageStream::level = 0;
+        if (!dryRun)
+            refineCurvature(meshRefiner, refineParams, decomposer, distributor);
         refineDriver.doRefine(
             refineDict,
             refineParams,
@@ -1716,21 +1996,10 @@ int main(int argc, char* argv[])
             refineParams.handleSnapProblems(),
             mergeType,
             motionDict);
+        messageStream::level = verbosity;
 
-        if (!dryRun && subdivision)
-            refineComplexCells(meshRefiner, limits.faces, refineDict.get<label>("maxGlobalCells"));
-
-        for (const word& name : backgroundPatches)
-        {
-            const label id = mesh.boundaryMesh().findPatchID(name);
-            const label faces = returnReduce(id < 0 ? label(0) : mesh.boundaryMesh()[id].size(), sumOp<label>());
-            if (faces)
-                FatalIOErrorInFunction(meshDict) << faces << " faces of cube patch " << name
-                                                 << " survived far-field clipping. Enclose the STL in the cube and place locationInMesh"
-                                                 << " at least one background cell inside the fluid." << exit(FatalIOError);
-        }
         // Remove zero sized patches originating from faceZones
-        if (!keepPatches && !wantSnap && !wantLayers)
+        if (!keepPatches && !wantSnap)
         {
             fvMeshTools::removeEmptyPatches(mesh, true);
         }
@@ -1771,44 +2040,26 @@ int main(int argc, char* argv[])
         scalar curvature = refineParams.curvature();
         scalar planarAngle = refineParams.planarAngle();
 
+        // With wall layers, quality never holds a point back from the surface.
+        // The octree points give the ideal cell shapes for the optimisation.
+        const bool grow = wantLayers && !dryRun;
+        if (grow)
+            cleanWallTopology(meshRefiner);
+        const pointField octree(mesh.points());
+
+        const int verbosity = messageStream::level;
+        messageStream::level = 0;
         snapDriver.doSnap(
             snapDict,
-            motionDict,
+            grow ? freeSnapQuality(motionDict) : motionDict,
             mergeType,
             curvature,
             planarAngle,
             snapParams);
-
-        // Align the wall before extruding the seed.
-        if (const dictionary* curvatureControls = meshDict.findDict("curvatureAlignment"))
-        {
-            if (!dryRun)
-            {
-                // Run the layer driver's normal cleanup before reconstruction
-                // so extrusion cannot merge the new path diagonals again.
-                if (wantLayers && (curvatureControls->getOrDefault<bool>("reconstruct", false) || curvatureControls->getOrDefault<scalar>("maxWarpToFirstLayerRatio", 0) > 0)
-                    && (mergeType == meshRefinement::FaceMergeType::GEOMETRIC
-                        || mergeType == meshRefinement::FaceMergeType::IGNOREPATCH))
-                {
-                    snappyLayerDriver cleanup(meshRefiner, globalToMasterPatch, globalToSlavePatch, dryRun);
-                    const layerParameters params(layerDict, mesh.boundaryMesh(), dryRun);
-                    cleanup.mergePatchFacesUndo(params, layerQuality, mergeType);
-                    mergeType = meshRefinement::FaceMergeType::NONE;
-                }
-                // The real extrusion depth is unavailable until after triangulation.
-                scalar height = 0;
-                if (subdivision && curvatureControls->getOrDefault<scalar>("maxWarpToFirstLayerRatio", 0) > 0)
-                {
-                    const layerParameters params(layerDict, mesh.boundaryMesh(), false);
-                    const auto& cutter = meshRefiner.meshCutter();
-                    height = estimateFirstLayer(mesh, params, cutter.cellLevel(), cutter.level0EdgeLength(), limits);
-                }
-                alignCurvature(meshRefiner, allGeometry, *curvatureControls, motionDict, height, limits.faces);
-            }
-        }
+        messageStream::level = verbosity;
 
         // Remove zero sized patches originating from faceZones
-        if (!keepPatches && !wantLayers)
+        if (!keepPatches)
         {
             fvMeshTools::removeEmptyPatches(mesh, true);
         }
@@ -1827,66 +2078,15 @@ int main(int argc, char* argv[])
 
         profiling::writeNow();
         timing.finishStage("Snapping");
-    }
 
-    if (wantLayers)
-    {
-        timing.startStage();
-        cpuTime timer;
-
-        // Layer addition parameters
-        const layerParameters layerParams(
-            layerDict,
-            mesh.boundaryMesh(),
-            dryRun);
-
-        snappyLayerDriver layerDriver(
-            meshRefiner,
-            globalToMasterPatch,
-            globalToSlavePatch,
-            dryRun);
-
-        // Use the maxLocalCells from the refinement parameters
-        const bool preBalance =
-            returnReduceOr(mesh.nCells() >= refineParams.maxLocalCells());
-
-        if (!overwrite && !debugLevel)
+        if (grow)
         {
-            const_cast<Time&>(mesh.time())++;
+            timing.startStage();
+            addWallLayers(meshRefiner, allGeometry, features, octree, meshDict.subDict("wallLayers"));
+            timing.finishStage("Wall layers");
+            Info << "End" << nl << endl;
+            return 0;
         }
-
-        // Read the generated wall thicknesses when sizing the subdivision.
-        if (subdivision)
-            meshRefinement::writeLevel(meshRefinement::writeType(meshRefinement::writeLevel() | meshRefinement::WRITELAYERFIELDS));
-        layerDriver.doLayers(
-            layerDict,
-            layerQuality,
-            layerParams,
-            mergeType,
-            preBalance,
-            decomposer,
-            distributor);
-
-        // Remove zero sized patches originating from faceZones
-        if (!keepPatches)
-        {
-            fvMeshTools::removeEmptyPatches(mesh, true);
-        }
-
-        if (!dryRun)
-        {
-            writeMesh(
-                "Layer mesh",
-                meshRefiner,
-                debugLevel,
-                meshRefinement::writeLevel());
-        }
-
-        Info << "Layers added in = "
-             << timer.cpuTimeIncrement() << " s." << endl;
-
-        profiling::writeNow();
-        timing.finishStage("Layer addition");
     }
 
     {
@@ -1895,7 +2095,7 @@ int main(int argc, char* argv[])
         // Check final mesh
         Info << "Checking final mesh ..." << endl;
         faceSet wrongFaces(mesh, "wrongFaces", mesh.nFaces() / 100);
-        motionSmoother::checkMesh(false, mesh, wantLayers ? layerQuality : motionDict, wrongFaces, dryRun);
+        motionSmoother::checkMesh(false, mesh, motionDict, wrongFaces, dryRun);
         const label nErrors = returnReduce(
             wrongFaces.size(),
             sumOp<label>());
@@ -1964,34 +2164,7 @@ int main(int argc, char* argv[])
         cellCentres.write();
     }
 
-    if (subdivision && !dryRun)
-    {
-        timing.startStage();
-        dictionary quality(layerQuality);
-        quality.merge(subdivision->subOrEmptyDict("meshQualityControls"));
-        const layerParameters params(layerDict, mesh.boundaryMesh(), false);
-        auto trial = autoPtr<fvMesh>::New(IOobject(mesh.name(), runTime.timeName(), runTime, IOobject::MUST_READ, IOobject::NO_WRITE, IOobject::NO_REGISTER));
-        subdividePrisms(trial, params, quality, limits);
-        timing.finishStage("Wall contact subdivision");
-
-        // Hex refinement addressing and seed diagnostics describe the pre-cut topology.
-        meshRefinement::removeFiles(mesh);
-        topoSet::removeFiles(mesh);
-        wordList staleFields({"nSurfaceLayers", "thickness", "thicknessFraction"});
-        if (meshRefinement::writeLevel() & meshRefinement::WRITELEVELS)
-        {
-            staleFields.append("cellLevel");
-            staleFields.append("pointLevel");
-        }
-        for (const word& field : staleFields)
-        {
-            IOobject io(field, runTime.timeName(), mesh);
-            Foam::rm(io.objectPath());
-        }
-    }
-
-    // Subdivision reports its own final mesh, which replaces the seed topology.
-    if (!subdivision && !dryRun)
+    if (!dryRun)
         reportMeshStatistics(mesh, "after meshing");
 
     profiling::writeNow();

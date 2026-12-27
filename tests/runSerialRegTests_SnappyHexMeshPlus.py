@@ -1,138 +1,146 @@
 #!/usr/bin/env python
-"""Check the generated half-cylinder, rotational cyclic patches and graded prism layers on four ranks."""
+"""
+Mesh a wing with a blunt trailing edge in half a sphere on four ranks, and check the prism layers and the quality.
+Then mesh it again with a strict angle limit, which forces the repair of bad faces, and check that the repair helps.
 
-from collections import defaultdict
+Run this test from the tests folder, with the DAFoam environment loaded:
+    ./Allrun runSerialRegTests_SnappyHexMeshPlus
+
+The case is also an example of how to use snappyHexMeshPlus:
+    1. Put the closed surface in constant/triSurface. With a symmetry plane, the surface must cross the plane.
+    2. Set up system/snappyHexMeshDict as for snappyHexMesh, with addLayers true and mergePatchFaces false.
+    3. Add two sections to it. wallLayers sets the prism layers: give two of firstLayerThickness, growthRatio and
+       layers, and the third is calculated. thinEdgeCapture (optional) refines thin edges, such as trailing edges.
+       The comments in reg_test_files-main/SnappyHexMeshPlus/system/snappyHexMeshDict explain how to set the options.
+    4. Optional: add a farField section for a round far field. Without it, the box from blockMesh is the domain.
+    5. Run the commands listed below, from surfaceFeatureExtract to checkMesh.
+"""
+
 import math
+import os
 from pathlib import Path
 import re
-import os
 import subprocess
 
-
-def foam_rows(mesh, name, convert):
-    """Read the inner lists from the fixture's uncompressed ASCII polyMesh."""
-    body = (mesh / name).read_text().split("}", 1)[1]
-    return [tuple(map(convert, row.split())) for row in re.findall(r"\(([^()]*)\)", body)]
+LAYERS = 8
 
 
-def edges(face):
-    return [tuple(sorted((face[i - 1], vertex))) for i, vertex in enumerate(face)]
+def airfoil(n=60, cut=0.95):
+    """Points of a NACA 0012 airfoil cut at x = 0.95, from the upper trailing edge around the nose to the lower one."""
+    xs = [cut * 0.5 * (1 + math.cos(math.pi * i / n)) for i in range(n + 1)]
+    ys = [
+        0.6 * (0.2969 * math.sqrt(x) - 0.126 * x - 0.3516 * x**2 + 0.2843 * x**3 - 0.1015 * x**4) if x > 0 else 0.0
+        for x in xs
+    ]
+    return list(zip(xs, ys)) + [(x, -y) for x, y in zip(xs[-2::-1], ys[-2::-1])]
 
 
-def check_layers(cut, wall, points):
-    """Walk opposite edges of successive cut-face quads inward from the wall."""
-    adjacent = defaultdict(list)
-    for i, face in enumerate(cut):
-        for edge in edges(face):
-            adjacent[edge].append(i)
-
-    def radius(edge):
-        return abs(sum(points[v][1] for v in edge) / 2)
-
-    seam = {e for face in wall for e in edges(face) if e in adjacent}
-    # Exclude the inlet/outlet corners where the wall layers can terminate.
-    seam = [e for e in seam if abs(sum(points[v][0] for v in e) / 2) < 0.5]
-    # Automatic sizing uses the median seed thickness across both walls.
-    # The thicker outer seeds hit the upper 2% limit and grow faster than 1.2.
-    median_seed = 0.03375
-    expected_first = 1.02 * median_seed / sum(1.2**i for i in range(4))
-    complete = 0
-    for edge in seam:
-        previous = None
-        heights = []
-        for _ in range(4):
-            neighbours = [i for i in adjacent[edge] if i != previous]
-            if len(neighbours) != 1:
-                break
-            previous = neighbours[0]
-            loop = edges(cut[previous])
-            if len(loop) != 4:
-                break
-            opposite = loop[(loop.index(edge) + 2) % 4]
-            heights.append(radius(edge) - radius(opposite))
-            edge = opposite
-        if len(heights) == 4 and min(heights) > 0 and math.isclose(heights[0], expected_first, rel_tol=1e-3):
-            # All three steps must follow the same outward geometric progression.
-            ratios = [b / a for a, b in zip(heights, heights[1:])]
-            complete += min(ratios) > 1.2 and max(ratios) - min(ratios) < 1e-3
-    assert seam and complete >= 0.9 * len(seam), f"Four graded rows on {complete}/{len(seam)} seam edges"
-    return complete / len(seam)
+def write_wing(name, span=1.0, stations=20):
+    """Write a closed straight wing from y = -span to span as STL. Return the volume of the half with y > 0."""
+    loop = airfoil()
+    n = len(loop)
+    ys = [span * (2 * j / stations - 1) for j in range(stations + 1)]
+    triangles = []
+    for y0, y1 in zip(ys, ys[1:]):
+        for i in range(n):
+            # The last edge of the loop closes the blunt trailing edge.
+            (xa, za), (xb, zb) = loop[i], loop[(i + 1) % n]
+            a, b, c, d = (xa, y0, za), (xb, y0, zb), (xb, y1, zb), (xa, y1, za)
+            triangles += [(a, b, c), (a, c, d)]
+    # Close the tips with strips between the upper and the lower side.
+    for y, order in ((ys[0], -1), (ys[-1], 1)):
+        p = [(x, y, z) for x, z in loop]
+        for i in range(n // 2):
+            j = n - 1 - i
+            quad = [(p[i], p[i + 1], p[j - 1]), (p[i], p[j - 1], p[j])]
+            triangles += [t[::order] for t in quad if len(set(t)) == 3]
+    with open(name, "w") as f:
+        f.write("solid wing\n")
+        for t in triangles:
+            f.write("facet normal 0 0 0\nouter loop\n")
+            f.writelines("vertex %.12g %.12g %.12g\n" % v for v in t)
+            f.write("endloop\nendfacet\n")
+        f.write("endsolid wing\n")
+    area = 0.5 * abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(loop, loop[1:] + loop[:1])))
+    return area * span
 
 
-def check_sector(mesh):
-    points = foam_rows(mesh, "points", float)
-    faces = foam_rows(mesh, "faces", int)
-    patches = {}
-    for name, body in re.findall(r"(\w+)\s*\{([^{}]*)\}", (mesh / "boundary").read_text()):
-        entries = dict(re.findall(r"(\w+)\s+([^;]+);", body))
-        if "nFaces" in entries and int(entries["nFaces"]):
-            start = int(entries["startFace"])
-            patches[name] = faces[start : start + int(entries["nFaces"])]
-            if name == "obstacle":
-                assert entries["type"] == "wall"
-            if name in ("cyc1", "cyc2"):
-                assert entries["type"] == "cyclic" and entries["transform"] == "rotational"
-                assert entries["neighbourPatch"] == {"cyc1": "cyc2", "cyc2": "cyc1"}[name]
-    assert set(patches) == {"inlet", "outlet", "outer", "obstacle", "cyc1", "cyc2"}, patches.keys()
-    left, right = patches["cyc1"], patches["cyc2"]
-    assert len(left) == len(right)
-    worst = 0
-    for a, b in zip(left, right):
-        assert len(a) == len(b)
-        for k, v in enumerate(a):
-            x, y, z = points[v]
-            assert abs(z) < 1e-8
-            worst = max(worst, math.dist((x, -y, -z), points[b[-k]]))
-    assert worst < 1e-8, f"Maximum ordered cyclic vertex mismatch {worst} m"
+def number(pattern, text):
+    """Return the number that the group of the pattern finds in the text."""
+    found = re.search(pattern, text, re.M)
+    assert found, f"{pattern} not found in\n{text}"
+    return float(found[1].rstrip("."))
 
-    metrics = {"cyclicFacePairs": len(left), "maxVertexMismatch": worst, "obstacleWallFaces": len(patches["obstacle"])}
-    for name in ("cyc1", "cyc2"):
-        widths = []
-        for face in patches[name]:
-            xs, ys, _ = zip(*(points[v] for v in face))
-            if abs(sum(xs) / len(xs)) < 0.12 and 0.4 < abs(sum(ys) / len(ys)) < 0.6:
-                widths.append(max(xs) - min(xs))
-        # Two refinement levels reduce the cube cell width from 0.15 to 0.0375.
-        assert widths and max(widths) < 0.05, f"{name} refinement footprint widths {widths}"
-        metrics[name + "LayerCoverage"] = check_layers(patches[name], patches["outer"], points)
-    return metrics
+
+def run(commands):
+    """Run the commands one after another and return their output, keyed by the first word of the command."""
+    logs = {}
+    for command in commands:
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if result.returncode:
+            raise RuntimeError(f"{' '.join(command)} failed\n{result.stdout}")
+        logs[command[0]] = result.stdout
+    return logs
+
+
+def check_layers(mesher):
+    """Check in the output of the mesher that every wall face carries all layers."""
+    full = re.search(rf"Verified {LAYERS}-prism columns:\s+full columns\s+(\d+)/(\d+)", mesher)
+    assert full and int(full[1]) == int(full[2]) > 0, mesher
 
 
 # Allrun extracts a fresh case from the regression data archive.
 os.chdir("./reg_test_files-main/SnappyHexMeshPlus")
-constant = Path("constant")
-constant.mkdir(exist_ok=True)
-commands = [
+Path("constant/triSurface").mkdir(parents=True, exist_ok=True)
+wing_volume = write_wing("constant/triSurface/wing.stl")
+mesh_commands = [
     ["blockMesh"],
-    ["snappyHexMeshPlus", "-prepareGeometry"],
-    ["surfaceCheck", "constant/triSurface/farField.stl"],
     ["decomposePar", "-force", "-no-fields"],
     ["mpirun", "--oversubscribe", "-np", "4", "snappyHexMeshPlus", "-parallel", "-overwrite"],
-    ["reconstructParMesh", "-constant"],
-    ["checkMesh"],
 ]
-for command in commands:
-    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if result.returncode:
-        raise RuntimeError(f"{' '.join(command)} failed\n{result.stdout}")
-    if command[0] == "surfaceCheck":
-        assert "Surface is closed" in result.stdout, result.stdout
-    if command[0] == "checkMesh":
-        assert "Mesh OK." in result.stdout, result.stdout
-        volume = float(re.search(r"Total volume = ([\d.eE+-]+)", result.stdout)[1].rstrip("."))
-        # The fluid occupies the sector minus the enclosed spherical wall.
-        expected_volume = 0.5 * math.pi * 1.2 - 4 * math.pi * 0.22**3 / 3
-        assert math.isclose(volume, expected_volume, rel_tol=0.01), volume
-        quality = {
-            "cellCount": int(re.search(r"(?m)^\s*cells:\s+(\d+)", result.stdout)[1]),
-            "maxNonOrtho": float(re.search(r"Mesh non-orthogonality Max:\s+(\S+)", result.stdout)[1]),
-            "maxSkewness": float(re.search(r"Max skewness = (\S+)", result.stdout)[1]),
-            "volume": volume,
-        }
+logs = run([["surfaceFeatureExtract"], *mesh_commands, ["reconstructParMesh", "-constant"], ["checkMesh"]])
+mesher, check = logs["mpirun"], logs["checkMesh"]
+
+# The blunt trailing edge is found, and every wall face carries all layers.
+assert "Thin-edge capture added 1 refinement surfaces" in mesher, mesher
+check_layers(mesher)
+# All wall points lie on the STL. The distance is relative to the cell size.
+assert number(r"Wall points: max distance to surface (\S+)", mesher) < 1e-3, mesher
+# The far field is a sphere with radius 3.3, cut in half by the symmetry plane.
+assert math.isclose(number(r"Overall domain bounding box \((\S+)", check), -3.3, rel_tol=1e-6), check
+# No inverted cells. The fluid fills the half sphere around the wing, less a little that the flat faces cut off.
+assert number(r"Min volume = (\S+)", check) > 0, check
+volume = number(r"Total volume = (\S+)", check)
+assert math.isclose(volume, 2 / 3 * math.pi * 3.3**3 - wing_volume, rel_tol=1e-2), volume
+metrics = {
+    "cellCount": number(r"^\s*cells:\s+(\d+)", check),
+    "wallFaces": number(r"^\s*wing\s+(\d+)", check),
+}
+# The optimiser may move the points differently after a code change, so check that the quality is good, not that it
+# equals a reference.
+quality = {
+    "maxNonOrtho": number(r"Mesh non-orthogonality Max:\s+(\S+)", check),
+    "maxSkewness": number(r"Max skewness = (\S+)", check),
+    "maxVolumeRatio": number(r"Adjacent cell volume ratio.*\n\s+max\s+(\S+)", mesher),
+}
+assert quality["maxNonOrtho"] < 65 and quality["maxSkewness"] < 3 and quality["maxVolumeRatio"] < 60, quality
+
+# This wing has no bad faces with the default limits. A lower angle limit forces the repair.
+strict = ["foamDictionary", "-entry", "wallLayers/repairMaxNonOrtho", "-set", "50", "system/snappyHexMeshDict"]
+mesher = run([strict, *mesh_commands])["mpirun"]
+check_layers(mesher)
+# Each version prints its score, whether it is kept, and its numbers of negative volumes and inverted faces.
+versions = re.findall(
+    r"(?:before|after) repair.*: score (\S+), (kept|dropped)\n\s+negative volumes\s+(\d+)\n\s+inverted faces\s+(\d+)",
+    mesher,
+)
+kept = [v for v in versions if v[1] == "kept"]
+# The last kept version is written. It must be better than the one before the repair.
+assert len(kept) > 1 and float(kept[-1][0]) < float(kept[0][0]), mesher
+assert kept[-1][2:] == ("0", "0"), mesher
 
 # testFuncs initializes MPI. Import it after the external four-rank mesher exits.
 from testFuncs import reg_write_dict
 
-metrics = check_sector(constant / "polyMesh")
-metrics.update(quality)
-reg_write_dict(metrics, rel_tol=1e-8, abs_tol=1e-8)
+# Update the reference only if the refinement changes the mesh size by more than 2%.
+reg_write_dict(metrics, rel_tol=2e-2, abs_tol=1e-8)

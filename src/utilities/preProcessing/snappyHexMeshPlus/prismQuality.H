@@ -22,7 +22,7 @@ License
     along with OpenFOAM.  If not, see <http://www.gnu.org/licenses/>.
 
 Description
-    Prism limits and mesh quality diagnostics.
+    Report of the mesh size and quality.
 
 SourceFiles
     prismQuality.C
@@ -36,40 +36,44 @@ SourceFiles
 
 namespace Foam
 {
-// Optional whole-mesh limits. Ratios are relative to the target wall distance.
-struct prismLimits
+// Limits above which a face is bad and gets repaired.
+struct qualityLimits
 {
-    scalar volumeRatio = GREAT;
-    label faces = labelMax;
-    scalar minDistanceRatio = 0;
-    scalar maxDistanceRatio = GREAT;
-    scalar reference = 0;
-    label target = 0;
-    scalar growth = 1;
-    scalar firstLayerThickness = -1;
-    label maxBatchRetries = 8;
-
-    prismLimits() = default;
-    explicit prismLimits(const dictionary&);
-    // Count cells that exceed configured bounds, including inherited violations.
-    void report(const fvMesh&, const labelUList& walls, scalar peakRatio) const;
-    scalar minimum() const
-    {
-        return minDistanceRatio * reference;
-    }
-    scalar maximum() const
-    {
-        return maxDistanceRatio == GREAT ? GREAT : maxDistanceRatio * reference;
-    }
+    scalar angle = 70, skewness = 4, ratio = 100; // non-orthogonality [deg], skewness, volume ratio
 };
 
-// Normal distance from the wall polygon to the owner centre.
-scalar wallDistance(const fvMesh&, label facei);
+// Faces that violate the limits, inverted faces, and cells without a positive volume.
+// Each bad face adds to the score, more the further it is past its limit:
+//     angle           log2(cos(limit)/cos(angle)), like the non-orthogonal correction
+//     skewness        2*log2(skewness/limit)
+//     volume ratio    log2(ratio/limit)
+//     inverted        4
+struct qualityCheck
+{
+    const qualityLimits limits;
+    label negative = 0; // number of cells without a positive volume
+    label inverted = 0, angle = 0, skewness = 0, ratio = 0; // number of bad faces
+    scalar score = 0;
+    scalar maxAngle = 0, maxSkewness = 0, maxRatio = 0;
+    boolList cells; // cells of the bad faces
 
-// Mark the smaller cell across every excessive jump, including processor faces.
-boolList smallNeighbours(const fvMesh&, scalar limit);
+    qualityCheck(const fvMesh&, const qualityLimits&);
 
-// Report the final geometry and topology. Full histograms are optional.
-scalar reportMeshStatistics(const fvMesh&, const char* stage, bool detailed = false, scalar ratioLimit = GREAT);
+    label bad() const
+    {
+        /*
+            Description:
+                Count everything that is bad.
+
+            Output:
+                return: number of bad faces and of cells without a positive volume
+        */
+
+        return negative + inverted + angle + skewness + ratio;
+    }
+    bool better(const qualityCheck& other) const;
+};
+
+void reportMeshStatistics(const fvMesh&, const char* stage, bool detailed = false);
 }
 #endif

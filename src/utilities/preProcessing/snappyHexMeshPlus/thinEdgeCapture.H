@@ -32,18 +32,25 @@ Description
     function finds the caps from the surface alone, so no
     geometry-specific input is needed.
 
-    A cap is a connected group of triangles bounded by sharp edges (or open
-    surface edges) that is long and narrow. For each group, with area A and
-    bounding edge length P, the mean width is w = 2A/P and the length is
-    P/2. A group is a cap when its length/width ratio reaches
-    minAspectRatio and its width does not exceed maxCapWidth. Wing tips and
-    other flat faces bounded by sharp edges are much less slender. A cap
-    that would need a level above maxLevel is skipped as a surface sliver.
+    From each sharp or open surface edge, the distance straight across the
+    surface to the next sharp edge, parallel within 30 degrees, is the local
+    width. Connected places of similar width form a cap when their length is at
+    least minAspectRatio times their mean width, so a cap is also found where it
+    runs into a wider face, such as a rounded wing tip. The STL needs no named
+    parts. A tapered cap can get several levels along its length. A cap that
+    would need a level above maxLevel gets maxLevel, unless it is a speck.
 
     Each cap is written to constant/triSurface/thinEdge<level>_<surface>.stl,
     added to the geometry, and refined with a distance refinement region at
     the smallest level whose cell size gives capCells cells across the
     width (a 7% shortfall is accepted to avoid an extra level).
+
+    A knife edge, where two sides meet at less than 30 degrees without a cap,
+    is refined evenly at maxLevel (constant/triSurface/knifeEdge*.stl).
+
+    With intersectionLevel, the lines where two surfaces meet, such as a wing
+    root, are refined to that level too (constant/triSurface/intersection*.stl).
+    The surfaces must be trimmed at these lines.
 
     Case inputs (snappyHexMeshDict, top level)
     thinEdgeCapture
@@ -51,12 +58,14 @@ Description
         surfaces        (aircraft_Wing aircraft_Tail); // optional geometry
                                                        // names; default all
                                                        // triSurfaceMesh
-        featureAngle    60;    // edges sharper than this bound a cap [deg]
+        featureAngle    45;    // edges sharper than this bound a cap [deg]
         capCells        2;     // cells across the cap width
         minAspectRatio  50;    // cap length / width
         maxCapWidth     1e15;  // optional upper bound on the width [m]
         distanceCells   2;     // refine within this many cap cells of it
-        maxLevel        14;    // highest level; caps needing more are skipped
+        maxLevel        14;    // highest level; thinner caps get this level
+        intersectionLevel 9;   // optional level of the intersection lines;
+                               // default: the level of the feature edges
     }
 
 Note
@@ -73,8 +82,6 @@ SourceFiles
 #include "fvMesh.H"
 #include "dictionary.H"
 
-// Add cap surfaces to geometryDict and distance regions to refinementRegions.
-// level0Size is the edge length of an unrefined background cell.
 void addThinEdgeCapture(
     const Foam::fvMesh& mesh,
     const Foam::dictionary& captureDict,

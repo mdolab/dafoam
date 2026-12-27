@@ -22,12 +22,13 @@ License
     along with OpenFOAM.  If not, see <http://www.gnu.org/licenses/>.
 
 Description
-    Evaluate prism limits and report whole-mesh quality.
+    Report the size and quality of the whole mesh.
 
 \*---------------------------------------------------------------------------*/
 
 #include "prismQuality.H"
 #include "polyMeshTools.H"
+#include "primitiveMeshTools.H"
 #include "unitConversion.H"
 #include "syncTools.H"
 
@@ -35,9 +36,20 @@ namespace Foam
 {
 namespace
 {
-// Remote cell volumes for coupled faces; physical boundaries have no neighbour.
 scalarField outsideVolumes(const fvMesh& mesh)
 {
+    /*
+        Description:
+            Get the volume of the cell on the other side of each boundary face.
+            Only coupled faces have one.
+
+        Input:
+            mesh: the mesh
+
+        Output:
+            return: volume per boundary face; not meaningful on physical boundaries
+    */
+
     scalarField v(mesh.nBoundaryFaces());
     forAll(v, b)
         v[b] = mesh.cellVolumes()[mesh.faceOwner()[mesh.nInternalFaces() + b]];
@@ -47,102 +59,162 @@ scalarField outsideVolumes(const fvMesh& mesh)
 
 scalar ratio(scalar a, scalar b)
 {
+    /*
+        Description:
+            Compute the ratio of the larger to the smaller of two values.
+
+        Input:
+            a, b: the values, such as cell volumes
+
+        Output:
+            return: the ratio, at least 1; GREAT if a value is not positive
+    */
+
     return min(a, b) > VSMALL ? max(a, b) / min(a, b) : GREAT;
 }
+
+scalar penalty(scalar excess)
+{
+    /*
+        Description:
+            Score a bad value: 0 at the limit and 1 at twice the limit. It is
+            capped, so that one broken face stays finite.
+
+        Input:
+            excess: the value divided by its limit
+
+        Output:
+            return: the score
+    */
+
+    return std::log2(clamp(excess, scalar(1), scalar(1000)));
+}
 }
 
-// Read once per run so the distance reference stays fixed across quality retries.
-prismLimits::prismLimits(const dictionary& dict)
+qualityCheck::qualityCheck(const fvMesh& mesh, const qualityLimits& l)
+    : limits(l), cells(mesh.nCells(), false)
 {
-    maxBatchRetries = dict.getOrDefault<label>("maxRetries", 8);
-    // Reserve bit zero for the wall in the 64-bit subdivision mask.
-    target = dict.get<label>("targetLayers");
-    growth = dict.get<scalar>("growthRatio");
-    firstLayerThickness = dict.getOrDefault<scalar>("firstLayerThickness", -1);
-    if (target < 2 || target > 64 || !std::isfinite(growth) || growth <= 0
-        || !std::isfinite(firstLayerThickness) || firstLayerThickness == 0)
-        FatalIOErrorInFunction(dict)
-            << "Expected targetLayers in [2, 64], positive growthRatio and a finite "
-            << "nonzero firstLayerThickness (negative for automatic)" << exit(FatalIOError);
-    volumeRatio = dict.getOrDefault<scalar>("maxAdjacentVolumeRatio", GREAT);
-    faces = dict.getOrDefault<label>("maxFacesPerCell", labelMax);
-    minDistanceRatio = dict.getOrDefault<scalar>("minWallDistanceRatio", 0);
-    maxDistanceRatio = dict.getOrDefault<scalar>("maxWallDistanceRatio", GREAT);
-    if (!(volumeRatio >= 1 && std::isfinite(volumeRatio) && faces >= 4 && maxBatchRetries >= 0
-          && minDistanceRatio >= 0 && minDistanceRatio <= 1 && maxDistanceRatio >= 1
-          && std::isfinite(maxDistanceRatio)))
-        FatalIOErrorInFunction(dict) << "Invalid prism limits: require volume ratio >= 1, faces >= 4, "
-                                     << "nonnegative maxRetries and distance ratios bracketing the target" << exit(FatalIOError);
-}
+    /*
+        Description:
+            Count and score the bad faces of a mesh, with the definitions of
+            checkMesh. See prismQuality.H for the score.
 
-scalar wallDistance(const fvMesh& mesh, label f)
-{
-    const vector& area = mesh.faceAreas()[f];
-    return mag((mesh.cellCentres()[mesh.faceOwner()[f]] - mesh.faceCentres()[f]) & area) / max(mag(area), VSMALL);
-}
+        Input:
+            mesh: the mesh
+            l: limits above which a face is bad
 
-boolList smallNeighbours(const fvMesh& mesh, scalar limit)
-{
-    boolList small(mesh.nCells(), false);
-    if (limit == GREAT)
-        return small;
-    const auto& v = mesh.cellVolumes();
-    for (label f = 0; f < mesh.nInternalFaces(); ++f)
-    {
-        const label a = mesh.faceOwner()[f], b = mesh.faceNeighbour()[f];
-        if (v[a] > limit * v[b])
-            small[b] = true;
-        if (v[b] > limit * v[a])
-            small[a] = true;
-    }
-    // Each rank marks only its own smaller cells.
+        Output:
+            members: the counts, the score, the worst values and the cells of the
+                bad faces
+    */
+
+    const auto master = syncTools::getMasterFaces(mesh);
     const auto remote = outsideVolumes(mesh);
-    for (const polyPatch& patch : mesh.boundaryMesh())
-        if (patch.coupled())
-            forAll(patch, j)
-            {
-                const label f = patch.start() + j, c = mesh.faceOwner()[f];
-                if (remote[f - mesh.nInternalFaces()] > limit * v[c])
-                    small[c] = true;
-            }
-    return small;
+    const auto cosine = polyMeshTools::faceOrthogonality(mesh, mesh.faceAreas(), mesh.cellCentres());
+    const auto skew = polyMeshTools::faceSkewness(mesh, mesh.points(), mesh.faceCentres(), mesh.faceAreas(), mesh.cellCentres());
+    // The floor caps the score of faces at 90 degrees or more.
+    auto cosineOf = [](scalar degrees) {
+        return max(Foam::cos(degToRad(degrees)), scalar(1e-3));
+    };
+    scalarField own, nei;
+    primitiveMeshTools::facePyramidVolume(mesh, mesh.points(), mesh.cellCentres(), own, nei);
+    forAll(mesh.faces(), f)
+    {
+        const bool internal = mesh.isInternalFace(f);
+        const label c = mesh.faceOwner()[f];
+        const bool coupled = !internal && mesh.boundaryMesh()[mesh.boundaryMesh().whichPatch(f)].coupled();
+        const scalar volume = mesh.cellVolumes()[c];
+        scalar degrees = 0, jump = 1;
+        if (internal || coupled)
+        {
+            degrees = radToDeg(Foam::acos(clamp(cosine()[f], scalar(-1), scalar(1))));
+            jump = Foam::ratio(volume, internal ? mesh.cellVolumes()[mesh.faceNeighbour()[f]] : remote[f - mesh.nInternalFaces()]);
+        }
+        // Same limit of the face pyramids as checkMesh.
+        const bool turned = own[f] < -SMALL || (internal && nei[f] < -SMALL);
+        const bool steep = degrees > limits.angle, skewed = skew()[f] > limits.skewness, uneven = jump > limits.ratio;
+        if (turned || steep || skewed || uneven)
+        {
+            cells[c] = true;
+            if (internal)
+                cells[mesh.faceNeighbour()[f]] = true;
+        }
+        // Count each coupled face once.
+        if (!master[f])
+            continue;
+        inverted += turned;
+        angle += steep;
+        skewness += skewed;
+        ratio += uneven;
+        if (turned)
+            score += 4;
+        if (steep)
+            score += penalty(cosineOf(limits.angle) / cosineOf(degrees));
+        if (skewed)
+            score += 2 * penalty(skew()[f] / limits.skewness);
+        if (uneven)
+            score += penalty(jump / limits.ratio);
+        maxAngle = max(maxAngle, degrees);
+        maxSkewness = max(maxSkewness, skew()[f]);
+        maxRatio = max(maxRatio, jump);
+    }
+    forAll(cells, c)
+    {
+        if (mesh.cellVolumes()[c] <= 0)
+        {
+            cells[c] = true;
+            ++negative;
+        }
+    }
+    for (label* n : {&negative, &inverted, &angle, &skewness, &ratio})
+        reduce(*n, sumOp<label>());
+    reduce(score, sumOp<scalar>());
+    for (scalar* v : {&maxAngle, &maxSkewness, &maxRatio})
+        reduce(*v, maxOp<scalar>());
 }
 
-// Report the remaining defects separately from the standard checkMesh tests.
-void prismLimits::report(const fvMesh& mesh, const labelUList& walls, scalar peakRatio) const
+bool qualityCheck::better(const qualityCheck& other) const
 {
-    if (volumeRatio == GREAT && faces == labelMax && !reference)
-        return;
-    label complex = 0, near = 0, far = 0;
-    if (faces < labelMax)
-        for (const cell& c : mesh.cells())
-            complex += c.size() > faces;
-    for (label f : walls)
-    {
-        const scalar d = wallDistance(mesh, f);
-        near += d < minimum();
-        far += d > maximum();
-    }
-    reduce(complex, sumOp<label>());
-    reduce(near, sumOp<label>());
-    reduce(far, sumOp<label>());
-    if (faces < labelMax)
-        Info << "    cells above " << faces << ": " << complex << nl;
-    if (reference && (minDistanceRatio > 0 || maxDistanceRatio < GREAT))
-    {
-        Info << nl << "Wall distance (m) outside configured bounds (wall faces):";
-        if (minDistanceRatio > 0)
-            Info << nl << "    below " << minimum() << ": " << near;
-        if (maxDistanceRatio < GREAT)
-            Info << nl << "    above " << maximum() << ": " << far;
-        Info << endl;
-    }
-    if (peakRatio > volumeRatio || complex || near || far)
-        Warning << "Final mesh exceeds configured prism limits" << endl;
+    /*
+        Description:
+            Compare two versions of the mesh: fewer negative volumes first, then
+            at most two inverted faces or else fewer, then the lower score, then
+            lower worst values.
+
+        Input:
+            other: check of the other version
+
+        Output:
+            return: true if this version is better
+    */
+
+    if (negative != other.negative)
+        return negative < other.negative;
+    // The solvers can run with up to two inverted faces, so those only add to the score.
+    const label allowed = 2;
+    if (max(inverted, allowed) != max(other.inverted, allowed))
+        return inverted < other.inverted;
+    if (score != other.score)
+        return score < other.score;
+    // Sum of the worst values relative to their limits.
+    auto worst = [](const qualityCheck& q) {
+        return q.maxAngle / q.limits.angle + q.maxSkewness / q.limits.skewness + q.maxRatio / q.limits.ratio;
+    };
+    return worst(*this) < worst(other);
 }
 
-scalar reportMeshStatistics(const fvMesh& mesh, const char* stage, bool detailed, scalar ratioLimit)
+void reportMeshStatistics(const fvMesh& mesh, const char* stage, bool detailed)
 {
+    /*
+        Description:
+            Print the quality and the topology of the mesh.
+
+        Input:
+            mesh: the mesh
+            stage: text for the headings, such as "on final mesh"
+            detailed: true: also print full histograms
+    */
+
     const auto remote = outsideVolumes(mesh);
     // Count each coupled face once, but update the local cell on both ranks.
     const auto master = syncTools::getMasterFaces(mesh);
@@ -152,8 +224,7 @@ scalar reportMeshStatistics(const fvMesh& mesh, const char* stage, bool detailed
     const scalar severe = Foam::cos(degToRad(70.0));
     scalar minCos = 1, sumCos = 0;
     label highAngles = 0;
-    const scalarField limits = detailed ? scalarField({2, 5, 10, 20, 50, 100})
-                                        : scalarField(ratioLimit < GREAT ? 1 : 0, ratioLimit);
+    const scalarField limits = detailed ? scalarField({2, 5, 10, 20, 50, 100}) : scalarField();
     labelList jumps(limits.size(), Zero), affected(limits.size(), Zero);
     scalarField worst(mesh.nCells(), Zero);
     label pairs = 0;
@@ -246,12 +317,7 @@ scalar reportMeshStatistics(const fvMesh& mesh, const char* stage, bool detailed
     {
         reduce(jumps[i], sumOp<label>());
         reduce(affected[i], sumOp<label>());
-        if (detailed)
-            Info << "> " << limits[i] << tab << jumps[i] << tab << affected[i] << nl;
-        else
-            Info << nl << "Volume ratio > " << limits[i] << ":" << nl
-                 << "    shared faces      " << jumps[i] << nl
-                 << "    distinct cells    " << affected[i] << nl;
+        Info << "> " << limits[i] << tab << jumps[i] << tab << affected[i] << nl;
     }
 
     // Include physical boundary faces in each cell's topology.
@@ -271,6 +337,5 @@ scalar reportMeshStatistics(const fvMesh& mesh, const char* stage, bool detailed
     Info << nl << "Faces per cell:" << nl
          << "    max     " << maxFaces << nl
          << "    mean    " << sum / max(total, label(1)) << endl;
-    return global;
 }
 }
