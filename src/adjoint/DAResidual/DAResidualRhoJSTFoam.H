@@ -127,6 +127,9 @@ protected:
     label jst_normalizeLaplacian_;
     //@}
 
+    /// Momentum jump at the walls in the 4th order dissipation: skip, mirror, or extrapolate.
+    word wallDissipation_;
+
     /// Internal JST acoustic scale: MachRef for low-Mach treatment, 1 otherwise.
     scalar jst_zeta_;
 
@@ -193,6 +196,9 @@ protected:
 
     /// compute the JST fluxes phi_, phiUp_, phiEp_ and amaxSf_ from the current fields
     void calcJSTFluxes();
+
+    /// set the momentum jump at the walls for the undivided Laplacian (rhoJST.wallDissipation)
+    void setWallMomentumJump(surfaceVectorField& dRhoU) const;
 
     /// JST fluxes of an internal or coupled face from its owner (P) and neighbour (N) sides
     void calcJSTFaceFlux(
