@@ -31,6 +31,7 @@ Description
 #include "primitiveMeshTools.H"
 #include "unitConversion.H"
 #include "syncTools.H"
+#include "wallPolyPatch.H"
 
 namespace Foam
 {
@@ -91,8 +92,31 @@ scalar penalty(scalar excess)
 }
 }
 
+bool isFlat(const face& f, const pointField& x, bool wall)
+{
+    /*
+        Description:
+            Check if a face has no area, because its points lie on one line. Its
+            normal is undefined, and the flow solver then fails. The side faces of
+            the prisms are thin on purpose, so their limit is far lower than the
+            one of the wall faces.
+
+        Input:
+            f: the face
+            x: mesh points
+            wall: true for a wall face
+
+        Output:
+            return: true if the face has no area
+    */
+
+    scalar longest = 0;
+    forAll(f, i) longest = max(longest, magSqr(x[f.nextLabel(i)] - x[f[i]]));
+    return f.mag(x) <= (wall ? 1e-4 : 1e-6) * longest;
+}
+
 qualityCheck::qualityCheck(const fvMesh& mesh, const qualityLimits& l)
-    : limits(l), cells(mesh.nCells(), false)
+    : limits(l), cost(mesh.nCells(), Zero)
 {
     /*
         Description:
@@ -104,8 +128,8 @@ qualityCheck::qualityCheck(const fvMesh& mesh, const qualityLimits& l)
             l: limits above which a face is bad
 
         Output:
-            members: the counts, the score, the worst values and the cells of the
-                bad faces
+            members: the counts, the score, the worst values and the cost of each
+                cell
     */
 
     const auto master = syncTools::getMasterFaces(mesh);
@@ -122,7 +146,8 @@ qualityCheck::qualityCheck(const fvMesh& mesh, const qualityLimits& l)
     {
         const bool internal = mesh.isInternalFace(f);
         const label c = mesh.faceOwner()[f];
-        const bool coupled = !internal && mesh.boundaryMesh()[mesh.boundaryMesh().whichPatch(f)].coupled();
+        const label k = mesh.boundaryMesh().whichPatch(f);
+        const bool coupled = !internal && mesh.boundaryMesh()[k].coupled();
         const scalar volume = mesh.cellVolumes()[c];
         scalar degrees = 0, jump = 1;
         if (internal || coupled)
@@ -133,74 +158,46 @@ qualityCheck::qualityCheck(const fvMesh& mesh, const qualityLimits& l)
         // Same limit of the face pyramids as checkMesh.
         const bool turned = own[f] < -SMALL || (internal && nei[f] < -SMALL);
         const bool steep = degrees > limits.angle, skewed = skew()[f] > limits.skewness, uneven = jump > limits.ratio;
-        if (turned || steep || skewed || uneven)
-        {
-            cells[c] = true;
-            if (internal)
-                cells[mesh.faceNeighbour()[f]] = true;
-        }
+        const bool noArea = isFlat(mesh.faces()[f], mesh.points(), !internal && isA<wallPolyPatch>(mesh.boundaryMesh()[k]));
+        scalar points = 4 * turned + 4 * noArea;
+        if (steep)
+            points += penalty(cosineOf(limits.angle) / cosineOf(degrees));
+        if (skewed)
+            points += 2 * penalty(skew()[f] / limits.skewness);
+        if (uneven)
+            points += penalty(jump / limits.ratio);
+        const vector half = 0.5 * vector(noArea, turned, points);
+        cost[c] += half;
+        if (internal)
+            cost[mesh.faceNeighbour()[f]] += half;
+        else if (!coupled)
+            cost[c] += half;
         // Count each coupled face once.
         if (!master[f])
             continue;
         inverted += turned;
+        flat += noArea;
         angle += steep;
         skewness += skewed;
         ratio += uneven;
-        if (turned)
-            score += 4;
-        if (steep)
-            score += penalty(cosineOf(limits.angle) / cosineOf(degrees));
-        if (skewed)
-            score += 2 * penalty(skew()[f] / limits.skewness);
-        if (uneven)
-            score += penalty(jump / limits.ratio);
+        score += points;
         maxAngle = max(maxAngle, degrees);
         maxSkewness = max(maxSkewness, skew()[f]);
         maxRatio = max(maxRatio, jump);
     }
-    forAll(cells, c)
+    forAll(cost, c)
     {
         if (mesh.cellVolumes()[c] <= 0)
         {
-            cells[c] = true;
+            cost[c].x() += 1;
             ++negative;
         }
     }
-    for (label* n : {&negative, &inverted, &angle, &skewness, &ratio})
+    for (label* n : {&negative, &inverted, &flat, &angle, &skewness, &ratio})
         reduce(*n, sumOp<label>());
     reduce(score, sumOp<scalar>());
     for (scalar* v : {&maxAngle, &maxSkewness, &maxRatio})
         reduce(*v, maxOp<scalar>());
-}
-
-bool qualityCheck::better(const qualityCheck& other) const
-{
-    /*
-        Description:
-            Compare two versions of the mesh: fewer negative volumes first, then
-            at most two inverted faces or else fewer, then the lower score, then
-            lower worst values.
-
-        Input:
-            other: check of the other version
-
-        Output:
-            return: true if this version is better
-    */
-
-    if (negative != other.negative)
-        return negative < other.negative;
-    // The solvers can run with up to two inverted faces, so those only add to the score.
-    const label allowed = 2;
-    if (max(inverted, allowed) != max(other.inverted, allowed))
-        return inverted < other.inverted;
-    if (score != other.score)
-        return score < other.score;
-    // Sum of the worst values relative to their limits.
-    auto worst = [](const qualityCheck& q) {
-        return q.maxAngle / q.limits.angle + q.maxSkewness / q.limits.skewness + q.maxRatio / q.limits.ratio;
-    };
-    return worst(*this) < worst(other);
 }
 
 void reportMeshStatistics(const fvMesh& mesh, const char* stage, bool detailed)

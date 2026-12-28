@@ -305,6 +305,37 @@ bool Foam::separable(const labelList& beyond, label a, label b)
     return varied(a, b) && varied(b, a);
 }
 
+Foam::point Foam::nearestOnLine(const pointField& line, const point& p, vector& tangent)
+{
+    /*
+        Description:
+            Find the place on a line that is nearest to a point.
+
+        Input:
+            line: vertices of the line
+            p: the point
+
+        Output:
+            tangent: direction of the line at this place
+            return: the place
+    */
+
+    scalar best = GREAT;
+    point place(p);
+    for (label i = 1; i < line.size(); ++i)
+    {
+        const vector d = line[i] - line[i - 1];
+        const point q = line[i - 1] + clamp(((p - line[i - 1]) & d) / (magSqr(d) + VSMALL), scalar(0), scalar(1)) * d;
+        if (magSqr(p - q) < best)
+        {
+            best = magSqr(p - q);
+            place = q;
+            tangent = normalised(d);
+        }
+    }
+    return place;
+}
+
 Foam::scalar Foam::smallerPiece(const face& f, label a, label b, const pointField& x)
 {
     /*
@@ -347,7 +378,8 @@ Foam::featureChains Foam::findFeatureChains(const fvMesh& mesh, const labelList&
 
         Output:
             x: the points that represent a line are moved onto it
-            return: the points on the lines, the corners and the polygon cuts needed
+            return: the points on the lines, the line of each, the corners and the
+                polygon cuts needed
     */
 
     // Wall points within a cell of a line, and the edges and diagonals between.
@@ -426,7 +458,8 @@ Foam::featureChains Foam::findFeatureChains(const fvMesh& mesh, const labelList&
     const List<edge> allSides(collect(sides)), allDiagonals(collect(diagonals));
 
     // Results in global point numbers.
-    labelList chain, pins;
+    labelList chain, pins, chainLine;
+    List<pointField> followed;
     pointField targets;
     List<edge> cuts;
     // Snapping may have moved points through a boundary plane.
@@ -571,6 +604,7 @@ Foam::featureChains Foam::findFeatureChains(const fvMesh& mesh, const labelList&
 
         DynamicList<label> chainPoints;
         DynamicList<point> chainTargets;
+        DynamicList<label> chainLines;
         DynamicList<edge> cutEdges;
         DynamicList<label> done;
         scalar captured = 0, missed = 0, small = 0;
@@ -814,6 +848,7 @@ Foam::featureChains Foam::findFeatureChains(const fvMesh& mesh, const labelList&
                 if ((i > 0 && i < last) || owner[p] < 0 || owner[p] == l || p == claim[c])
                 {
                     chainPoints.append(allIds[p]);
+                    chainLines.append(done.size() - 1);
                     chainTargets.append((i == 0 || i == last) && p == claim[c] ? corners[c] : locate(path, s[i]));
                     owner[p] = max(owner[p], l);
                 }
@@ -826,19 +861,25 @@ Foam::featureChains Foam::findFeatureChains(const fvMesh& mesh, const labelList&
         chain.transfer(chainPoints);
         targets.transfer(chainTargets);
         cuts.transfer(cutEdges);
+        chainLine.transfer(chainLines);
+        followed.setSize(done.size());
+        forAll(done, i) followed[i] = lines[done[i]].x;
     }
-    Pstream::broadcasts(UPstream::worldComm, chain, pins, targets, cuts);
+    Pstream::broadcasts(UPstream::worldComm, chain, pins, targets, cuts, chainLine, followed);
 
     // Back to local points.
     featureChains result;
     result.onLine.setSize(mesh.nPoints(), false);
     result.pinned.setSize(mesh.nPoints(), false);
+    result.line.setSize(mesh.nPoints(), -1);
+    result.lines.transfer(followed);
     Map<label> local;
     forAll(global, p) if (close[p]) local.insert(global[p], p);
     forAll(chain, i) if (local.found(chain[i]))
     {
         const label p = local[chain[i]];
         result.onLine[p] = true;
+        result.line[p] = chainLine[i];
         x[p] = targets[i];
     }
     for (label g : pins)

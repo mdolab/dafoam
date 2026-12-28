@@ -42,36 +42,27 @@ struct qualityLimits
     scalar angle = 70, skewness = 4, ratio = 100; // non-orthogonality [deg], skewness, volume ratio
 };
 
-// Faces that violate the limits, inverted faces, and cells without a positive volume.
+bool isFlat(const face& f, const pointField& x, bool wall);
+
+// Faces that violate the limits, inverted faces, faces without area, and cells without a positive volume.
 // Each bad face adds to the score, more the further it is past its limit:
 //     angle           log2(cos(limit)/cos(angle)), like the non-orthogonal correction
 //     skewness        2*log2(skewness/limit)
 //     volume ratio    log2(ratio/limit)
 //     inverted        4
+//     without area    4
 struct qualityCheck
 {
     const qualityLimits limits;
     label negative = 0; // number of cells without a positive volume
-    label inverted = 0, angle = 0, skewness = 0, ratio = 0; // number of bad faces
+    label inverted = 0, flat = 0, angle = 0, skewness = 0, ratio = 0; // number of bad faces
     scalar score = 0;
     scalar maxAngle = 0, maxSkewness = 0, maxRatio = 0;
-    boolList cells; // cells of the bad faces
+    // What is bad in each cell: no positive volume or area, inverted, score.
+    // Each face counts half in its two cells.
+    vectorField cost;
 
     qualityCheck(const fvMesh&, const qualityLimits&);
-
-    label bad() const
-    {
-        /*
-            Description:
-                Count everything that is bad.
-
-            Output:
-                return: number of bad faces and of cells without a positive volume
-        */
-
-        return negative + inverted + angle + skewness + ratio;
-    }
-    bool better(const qualityCheck& other) const;
 };
 
 void reportMeshStatistics(const fvMesh&, const char* stage, bool detailed = false);

@@ -40,12 +40,16 @@ struct featureChains
 {
     boolList onLine; // points that follow a line
     boolList pinned; // points at a corner of a line
+    labelList line; // line that each point follows, or -1
+    List<pointField> lines; // vertices of these lines
     edgeHashSet cuts; // polygon diagonals used by a line, in mesh points
 };
 
 List<labelList> facesBeyond(const fvMesh&, const labelList& patches);
 
 bool separable(const labelList& beyond, label a, label b);
+
+point nearestOnLine(const pointField& line, const point& p, vector& tangent);
 
 scalar smallerPiece(const face&, label a, label b, const pointField& x);
 
