@@ -579,8 +579,9 @@ class DAOPTION(object):
         #   shockSensor: Use "pressure" for pressure jumps or "entropy" for variations in p/rho^gamma.
         #     To match ADflow's viscous JST settings, use "entropy" with jst_k2=0.25 and jst_k4=0.0156.
         #   wallDissipation: Momentum jump at the no-slip walls in the 4th order dissipation. It mostly changes the
-        #     friction drag. Slip walls always use "skip".
-        #     "skip": No jump. Overpredicts the friction drag for a first-cell y+ of about 1 to 5.
+        #     friction drag, and does not change the velocity boundary condition. Slip walls always use "zeroGradient".
+        #     "zeroGradient": Same momentum behind the wall as in the wall cell (no jump). Overpredicts the friction drag
+        #       for a first-cell y+ of about 1 to 5.
         #     "mirror": Mirrored state behind the walls, as ADflow's halo cells. Use it for y+ below 3 only. It
         #       underpredicts the friction drag with wall functions (y+ above 20).
         #     "extrapolate": Continue the near-wall momentum slope through the walls. Use it for y+ below 1 or above 30.
@@ -660,7 +661,7 @@ class DAOPTION(object):
             "lowMach": False,
             "MachRef": -1.0,
             "shockSensor": "pressure",
-            "wallDissipation": "skip",
+            "wallDissipation": "zeroGradient",
             # Dimensional [min, max] bounds shared by all NewtonKrylov modes.
             # rho: kg/m^3. U: m/s, applied to each signed velocity component.
             # T: K. Both temperature limits apply to the conservative update.

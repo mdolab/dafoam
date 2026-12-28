@@ -74,11 +74,11 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
             << exit(FatalIOError);
     }
     entropySensor_ = (sensor == "entropy");
-    wallDissipation_ = rhoJST.getOrDefault<word>("wallDissipation", "skip");
-    if (wallDissipation_ != "skip" && wallDissipation_ != "mirror" && wallDissipation_ != "extrapolate")
+    wallDissipation_ = rhoJST.getOrDefault<word>("wallDissipation", "zeroGradient");
+    if (wallDissipation_ != "zeroGradient" && wallDissipation_ != "mirror" && wallDissipation_ != "extrapolate")
     {
         FatalIOErrorInFunction(rhoJST)
-            << "Unknown rhoJST.wallDissipation " << wallDissipation_ << ". Choose skip, mirror, or extrapolate."
+            << "Unknown rhoJST.wallDissipation " << wallDissipation_ << ". Choose zeroGradient, mirror, or extrapolate."
             << exit(FatalIOError);
     }
     const bool lowMach = rhoJST.getOrDefault<label>("lowMach", 0);
@@ -114,12 +114,14 @@ void DAResidualRhoJSTFoam::setWallMomentumJump(surfaceVectorField& dRhoU) const
     Description:
         Set the momentum jump at the wall faces that enters the undivided
         Laplacian d2W of the wall cells. The dissipation flux through the wall
-        is zero for all options. Slip walls always use skip: extrapolating only
-        the momentum there disturbs inviscid flows
+        is zero for all options, and the velocity boundary condition does not
+        change. Slip walls always use zeroGradient: extrapolating only the
+        momentum there disturbs inviscid flows
 
-        skip: zero jump. d2W of the wall cell is then a one-sided 1st
-        difference, so even a linear velocity profile gives 4th order
-        dissipation at the first face off the wall
+        zeroGradient: the state behind the wall is the state of the wall cell
+        (zero jump). d2W of the wall cell is then a one-sided 1st difference,
+        so even a linear velocity profile gives 4th order dissipation at the
+        first face off the wall
 
         mirror: jump to a mirrored state behind the wall, as the halo cells of
         structured solvers. The velocity relative to the wall is odd, while rho
@@ -135,7 +137,7 @@ void DAResidualRhoJSTFoam::setWallMomentumJump(surfaceVectorField& dRhoU) const
         dRhoU: momentum jump W_N - W_P of the faces, zero at the walls on input
     */
 
-    if (wallDissipation_ == "skip")
+    if (wallDissipation_ == "zeroGradient")
     {
         return;
     }

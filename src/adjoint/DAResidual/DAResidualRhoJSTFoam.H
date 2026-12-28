@@ -127,7 +127,7 @@ protected:
     label jst_normalizeLaplacian_;
     //@}
 
-    /// Momentum jump at the walls in the 4th order dissipation: skip, mirror, or extrapolate.
+    /// Momentum jump at the walls in the 4th order dissipation: zeroGradient, mirror, or extrapolate.
     word wallDissipation_;
 
     /// Internal JST acoustic scale: MachRef for low-Mach treatment, 1 otherwise.
