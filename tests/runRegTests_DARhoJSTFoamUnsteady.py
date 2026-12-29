@@ -49,6 +49,8 @@ daOptions = {
         # 20 time steps of 5e-5 s (about a quarter of the chord flow-through time), write the last step only
         "unsteady": {"active": True, "deltaT": 5e-5, "endTime": 1e-3, "writeInterval": 20, "checkpointInterval": 6},
         "shockSensor": "entropy",
+        # Cover the mirrored wall state and its unsteady adjoint. The default is extrapolate.
+        "wallDissipation": "mirror",
         "jst_coeffs": {"jst_k2": 0.25, "jst_k4": 0.0156},
         # each time step: ANK until the residual drops 1e-5 relative to the initial residual of that step
         "NewtonKrylov": {

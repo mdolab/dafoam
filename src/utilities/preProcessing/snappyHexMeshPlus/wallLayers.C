@@ -23,6 +23,9 @@
 #include "removeCells.H"
 #include "mapPolyMesh.H"
 #include "syncTools.H"
+#include "regionSplit.H"
+#include "indexedOctree.H"
+#include "treeDataPoint.H"
 #include "triSurfaceMesh.H"
 #include "unitConversion.H"
 #include <algorithm>
@@ -105,6 +108,8 @@ public:
     labelList owner; // patch that holds each wall point, or -1
     boolList curve; // wall point that follows a feature line
     boolList pinned; // wall point at a corner of a feature line
+    labelList line; // feature line of each wall point, or -1
+    List<pointField> lines; // vertices of the feature lines
     boolList bridge; // wall point that closes a slot, with no surface below it
     scalarField size; // local wall cell size at wall points
     vectorField plane; // normal of other boundaries through a point
@@ -245,11 +250,13 @@ public:
 
         featureChains chains(findFeatureChains(
             mesh_, patches, features_, size, planes, octree, [this](const pointField& p, const vectorField& along) {
-                return folds(p, along);
+                return folds(p, along, fluidSide(p));
             },
             x));
         curve.transfer(chains.onLine);
         pinned.transfer(chains.pinned);
+        line.transfer(chains.line);
+        lines.transfer(chains.lines);
         leaveLines(x);
         return chains.cuts;
     }
@@ -285,7 +292,8 @@ public:
             onLine.append(i);
             places.append(hits[i].point());
         }
-        const boolList fold(folds(pointField(places), vectorField(tangents, onLine)));
+        const vectorField out(intoFluid(mesh_.points()));
+        const boolList fold(folds(pointField(places), vectorField(tangents, onLine), vectorField(out, labelList(ids, onLine))));
         label found = 0;
         forAll(onLine, i) if (fold[i])
         {
@@ -436,8 +444,27 @@ public:
 
         curve = boolList(curve, pointMap);
         pinned = boolList(pinned, pointMap);
+        line = labelList(line, pointMap);
         if (bridge.size())
             bridge = boolList(bridge, pointMap);
+    }
+
+    void leaveCurves(const boolList& points)
+    {
+        /*
+            Description:
+                Let points leave their feature line, so that they slide on the
+                surface. The mesh then rounds the edge off there.
+
+            Input:
+                points: true for the points
+        */
+
+        forAll(points, p) if (points[p])
+        {
+            curve[p] = pinned[p] = false;
+            line[p] = -1;
+        }
     }
 
     void project(pointField& x, List<char>& kind, vectorField& axis)
@@ -455,11 +482,11 @@ public:
         */
 
         List<DynamicList<label>> groups(geometry_.size());
-        DynamicList<label> lines;
+        DynamicList<label> onLine;
         forAll(owner, p) if (owner[p] >= 0)
         {
             if (curve[p])
-                lines.append(p);
+                onLine.append(p);
             else if (!bridge.size() || !bridge[p])
                 groups[stl[owner[p]]].append(p);
         }
@@ -481,23 +508,23 @@ public:
                             some.append(p);
                     ids.transfer(some);
                 };
-                keep(lines);
+                keep(onLine);
                 for (auto& ids : groups)
                     keep(ids);
             }
-            labelList which;
             List<pointIndexHit> hits;
-            vectorField tangents;
-            features_.findNearestEdge(pointField(x, lines), sqr(2 * scalarField(size, lines)), which, hits, tangents);
-            forAll(lines, i)
+            for (label p : onLine)
             {
-                const label p = lines[i];
-                if (pinned[p] || !hits[i].hit())
+                if (pinned[p])
                 {
                     kind[p] = FIXED;
                     continue;
                 }
-                const vector along(normalised(tangents[i]));
+                // Each point keeps its own line. On the nearest one, points of
+                // two lines close together could end up on the same line, and
+                // the wall face between them would have no area.
+                vector along(Zero);
+                const point place(nearestOnLine(lines[line[p]], x[p], along));
                 // A point of a line in the symmetry plane, such as a sharp
                 // trailing edge, slides along it. Lines that leave the plane
                 // do not hold it, or it would end up at their crossing.
@@ -506,7 +533,7 @@ public:
                     groups[stl[owner[p]]].append(p);
                     continue;
                 }
-                x[p] = onPlane(p, hits[i].point());
+                x[p] = onPlane(p, place);
                 axis[p] = along;
                 kind[p] = LINE;
             }
@@ -534,6 +561,144 @@ public:
             smoothBridges(x, kind);
         // Copies of a point on several ranks must agree exactly.
         syncTools::syncPointList(mesh_, x, minMagSqrEqOp<point>(), point::uniform(GREAT));
+    }
+
+    vectorField intoFluid(const pointField& x) const
+    {
+        /*
+            Description:
+                Get the direction from each wall point into the fluid, from the wall
+                faces around it.
+
+            Input:
+                x: mesh points
+
+            Output:
+                return: unit vector at each wall point; zero at other points
+        */
+
+        vectorField normal(mesh_.nPoints(), Zero);
+        for (label k : patches)
+            for (const face& f : mesh_.boundaryMesh()[k])
+            {
+                const vector n(normalised(f.areaNormal(x)));
+                for (label p : f)
+                    normal[p] -= n;
+            }
+        syncTools::syncPointList(mesh_, normal, plusEqOp<vector>(), vector(Zero));
+        for (vector& n : normal)
+            n.normalise();
+        return normal;
+    }
+
+    vectorField fluidSide(const pointField& places) const
+    {
+        /*
+            Description:
+                Find the direction into the fluid at places near the wall.
+
+            Input:
+                places: the places; the same list on all ranks
+
+            Output:
+                return: direction at the nearest wall point; zero if there is none
+                    within two cells
+        */
+
+        const vectorField normal(intoFluid(mesh_.points()));
+        DynamicList<label> ids;
+        forAll(normal, p) if (normal[p] != vector::zero) ids.append(p);
+        const pointField x(mesh_.points(), ids);
+        scalarField distance(places.size(), GREAT);
+        vectorField out(places.size(), Zero);
+        if (ids.size())
+        {
+            treeBoundBox box(x);
+            box.grow(1e-3 * box.mag() + SMALL);
+            const indexedOctree<treeDataPoint> tree(treeDataPoint(x), box, 8, 10, 3.0);
+            const scalar reach = 2 * max(scalarField(size, ids));
+            forAll(places, i)
+            {
+                const pointIndexHit hit(tree.findNearest(places[i], sqr(reach)));
+                if (hit.hit() && mag(hit.point() - places[i]) < 2 * size[ids[hit.index()]])
+                {
+                    distance[i] = mag(hit.point() - places[i]);
+                    out[i] = normal[ids[hit.index()]];
+                }
+            }
+        }
+        // Take the nearest one of all ranks. Copies of a point agree.
+        scalarField nearest(distance);
+        Pstream::listReduce(nearest, minOp<scalar>());
+        forAll(out, i) if (distance[i] > nearest[i]) out[i] = Zero;
+        Pstream::listReduce(out, sumOp<vector>());
+        for (vector& n : out)
+            n.normalise();
+        return out;
+    }
+
+    label limitToGaps(const pointField& x, scalarField& height) const
+    {
+        /*
+            Description:
+                Lower the layers in narrow gaps, such as between a wheel and the
+                floor. The layers of each side get a third of the gap, so that a
+                third remains for the cells between them, but at least half a
+                cell. Only a wall within 30 degrees of parallel counts. In a wider
+                corner, the layers of both sides meet along its middle and need
+                no lower height.
+
+            Input:
+                x: mesh points
+                height: height of all layers at each wall point
+
+            Output:
+                height: the lowered values
+                return: number of points where the gap limits the layers
+        */
+
+        const vectorField normal(intoFluid(x));
+        DynamicList<label> ids;
+        DynamicList<point> start, end;
+        forAll(owner, p) if (owner[p] >= 0 && normal[p] != vector::zero)
+        {
+            const vector& n = normal[p];
+            ids.append(p);
+            // A gap in the mesh holds at least a cell. A closer surface is not
+            // the other side, but a joint or an inner side of the same part.
+            start.append(x[p] + size[p] * n);
+            end.append(x[p] + max(3 * height[p], 1.01 * size[p]) * n);
+        }
+        scalarField gap(ids.size(), GREAT), facing(ids.size(), Zero);
+        for (label s : surfaces)
+        {
+            List<pointIndexHit> hits;
+            vectorField normals;
+            geometry_[s].findLine(pointField(start), pointField(end), hits);
+            geometry_[s].getNormal(hits, normals);
+            forAll(ids, i) if (hits[i].hit() && mag(hits[i].point() - x[ids[i]]) < gap[i])
+            {
+                gap[i] = mag(hits[i].point() - x[ids[i]]);
+                facing[i] = mag(normals[i] & vector(normalised(end[i] - start[i])));
+            }
+        }
+        boolList limited(mesh_.nPoints(), false);
+        forAll(ids, i)
+        {
+            const label p = ids[i];
+            const scalar most = max(gap[i] / 3, 0.5 * size[p]);
+            if (facing[i] > Foam::cos(degToRad(30.0)) && height[p] > most)
+            {
+                height[p] = most;
+                limited[p] = true;
+            }
+        }
+        syncTools::syncPointList(mesh_, height, minEqOp<scalar>(), GREAT);
+        syncTools::syncPointList(mesh_, limited, orEqOp<bool>(), false);
+        const bitSet master(syncTools::getMasterPoints(mesh_));
+        label count = 0;
+        forAll(limited, p) count += limited[p] && master[p];
+        return returnReduce(count, sumOp<label>());
     }
 
     vectorField normals(const pointField& x) const
@@ -566,17 +731,21 @@ public:
         return n;
     }
 
-    boolList folds(const pointField& x, const vectorField& along) const
+    boolList folds(const pointField& x, const vectorField& along, const vectorField& out) const
     {
         /*
             Description:
-                Check if the surface folds across a line. The normals are compared
-                close to either side, above and below the surface, so that both
-                kinds of corner show.
+                Check if the surface folds across a line, as seen from the fluid.
+                Two short rays hit the surface close to either side of the line.
+                Parts that meet in a flush joint do not fold, although their inner
+                sides do. Without a fluid side, the normals are compared close to
+                either side, above and below the surface, so that both kinds of
+                corner show.
 
             Input:
                 x: places on the line
                 along: direction of the line at these places
+                out: direction into the fluid at these places, or zero
 
             Output:
                 return: true where it folds
@@ -590,6 +759,32 @@ public:
             const scalarField cosine(up & normals(x + beside * (at.x() * side + at.y() * up)));
             forAll(x, i) result[i] = result[i] || cosine[i] < Foam::cos(degToRad(15.0));
         }
+
+        // A ray that misses goes past a sharp edge.
+        vectorField hitNormals[2];
+        const vectorField across(out ^ along);
+        for (const label k : {0, 1})
+        {
+            const pointField start(x + beside * (4 * out + (k ? 1 : -1) * across)), end(start - 12 * beside * out);
+            scalarField distance(x.size(), GREAT);
+            hitNormals[k].setSize(x.size(), Zero);
+            for (label s : surfaces)
+            {
+                List<pointIndexHit> hits;
+                vectorField found;
+                geometry_[s].findLine(start, end, hits);
+                geometry_[s].getNormal(hits, found);
+                forAll(x, i) if (hits[i].hit() && mag(hits[i].point() - start[i]) < distance[i])
+                {
+                    distance[i] = mag(hits[i].point() - start[i]);
+                    // The normals of the parts can point either way.
+                    hitNormals[k][i] = (found[i] & out[i]) < 0 ? -found[i] : found[i];
+                }
+            }
+        }
+        // The rays need a line that is not along them.
+        forAll(x, i) if (mag(across[i]) > 0.5)
+            result[i] = (hitNormals[0][i] & hitNormals[1][i]) < Foam::cos(degToRad(15.0));
         return result;
     }
 
@@ -1730,6 +1925,85 @@ void removeWallCells(meshRefinement& refiner, const labelHashSet& cells)
     }
     refiner.doRemoveCells(removed, exposed, patches, remover);
 }
+
+labelPair keepBetter(const polyMesh& mesh, const pointField& x, const vectorField& now, pointField& bestX, vectorField& cost)
+{
+    /*
+        Description:
+            Compare a new version of the seed with the best one, separately at
+            each place that changed, so that a fault at one place does not undo a
+            repair at another. A version is better with fewer negative volumes and
+            faces without area, then with fewer inverted faces, then with a lower
+            score.
+
+        Input:
+            mesh: the seed mesh
+            x: points of the new version
+            now: what is bad in each cell of the new version, see qualityCheck
+
+        Output:
+            bestX: points, updated at the places that are better
+            cost: what is bad in each cell of the best version, updated like bestX
+            return: number of places, and how many of them were updated
+    */
+
+    // Moved points, without round-off.
+    const scalar tolerance = 1e-12 * mesh.bounds().mag();
+    boolList moved(x.size());
+    forAll(x, p) moved[p] = mag(x[p] - bestX[p]) > tolerance;
+    // One row of cells more, since the faces to their neighbours change too.
+    boolList changed(mesh.nCells(), false);
+    for (label ring = 0; ring < 2; ++ring)
+    {
+        syncTools::syncPointList(mesh, moved, orEqOp<bool>(), false);
+        forAll(changed, c) for (label p : mesh.cellPoints()[c]) changed[c] = changed[c] || moved[p];
+        forAll(changed, c) if (changed[c]) for (label p : mesh.cellPoints()[c]) moved[p] = true;
+    }
+
+    // Connected changed cells are one place.
+    boolList outside;
+    syncTools::swapBoundaryCellList(mesh, changed, outside);
+    boolList blocked(mesh.nFaces(), false);
+    forAll(blocked, f)
+    {
+        if (mesh.isInternalFace(f))
+            blocked[f] = changed[mesh.faceOwner()[f]] != changed[mesh.faceNeighbour()[f]];
+        else if (mesh.boundaryMesh()[mesh.boundaryMesh().whichPatch(f)].coupled())
+            blocked[f] = changed[mesh.faceOwner()[f]] != outside[f - mesh.nInternalFaces()];
+    }
+    const regionSplit places(mesh, blocked);
+    vectorField gain(places.nRegions(), Zero);
+    boolList used(places.nRegions(), false);
+    forAll(changed, c) if (changed[c])
+    {
+        gain[places[c]] += cost[c] - now[c];
+        used[places[c]] = true;
+    }
+    Pstream::listCombineReduce(gain, plusEqOp<vector>());
+    Pstream::listCombineReduce(used, orEqOp<bool>());
+    boolList keep(places.nRegions());
+    labelPair counts(0, 0);
+    forAll(keep, r)
+    {
+        const vector& v = gain[r];
+        // The counts are sums of halves.
+        keep[r] = used[r] && (mag(v.x()) > 0.1 ? v.x() > 0 : mag(v.y()) > 0.1 ? v.y() > 0
+                                                                              : v.z() > 1e-6);
+        counts.first() += used[r];
+        counts.second() += keep[r];
+    }
+
+    boolList update(x.size(), false);
+    forAll(changed, c) if (changed[c] && keep[places[c]])
+    {
+        cost[c] = now[c];
+        for (label p : mesh.cellPoints()[c])
+            update[p] = true;
+    }
+    syncTools::syncPointList(mesh, update, orEqOp<bool>(), false);
+    forAll(update, p) if (update[p]) bestX[p] = x[p];
+    return counts;
+}
 }
 
 void Foam::cleanWallTopology(meshRefinement& refiner)
@@ -2029,6 +2303,8 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
         const scalar r = clamp(Foam::pow(last / thinnest, 1.0 / (layers - 1)), min(scalar(1.1), growth), growth);
         height[p] = min(thinnest, last / Foam::pow(r, layers - 1)) * (Foam::pow(r, layers) - 1) / (r - 1);
     }
+    const label narrow = wall.limitToGaps(x, height);
+    Info << "Layers lowered in narrow gaps at " << narrow << " wall points" << endl;
     limitSlope(mesh, wall, x, height);
 
     // Make room by moving the cells outside away first. At a knife edge the
@@ -2249,7 +2525,7 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
     Info << "    repair faces above: non-orthogonality " << limits.angle << ", skewness " << limits.skewness << ", volume ratio " << limits.ratio << "; minimum thickness " << minThickness << endl;
     pointField bestX;
     labelList origin;
-    autoPtr<qualityCheck> best;
+    vectorField cost; // what is bad in each seed cell, in the best version
     auto cut = [&]() {
         mesh.movePoints(x);
         mesh.moving(false);
@@ -2257,7 +2533,41 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
         malloc_trim(0);
         return cutLayers(mesh, core, wall.patches, layers, thinnest, growth, origin);
     };
+    // Count the wall faces without area, and mark their points and the points
+    // above them.
+    auto flatWallFaces = [&](const pointField& x, boolList& points) {
+        points = boolList(np, false);
+        label count = 0;
+        for (label k : wall.patches)
+            for (const face& f : mesh.boundaryMesh()[k])
+                if (isFlat(f, x, true))
+                {
+                    ++count;
+                    for (label p : f)
+                    {
+                        points[p] = true;
+                        if (core[p] >= 0)
+                            points[core[p]] = true;
+                    }
+                }
+        return returnReduce(count, sumOp<label>());
+    };
     boolList bad; // points of seed cells with bad faces, in the best version
+    boolList broken; // the same for inverted cells and faces without area
+    // Print the counts. Two decimals are enough.
+    auto report = [&](const qualityCheck& q) {
+        auto rounded = [](scalar v) {
+            return word::printf("%.2f", v);
+        };
+        Info << "        score               " << rounded(q.score) << nl
+             << "        negative volumes    " << q.negative << nl
+             << "        inverted faces      " << q.inverted << nl
+             << "        zero-area faces     " << q.flat << nl
+             << "        non-orthogonality   " << q.angle << " bad faces, max " << rounded(q.maxAngle) << nl
+             << "        skewness            " << q.skewness << " bad faces, max " << rounded(q.maxSkewness) << nl
+             << "        volume ratio        " << q.ratio << " bad faces, max " << rounded(q.maxRatio) << nl
+             << "        time                " << mesh.time().elapsedClockTime() << " s" << endl;
+    };
     for (label pass = 0; pass <= passes; ++pass)
     {
         if (pass)
@@ -2266,6 +2576,11 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
             x = bestX;
             if (pass > 1)
             {
+                // Two feature lines closer together than the cells can leave no
+                // valid cell between them. Give up the lines at such places only.
+                wall.leaveCurves(broken);
+                wall.project(x, opt.kind, opt.axis);
+                straighten();
                 scalarField lower(height);
                 forAll(core, w) if (core[w] >= 0 && (bad[w] || bad[core[w]])) lower[w] = max(0.7 * lower[w], minThickness * wanted[w]);
                 syncTools::syncPointList(mesh, lower, minEqOp<scalar>(), GREAT);
@@ -2279,6 +2594,9 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
             const label inverted = opt.inverted;
             optimiser local(opt.focus(bad, 2));
             const boolList inside(local.movable());
+            // Only this region changes.
+            forAll(x, p) if (!inside[p]) x[p] = bestX[p];
+            straighten();
             for (label i = 0; i < 6; ++i)
             {
                 // The wall slides, except at the end of a pass.
@@ -2299,49 +2617,58 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
                     straighten();
                 }
             }
-            // Where this left an inverted corner, go back to the best positions
-            // there and keep the rest.
+            // Where this left an inverted corner or a wall face without area, go
+            // back to the best positions there and keep the rest.
+            boolList back;
+            const label flat = flatWallFaces(bestX, back);
             opt.evaluate(x, g);
-            for (label i = 0; i < 30 && opt.inverted > inverted; ++i)
+            for (label i = 0; i < 30; ++i)
             {
-                boolList back(np, false);
-                for (label p : opt.tangled)
-                    back[p] = true;
+                const bool flattened = flatWallFaces(x, back) > flat;
+                if (!flattened && opt.inverted <= inverted)
+                    break;
+                if (!flattened)
+                    back = false;
+                if (opt.inverted > inverted)
+                    for (label p : opt.tangled)
+                        back[p] = true;
                 syncTools::syncPointList(mesh, back, orEqOp<bool>(), false);
                 forAll(back, p) if (back[p]) x[p] = bestX[p];
                 opt.evaluate(x, g);
             }
         }
-        // Do not keep the cut mesh, since two of them may not fit in memory.
-        auto quality = autoPtr<qualityCheck>::New(cut()(), limits);
-        const bool better = !best || quality().better(best());
-        // Two decimals are enough to compare the versions.
-        auto rounded = [](scalar v) {
-            return std::round(100 * v) / 100;
-        };
-        Info << "    ";
-        if (pass)
-            Info << "after repair " << pass;
-        else
-            Info << "before repair";
-        Info << ": score " << rounded(quality().score) << (better ? ", kept" : ", dropped") << nl
-             << "        negative volumes    " << quality().negative << nl
-             << "        inverted faces      " << quality().inverted << nl
-             << "        non-orthogonality   " << quality().angle << " bad faces, max " << rounded(quality().maxAngle) << nl
-             << "        skewness            " << quality().skewness << " bad faces, max " << rounded(quality().maxSkewness) << nl
-             << "        volume ratio        " << quality().ratio << " bad faces, max " << rounded(quality().maxRatio) << nl
-             << "        time                " << mesh.time().elapsedClockTime() << " s" << endl;
-        if (!pass)
-            reportTime("cut and check the first time");
-        if (better)
+        vectorField now(mesh.nCells(), Zero);
         {
-            bestX = x;
-            bad = boolList(np, false);
-            forAll(quality().cells, c) if (quality().cells[c]) for (label p : mesh.cellPoints()[origin[c]]) bad[p] = true;
-            syncTools::syncPointList(mesh, bad, orEqOp<bool>(), false);
-            best = std::move(quality);
+            const auto layered = cut();
+            const qualityCheck quality(layered(), limits);
+            forAll(origin, c) now[origin[c]] += quality.cost[c];
+            if (pass)
+                Info << "    after repair " << pass << ":" << nl;
+            else
+                Info << "    before repair:" << nl;
+            report(quality);
         }
-        if (!best().bad())
+        if (pass)
+        {
+            const labelPair places(keepBetter(mesh, x, now, bestX, cost));
+            Info << "        kept                at " << places.second() << " of " << places.first() << " places" << endl;
+        }
+        else
+        {
+            reportTime("cut and check the first time");
+            bestX = x;
+            cost = now;
+        }
+        bad = boolList(np, false);
+        broken = bad;
+        forAll(cost, c) for (label p : mesh.cellPoints()[c])
+        {
+            bad[p] = bad[p] || cost[c] != vector::zero;
+            broken[p] = broken[p] || cost[c].x() > 0 || cost[c].y() > 0;
+        }
+        syncTools::syncPointList(mesh, bad, orEqOp<bool>(), false);
+        syncTools::syncPointList(mesh, broken, orEqOp<bool>(), false);
+        if (!returnReduceOr(bad.found(true)))
             break;
     }
     reportTime("repair the bad faces");
@@ -2351,6 +2678,9 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
     mesh.setInstance(instance);
     wall.classify(octree);
     reportDistance();
-    writeLayers(cut()(), wall.patches, origin, layers, instance);
+    auto layered = cut();
+    Info << "    best version:" << nl;
+    report(qualityCheck(layered(), limits));
+    writeLayers(layered(), wall.patches, origin, layers, instance);
     reportTime("cut and write the best mesh");
 }

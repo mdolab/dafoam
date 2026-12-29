@@ -11,6 +11,7 @@
 #include "orthogonalSnGrad.H"
 #include "emptyFvPatch.H"
 #include "cyclicFvPatch.H"
+#include "wallFvPatch.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -73,6 +74,13 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
             << exit(FatalIOError);
     }
     entropySensor_ = (sensor == "entropy");
+    wallDissipation_ = rhoJST.getOrDefault<word>("wallDissipation", "extrapolate");
+    if (wallDissipation_ != "zeroGradient" && wallDissipation_ != "mirror" && wallDissipation_ != "extrapolate")
+    {
+        FatalIOErrorInFunction(rhoJST)
+            << "Unknown rhoJST.wallDissipation " << wallDissipation_ << ". Choose zeroGradient, mirror, or extrapolate."
+            << exit(FatalIOError);
+    }
     const bool lowMach = rhoJST.getOrDefault<label>("lowMach", 0);
     if (lowMach)
     {
@@ -93,12 +101,107 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
     jst_zeta_ = lowMach ? machRef_ : scalar(1.0);
 
     Info << "DAResidualRhoJSTFoam: jst_k2: " << jst_k2_ << ", jst_k4: " << jst_k4_
-         << ", shockSensor: " << sensor << ", jst_sigma: " << jst_sigma_
+         << ", shockSensor: " << sensor << ", wallDissipation: " << wallDissipation_ << ", jst_sigma: " << jst_sigma_
          << ", jst_zeta: " << jst_zeta_ << ", jst_maxWeightSkew: " << jst_maxWeightSkew_
          << ", jst_normalizeLaplacian: " << jst_normalizeLaplacian_
          << ", inviscid: " << inviscid_ << endl;
 }
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+void DAResidualRhoJSTFoam::setWallMomentumJump(surfaceVectorField& dRhoU) const
+{
+    /*
+    Description:
+        Set the momentum jump at the wall faces that enters the undivided
+        Laplacian d2W of the wall cells. The dissipation flux through the wall
+        is zero for all options, and the velocity boundary condition does not
+        change. Slip walls always use zeroGradient: extrapolating only the
+        momentum there disturbs inviscid flows
+
+        zeroGradient: the state behind the wall is the state of the wall cell
+        (zero jump). d2W of the wall cell is then a one-sided 1st difference,
+        so even a linear velocity profile gives 4th order dissipation at the
+        first face off the wall
+
+        mirror: jump to a mirrored state behind the wall, as the halo cells of
+        structured solvers. The velocity relative to the wall is odd, while rho
+        and rhoH are even, so their jumps stay zero
+
+        extrapolate: continue the momentum slope of the opposite face of the
+        wall cell, so the wall-normal part of d2W is zero (the second boundary
+        closure of Swanson and Turkel, ICASE Report 87-29). It does not use the
+        jump between the first cell and the wall, which is large in the log
+        layer (wall functions)
+
+    Input/Output:
+        dRhoU: momentum jump W_N - W_P of the faces, zero at the walls on input
+    */
+
+    if (wallDissipation_ == "zeroGradient")
+    {
+        return;
+    }
+
+    const fvMesh& mesh = mesh_;
+    forAll(mesh.boundary(), patchI)
+    {
+        const fvPatch& patch = mesh.boundary()[patchI];
+        // slip walls have no boundary layer: they keep the zero jump
+        if (!isA<wallFvPatch>(patch) || !U_.boundaryField()[patchI].fixesValue())
+        {
+            continue;
+        }
+
+        vectorField& dRhoUWall = dRhoU.boundaryFieldRef()[patchI];
+        if (wallDissipation_ == "mirror")
+        {
+            const vectorField rhoUP(rhoU_.boundaryField()[patchI].patchInternalField());
+            const scalarField rhoP(rho_.boundaryField()[patchI].patchInternalField());
+            dRhoUWall = 2.0 * (rhoP * U_.boundaryField()[patchI] - rhoUP);
+            continue;
+        }
+
+        const labelUList& faceCells = patch.faceCells();
+        const vectorField nf(patch.nf());
+        forAll(faceCells, faceI)
+        {
+            const label cellI = faceCells[faceI];
+            // the opposite face has the outward normal closest to minus the wall normal
+            scalar minCos = 0.0;
+            vector jump = vector::zero;
+            for (const label cellFaceI : mesh.cells()[cellI])
+            {
+                const bool isOwner = (mesh.faceOwner()[cellFaceI] == cellI);
+                vector n = mesh.faceAreas()[cellFaceI] / (mag(mesh.faceAreas()[cellFaceI]) + VSMALL);
+                if (!isOwner)
+                {
+                    n = -n;
+                }
+                const scalar cosA = n & nf[faceI];
+                if (cosA >= minCos)
+                {
+                    continue;
+                }
+                // jump from this cell to its neighbour through the face
+                if (cellFaceI < mesh.nInternalFaces())
+                {
+                    minCos = cosA;
+                    jump = isOwner ? dRhoU[cellFaceI] : vector(-dRhoU[cellFaceI]);
+                }
+                else
+                {
+                    const label patchJ = mesh.boundaryMesh().whichPatch(cellFaceI);
+                    if (mesh.boundary()[patchJ].coupled())
+                    {
+                        minCos = cosA;
+                        jump = dRhoU.boundaryField()[patchJ][cellFaceI - mesh.boundaryMesh()[patchJ].start()];
+                    }
+                }
+            }
+            dRhoUWall[faceI] = -jump;
+        }
+    }
+}
 
 void DAResidualRhoJSTFoam::clear()
 {
@@ -408,6 +511,7 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
         zeroNonCoupledBoundary(dRho);
         zeroNonCoupledBoundary(dRhoU);
         zeroNonCoupledBoundary(dRhoH);
+        setWallMomentumJump(dRhoU);
 
         // undivided Laplacian d2W_P = sum_f (W_N - W_P) of each cell.
         // fvc::div divides by the cell volume, so multiply it back. The

@@ -129,15 +129,15 @@ assert quality["maxNonOrtho"] < 65 and quality["maxSkewness"] < 3 and quality["m
 strict = ["foamDictionary", "-entry", "wallLayers/repairMaxNonOrtho", "-set", "50", "system/snappyHexMeshDict"]
 mesher = run([strict, *mesh_commands])["mpirun"]
 check_layers(mesher)
-# Each version prints its score, whether it is kept, and its numbers of negative volumes and inverted faces.
-versions = re.findall(
-    r"(?:before|after) repair.*: score (\S+), (kept|dropped)\n\s+negative volumes\s+(\d+)\n\s+inverted faces\s+(\d+)",
+# The mesh before the repair and the best one, which is written, print their score and numbers of negative volumes,
+# inverted faces and faces without area.
+before, best = re.findall(
+    r"(?:before repair|best version):\n\s+score\s+(\S+)\n\s+negative volumes\s+(\d+)\n\s+inverted faces\s+(\d+)"
+    r"\n\s+zero-area faces\s+(\d+)",
     mesher,
 )
-kept = [v for v in versions if v[1] == "kept"]
-# The last kept version is written. It must be better than the one before the repair.
-assert len(kept) > 1 and float(kept[-1][0]) < float(kept[0][0]), mesher
-assert kept[-1][2:] == ("0", "0"), mesher
+assert float(best[0]) < float(before[0]), mesher
+assert best[1:] == ("0", "0", "0"), mesher
 
 # testFuncs initializes MPI. Import it after the external four-rank mesher exits.
 from testFuncs import reg_write_dict

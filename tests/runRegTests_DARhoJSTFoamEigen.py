@@ -45,6 +45,8 @@ daOptions = {
     "useAD": {"mode": "none"},
     "rhoJST": {
         "shockSensor": "entropy",
+        # Cover the zero momentum jump at the walls. The default is extrapolate.
+        "wallDissipation": "zeroGradient",
         "jst_coeffs": {"jst_k2": 0.25, "jst_k4": 0.0156},
         # the eigenvalue problem is linearized about the steady state, so converge it tightly
         "NewtonKrylov": {
