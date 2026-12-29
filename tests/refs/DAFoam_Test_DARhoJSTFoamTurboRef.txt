@@ -1,33 +1,33 @@
 Dictionary Key: cruise.aero_post.functionals.CMZ
-@value         0.1043137256927875 1e-10 1e-12
+@value         0.1014684316823054 1e-10 1e-12
 Dictionary Key: cruise.aero_post.functionals.MFR
-@value         0.5639822671668356 1e-10 1e-12
+@value         0.5583140600102948 1e-10 1e-12
 Dictionary Key: cruise.aero_post.functionals.TPR
-@value         1.0481609593160817 1e-10 1e-12
+@value         1.0472637266767904 1e-10 1e-12
 Dictionary Key: cruise.aero_post.functionals.CMZ
 Dictionary Key: pOut0-Adjoint
-@value        -0.0000201520899605 1e-08 1e-12
+@value        -0.0000217015662052 1e-08 1e-12
 Dictionary Key: pOut0-ForwardAD
-@value        -0.0000201520899605 1e-08 1e-12
+@value        -0.0000217015662052 1e-08 1e-12
 Dictionary Key: shape0-Adjoint
-@value         0.4262804494736857 1e-08 1e-12
+@value         0.4188439547595234 1e-08 1e-12
 Dictionary Key: shape0-ForwardAD
-@value         0.4262804494736564 1e-08 1e-12
+@value         0.4188439547595368 1e-08 1e-12
 Dictionary Key: cruise.aero_post.functionals.MFR
 Dictionary Key: pOut0-Adjoint
-@value        -0.0001298776053275 1e-08 1e-12
+@value        -0.0001391702668617 1e-08 1e-12
 Dictionary Key: pOut0-ForwardAD
-@value        -0.0001298776053275 1e-08 1e-12
+@value        -0.0001391702668617 1e-08 1e-12
 Dictionary Key: shape0-Adjoint
-@value         0.5265897162386481 1e-08 1e-12
+@value         0.5359043944353516 1e-08 1e-12
 Dictionary Key: shape0-ForwardAD
-@value         0.5265897162384324 1e-08 1e-12
+@value         0.5359043944352826 1e-08 1e-12
 Dictionary Key: cruise.aero_post.functionals.TPR
 Dictionary Key: pOut0-Adjoint
-@value        -0.0000012811391710 1e-08 1e-12
+@value        -0.0000019581683078 1e-08 1e-12
 Dictionary Key: pOut0-ForwardAD
-@value        -0.0000012811391710 1e-08 1e-12
+@value        -0.0000019581683078 1e-08 1e-12
 Dictionary Key: shape0-Adjoint
-@value         0.1486031789891650 1e-08 1e-12
+@value         0.1452698385916060 1e-08 1e-12
 Dictionary Key: shape0-ForwardAD
-@value         0.1486031789891450 1e-08 1e-12
+@value         0.1452698385916084 1e-08 1e-12

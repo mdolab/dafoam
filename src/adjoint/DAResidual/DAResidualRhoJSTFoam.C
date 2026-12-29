@@ -74,7 +74,7 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
             << exit(FatalIOError);
     }
     entropySensor_ = (sensor == "entropy");
-    wallDissipation_ = rhoJST.getOrDefault<word>("wallDissipation", "zeroGradient");
+    wallDissipation_ = rhoJST.getOrDefault<word>("wallDissipation", "extrapolate");
     if (wallDissipation_ != "zeroGradient" && wallDissipation_ != "mirror" && wallDissipation_ != "extrapolate")
     {
         FatalIOErrorInFunction(rhoJST)
