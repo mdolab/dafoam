@@ -32,9 +32,17 @@ daOptions = {
     "solverName": "DARhoJSTFoam",
     "useAD": {"mode": "none"},
     "rhoJST": {
+        # Preserve the wall treatment used for the reference results.
+        "wallDissipation": "extrapolate",
         # Four physical steps exercise the initial backward Euler step and BDF2.
         "unsteady": {"active": True, "deltaT": 5e-5, "endTime": 2e-4, "writeInterval": 4},
         "NewtonKrylov": {
+            # Keep the linear solves consistent with the reference time history.
+            "gmresRelTol": 0.01,
+            "gmresMaxIters": 100,
+            "asmOverlap": 2,
+            "globalPCIters": 2,
+            "localPCIters": 3,
             "ANK_maxIters": 60,
             "NK_maxIters": 0,
             "finalRelTol": 1e-5,

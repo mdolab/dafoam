@@ -52,6 +52,8 @@ daOptions = {
     "primalMinResTol": 1.0e-12,
     "primalMinResTolDiff": 1e4,
     "rhoJST": {
+        # Preserve the wall treatment used for the reference results.
+        "wallDissipation": "extrapolate",
         "shockSensor": "entropy",
         "jst_coeffs": {"jst_k2": 0.25, "jst_k4": 0.04},
         "NewtonKrylov": {
