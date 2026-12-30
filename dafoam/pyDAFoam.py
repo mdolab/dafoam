@@ -612,8 +612,12 @@ class DAOPTION(object):
         #   ANK_maxIters, ANK_exitTol: Raise maxIters if the residual is still falling when the limit is reached.
         #   ANKE_maxIters, ANKE_exitTol: Set ANKE_maxIters > 0 to use the exact Jacobian-vector products if late ANK
         #     progress stalls.
-        #   NK_maxIters: Newton iterations to refine the solution. NK starts only if the previous mode ended at its
-        #     exitTol. Set to 0 for ANK only, e.g., for loose tolerances or unsteady cases.
+        #   NK_maxIters: Newton iterations to refine the solution. NK always follows the previous mode, no matter whether
+        #     that mode ended at its exitTol or maxIters. Set to 0 for ANK only, e.g., for loose tolerances or unsteady
+        #     cases.
+        #   NK_maxItersToHalveRes: NK must halve its residual within this number of iterations, otherwise it is stalled: the
+        #     solver stops, prints a warning, and still reports the functions. The residual may rise in between. Lower it
+        #     to waste less time on a stalled run, raise it to be more patient, or set it to 0 to turn off the check.
         #   finalRelTol, finalAbsTol: The final CFD convergence tolerances. The solver stops at either one in any mode.
         #
         # Settings shared by all modes (same names as adjEqnOption)
@@ -661,7 +665,7 @@ class DAOPTION(object):
             "lowMach": False,
             "MachRef": -1.0,
             "shockSensor": "pressure",
-            "wallDissipation": "extrapolate",
+            "wallDissipation": "mirror",
             # Dimensional [min, max] bounds shared by all NewtonKrylov modes.
             # rho: kg/m^3. U: m/s, applied to each signed velocity component.
             # T: K. Both temperature limits apply to the conservative update.
@@ -678,20 +682,21 @@ class DAOPTION(object):
                 "jst_normalizeLaplacian": True,
             },
             "NewtonKrylov": {
-                "ANKD_maxIters": 0,
+                "ANKD_maxIters": 100,
                 "ANKD_exitTol": 1e-2,
                 "ANK_maxIters": 200,
                 "ANK_exitTol": 1e-4,
                 "ANKE_maxIters": 0,
                 "ANKE_exitTol": 0.0,
                 "NK_maxIters": 100,
+                "NK_maxItersToHalveRes": 50,
                 "finalRelTol": 1e-8,
                 "finalAbsTol": 1e-16,
-                "gmresRelTol": 0.01,
-                "gmresMaxIters": 100,
-                "asmOverlap": 2,
-                "globalPCIters": 2,
-                "localPCIters": 3,
+                "gmresRelTol": 0.05,
+                "gmresMaxIters": 50,
+                "asmOverlap": 1,
+                "globalPCIters": 1,
+                "localPCIters": 1,
                 "pcFillLevel": 2,
             },
         }

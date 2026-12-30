@@ -289,6 +289,7 @@ void DANewtonKrylov::readOptions()
     // --- NK: max pseudo-time CFL, recompute the PC matrix every PCLag iterations
     nkCFLMax_ = nkDict_.getOrDefault<scalar>("NK_CFLMax", 1e8);
     nkPCLag_ = nkDict_.getOrDefault<label>("NK_PCLag", 1);
+    nkMaxItersToHalveRes_ = nkDict_.getOrDefault<label>("NK_maxItersToHalveRes", 50);
 
     // --- ANK (ANKD, ANK, ANKE)
     // CFL: initial, SER minimum base, max, mRDM factor, SER exponent, cutback
@@ -316,7 +317,7 @@ void DANewtonKrylov::readOptions()
          << "    ANKD " << ankModeMaxIters_[0] << ", " << ankModeExitTol_[0] << nl
          << "    ANK " << ankModeMaxIters_[1] << ", " << ankModeExitTol_[1] << nl
          << "    ANKE " << ankModeMaxIters_[2] << ", " << ankModeExitTol_[2] << nl
-         << "    NK " << nkMaxIters_ << nl
+         << "    NK " << nkMaxIters_ << ", NK_maxItersToHalveRes " << nkMaxItersToHalveRes_ << nl
          << "    finalRelTol " << finalRelTol_ << ", finalAbsTol " << finalAbsTol_ << nl
          << "    gmresRelTol " << kspOpts_.GMRESRelTol
          << ", gmresMaxIters " << kspOpts_.GMRESMaxIters
@@ -1917,8 +1918,8 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
         then the turbulence variables with the flow frozen (solveTurbStep).
         ANK is coupled with the Jacobian-vector products of the approximate
         residual R_1, ANKE (ANK exact) with the exact ones of R_0, as in NK. Return true if NK should start: the CFD
-        tolerances are not met and the last mode that ran ended at its
-        exitTol.
+        tolerances are not met. It does not matter whether the last mode
+        ended at its exitTol or maxIters.
     */
 
     if (!unsteady_)
@@ -1975,8 +1976,6 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
     }
     label mode = 0;
     label modeIters = 0;
-    // NK starts only if the last mode that ran ended at its exitTol
-    bool readyForNK = true;
     bool converged = false;
 
     const label iterStart = iter;
@@ -2011,9 +2010,10 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
         // --- one-way switch to the next mode at its maxIters or exitTol
         while (mode < 3 && (modeIters >= modeMaxIters[mode] || resNorm <= exitTol[mode] * resNormRef))
         {
-            if (modeMaxIters[mode] > 0)
+            if (modeMaxIters[mode] > 0 && resNorm > exitTol[mode] * resNormRef && !unsteady_)
             {
-                readyForNK = (resNorm <= exitTol[mode] * resNormRef);
+                Info << modeNames[mode] << " ended at its maxIters at relative residual " << resNorm / resNormRef
+                     << endl;
             }
             mode++;
             modeIters = 0;
@@ -2214,7 +2214,7 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
     {
         return false;
     }
-    readyForNK = readyForNK && std::isfinite(resNorm) && nkMaxIters_ > 0;
+    const bool readyForNK = std::isfinite(resNorm) && nkMaxIters_ > 0;
     if (readyForNK)
     {
         // NK handoff floor. ANK-only solves keep the CFL actually used so the next design can resume it
@@ -2223,7 +2223,7 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
     else
     {
         Info << "ANK: relative residual " << resNorm / resNormRef << " > finalRelTol " << finalRelTol_
-             << (nkMaxIters_ > 0 ? " and the last ANK mode ended at its maxIters. NK skipped," : ".")
+             << (nkMaxIters_ > 0 ? " and not finite. NK skipped," : ".")
              << " CFD not converged!" << endl;
     }
     return readyForNK;
@@ -2236,7 +2236,9 @@ void DANewtonKrylov::solveNK(
     /*
     Description:
         Newton-Krylov solver with the exact residual, PC updated every
-        PCLag iterations and the CFL ramped up to CFLMax
+        PCLag iterations and the CFL ramped up to CFLMax. It stops if it
+        cannot halve its residual within NK_maxItersToHalveRes iterations. The
+        residual may rise in between
     */
 
     if (!unsteady_)
@@ -2259,6 +2261,9 @@ void DANewtonKrylov::solveNK(
     VecNorm(rVec0_, NORM_2, &resNorm);
     scalar resNormOld = resNorm;
     scalar stepSize = 1.0;
+    // residual and number of NK iterations when the residual was last halved
+    scalar resNormHalf = resNorm;
+    label itersHalf = 0;
 
     List<PetscReal> linResHist(kspOpts_.GMRESMaxIters + 1, 0.0);
 
@@ -2291,6 +2296,22 @@ void DANewtonKrylov::solveNK(
                 Info << "NK: relative residual " << resNorm / resNormRef
                      << " < finalRelTol " << finalRelTol_ << ". CFD converged!" << endl;
             }
+            break;
+        }
+
+        // --- stall check
+        const label nkIters = iterI - iterStart - 1;
+        if (resNorm <= 0.5 * resNormHalf)
+        {
+            resNormHalf = resNorm;
+            itersHalf = nkIters;
+        }
+        else if (nkMaxItersToHalveRes_ > 0 && nkIters - itersHalf >= nkMaxItersToHalveRes_ && !unsteady_)
+        {
+            nkStalled_ = true;
+            Info << "NK stalled: the residual was not halved in " << nkMaxItersToHalveRes_
+                 << " iterations (NK_maxItersToHalveRes). Relative residual " << resNorm / resNormRef
+                 << " > finalRelTol " << finalRelTol_ << ". CFD not converged!" << endl;
             break;
         }
 
@@ -2415,6 +2436,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     */
 
     meshChanged_ = false;
+    nkStalled_ = false;
     const bool nkActive = nkMaxIters_ > 0;
 
     nFuncEvals_ = 0;
@@ -2464,7 +2486,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
 
     label iter = 0;
 
-    // NK inherits the final ANK state and CFL when the last ANK mode ended at its exitTol.
+    // NK inherits the final ANK state and CFL.
     const bool resumeANK = (!firstPrimal || unsteady_) && !nkActive && lastConvergedANKCFL_ > 0;
     if (this->solveANK(resNormRef, iter, resumeANK))
     {

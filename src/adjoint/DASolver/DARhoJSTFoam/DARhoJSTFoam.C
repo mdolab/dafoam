@@ -401,7 +401,16 @@ label DARhoJSTFoam::solvePrimal()
          << endl;
 
     // A NaN would pass the residual comparison in checkPrimalFailure().
-    const label primalFail = !std::isfinite(relResNorm) || this->checkPrimalFailure();
+    // If NK stalled, keep the solution, so that its functions are still reported.
+    const bool keepStalled = std::isfinite(relResNorm) && daNewtonKrylovPtr_->nkStalled();
+    if (keepStalled)
+    {
+        Info << "********************************************" << nl
+             << "WARNING: NK stalled at relative residual " << relResNorm << ". The primal" << nl
+             << "solution is NOT converged, but its functions are still reported." << nl
+             << "********************************************" << endl;
+    }
+    const label primalFail = !std::isfinite(relResNorm) || (!keepStalled && this->checkPrimalFailure());
     if (primalFail)
     {
         // Restore all primary fields before rebuilding boundary and conservative fields for the retry.

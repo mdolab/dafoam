@@ -115,6 +115,13 @@ protected:
         volScalarField::Internal& Stilda,
         volScalarField::Internal& fw) const;
 
+    /// compute the source-term linearization missing in the implicit destruction term (primal solve only)
+    void calcSourceJac(
+        const volTensorField& gradU,
+        const volScalarField::Internal& Stilda,
+        const volScalarField::Internal& fw,
+        volScalarField::Internal& sourceJac) const;
+
     //@}
 
     /// \name Augmented variables for residual computation
