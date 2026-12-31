@@ -43,6 +43,8 @@ daOptions = {
     "printDAOptions": False,
     "designSurfaces": ["walls"],
     "rhoJST": {
+        # Preserve the wall treatment used for the reference results.
+        "wallDissipation": "extrapolate",
         "lowMach": True,
         "MachRef": 0.15,
         "shockSensor": "pressure",

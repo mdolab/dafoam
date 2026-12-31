@@ -20,6 +20,8 @@ daOptions = {
     "useAD": {"mode": "none"},
     "decomposeParDict": {"method": "simple", "simpleCoeffs": {"n": [2, 2, 1], "delta": 0.001}},
     "rhoJST": {
+        # Preserve the wall treatment used for the reference results.
+        "wallDissipation": "extrapolate",
         "shockSensor": "pressure",
         # The Mach 2.5 inlet exceeds the default velocity bound of 500 m/s.
         "stateBounds": {"U": [-1000.0, 1000.0]},

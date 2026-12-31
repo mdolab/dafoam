@@ -45,6 +45,8 @@ daOptions = {
     "useAD": {"mode": "reverse", "dvName": "twist", "seedIndex": 0},
     "printDAOptions": False,
     "rhoJST": {
+        # Preserve the wall treatment used for the reference results.
+        "wallDissipation": "extrapolate",
         "shockSensor": "entropy",
         "jst_coeffs": {"jst_k2": 0.25, "jst_k4": 0.0156},
         # Run all four modes: ANKD (flow update, then the SA model's own nuTilda solve), ANK, ANKE (exact

@@ -275,6 +275,93 @@ void DASpalartAllmarasNEG::calcStildaFw(
     }
 }
 
+void DASpalartAllmarasNEG::calcSourceJac(
+    const volTensorField& gradU,
+    const volScalarField::Internal& Stilda,
+    const volScalarField::Internal& fw,
+    volScalarField::Internal& sourceJac) const
+{
+    /*
+    Description:
+        Compute the part of -d(source)/d(nuTilda) that is missing in the implicit
+        destruction term of nuTildaEqn, which only has Cw1*fw*nuTilda/y^2. Without it,
+        the wall-distance terms are under-linearized, and the segregated nuTilda solve
+        can overshoot near walls and flip between two states. As in ADflow (saSource),
+        the vorticity part of the production stays explicit, because treating it
+        implicitly reduces the diagonal dominance. Only non-negative values are added.
+        Keep it consistent with calcStildaFw. It is used in the primal solve only.
+
+    Input:
+        gradU, Stilda, fw: see calcStildaFw
+
+    Output:
+        sourceJac: the cell values, divided by the density
+    */
+
+    const volScalarField nu(this->nu());
+    const scalar Cv13 = pow3(Cv1_.value());
+    const scalar Cv2 = Cv2_.value();
+    const scalar Cv3 = Cv3_.value();
+    const scalar Cb1 = Cb1_.value();
+    const scalar Cw1 = Cw1_.value();
+    const scalar Cw2 = Cw2_.value();
+    const scalar Cw36 = pow6(Cw3_.value());
+    const scalar kappa = kappa_.value();
+
+    forAll(sourceJac, cellI)
+    {
+        const scalar nuTilda = nuTilda_[cellI];
+        const scalar y2 = sqr(y_[cellI]);
+
+        if (nuTilda < 0)
+        {
+            // SA-neg: the destruction is -Cw1*(nuTilda/y)^2, half of its derivative is missing
+            sourceJac[cellI] = -Cw1 * nuTilda / y2;
+            continue;
+        }
+
+        const scalar kappaY2 = sqr(kappa) * y2;
+        const scalar Omega = ::sqrt(2.0) * mag(skew(gradU[cellI]));
+
+        const scalar chi = nuTilda / nu[cellI];
+        const scalar chi3 = pow3(chi);
+        const scalar fv1 = chi3 / (chi3 + Cv13);
+        const scalar fv2 = 1.0 - chi / (1.0 + chi * fv1);
+        const scalar dFv1 = 3.0 * sqr(chi) * Cv13 / sqr(chi3 + Cv13);
+        const scalar dFv2 = (sqr(chi) * dFv1 - 1.0) / (nu[cellI] * sqr(1.0 + chi * fv1));
+
+        // d(Stilda)/d(nuTilda) of the two branches in calcStildaFw
+        const scalar Sbar = fv2 * nuTilda / kappaY2;
+        scalar dStilda = (fv2 + nuTilda * dFv2) / kappaY2;
+        if (Sbar < -Cv2 * Omega)
+        {
+            const scalar num = sqr(Cv2) * Omega + Cv3 * Sbar;
+            const scalar den = (Cv3 - 2.0 * Cv2) * Omega - Sbar;
+            dStilda *= Omega * (Cv3 * den + num) / sqr(den);
+        }
+
+        // d(fw)/d(nuTilda), zero where r is clipped
+        const scalar StildaPos = max(Stilda[cellI], scalar(SMALL));
+        const scalar r = nuTilda / (StildaPos * kappaY2);
+        scalar dFw = 0.0;
+        if (r < 10.0)
+        {
+            const scalar g = r + Cw2 * (pow6(r) - r);
+            const scalar g6 = pow6(g);
+            const scalar dR = (1.0 - r * dStilda * kappaY2) / (StildaPos * kappaY2);
+            const scalar dG = (1.0 + Cw2 * (6.0 * pow5(r) - 1.0)) * dR;
+            dFw = pow((1.0 + Cw36) / (g6 + Cw36), 1.0 / 6.0) * Cw36 / (g6 + Cw36) * dG;
+        }
+
+        // production without the vorticity part: Cb1 * (Stilda - Omega) * nuTilda
+        const scalar dProd = Cb1 * betaFINuTilda_[cellI] * (Stilda[cellI] - Omega + nuTilda * dStilda);
+        const scalar destr = Cw1 * nuTilda / y2;
+        const scalar dDestr = destr * (2.0 * fw[cellI] + nuTilda * dFw);
+
+        sourceJac[cellI] = max(dDestr - dProd - destr * fw[cellI], scalar(0.0));
+    }
+}
+
 tmp<volScalarField> DASpalartAllmarasNEG::DnuTildaEff() const
 {
     // SA-neg: fn = (Cn1 + chi^3) / (Cn1 - chi^3) where nuTilda < 0 and fn = 1 where nuTilda >= 0,
@@ -575,6 +662,19 @@ void DASpalartAllmarasNEG::calcResiduals(const dictionary& options)
             - Cb2_ / sigmaNut_ * phase_ * rho * magSqr(fvc::grad(nuTilda_))
         == Cb1_ * phase_() * rho() * Stilda * nuTilda_() * betaFINuTilda_()
             - fvm::Sp(Cw1_ * phase_() * rho() * fw * nuTilda_() / sqr(y_()), nuTilda_));
+
+    if (solveTurbState_)
+    {
+        // Linearize the source terms with nuTilda. The implicit and explicit
+        // parts cancel at convergence, so this does not change the solution
+        volScalarField::Internal sourceJac(
+            IOobject("sourceJac", mesh_.time().timeName(), mesh_, IOobject::NO_READ, IOobject::NO_WRITE, false),
+            mesh_,
+            dimensionedScalar(dimless / dimTime, 0.0));
+        this->calcSourceJac(gradU, Stilda, fw, sourceJac);
+        nuTildaEqn.ref() += fvm::Sp(phase_() * rho() * sourceJac, nuTilda_)
+            - phase_() * rho() * sourceJac * nuTilda_();
+    }
 
     nuTildaEqn.ref().relax();
 

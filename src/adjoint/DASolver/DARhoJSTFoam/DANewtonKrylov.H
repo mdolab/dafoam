@@ -24,8 +24,9 @@
         DARhoSimpleFoam). ANK is the coupled ANK with the Jacobian-vector
         products of the approximate residual R_1. ANKE (ANK exact) is the
         coupled ANK with the exact Jacobian-vector products of R_0, as in NK. NK is
-        always fully coupled, and it starts only if the previous mode ended
-        at its exitTol.
+        always fully coupled. It always follows the previous mode, no matter
+        whether that mode ended at its exitTol or maxIters. NK stops if it
+        cannot halve its residual within NK_maxItersToHalveRes iterations.
 
         Both ANK and NK solve pseudo-transient Newton updates
 
@@ -173,6 +174,10 @@ private:
     /// NK only options
     scalar nkCFLMax_;
     label nkPCLag_;
+    /// NK stalls if it needs more iterations than this to halve its residual, 0: never
+    label nkMaxItersToHalveRes_;
+    /// true if NK stalled in the last solution
+    bool nkStalled_ = false;
 
     /// ANK only options (ANKD, ANK, ANKE)
     scalar ankCFL0_;
@@ -437,6 +442,12 @@ public:
     {
         iterCallback_ = callback;
         iterationLimit_ = iterationLimit;
+    }
+
+    /// true if NK stalled in the last solution
+    bool nkStalled() const
+    {
+        return nkStalled_;
     }
 
     /// Run ANK and optionally NK from the current fields.
