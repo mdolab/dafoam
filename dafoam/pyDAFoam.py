@@ -577,7 +577,8 @@ class DAOPTION(object):
         #   lowMach: Enable for low-Mach flows (e.g., Ma < 0.3) when standard JST dissipation is too strong.
         #   MachRef: Required with lowMach=True. Set it to the inlet or freestream Mach number.
         #   shockSensor: Use "pressure" for pressure jumps or "entropy" for variations in p/rho^gamma.
-        #     To match ADflow's viscous JST settings, use "entropy" with jst_k2=0.25 and jst_k4=0.0156.
+        #     To match ADflow's viscous JST settings, use "entropy" with jst_k2=0.25, jst_k4=0.0156, and jst_omega=1.
+        #     For supersonic flows, use "pressure" with jst_k2=0.5.
         #   wallDissipation: Momentum jump at the no-slip walls in the 4th order dissipation. It mostly changes the
         #     friction drag, and does not change the velocity boundary condition. Slip walls always use "zeroGradient".
         #     "zeroGradient": Same momentum behind the wall as in the wall cell (no jump). Overpredicts the friction drag
@@ -596,6 +597,8 @@ class DAOPTION(object):
         #     jst_normalizeLaplacian: Scale the undivided Laplacian of the 4th order dissipation by 6/nFaces of
         #       the cell (no change on hexahedra), so the many-faced polyhedra of snappyHexMesh layer terminations
         #       do not get nFaces times too much 4th order dissipation.
+        #     jst_omega: Between 0 and 1. Lower it to reduce overshoots and oscillations at strong shocks (0 is the
+        #       TVD switch of Swanson and Turkel 1992, which spreads shocks the most). 1 is the standard JST switch.
         #
         # NewtonKrylov: the solver runs four modes in order: ANKD (ANK with the turbulence decoupled), ANK, ANKE (ANK
         # exact: exact Jacobian-vector products, as in NK), and NK. A mode ends at its maxIters or once the residual relative to the first
@@ -680,6 +683,7 @@ class DAOPTION(object):
                 "jst_sigma": 6.0,
                 "jst_maxWeightSkew": 1.0 / 6.0,
                 "jst_normalizeLaplacian": True,
+                "jst_omega": 0.5,
             },
             "NewtonKrylov": {
                 "ANKD_maxIters": 100,

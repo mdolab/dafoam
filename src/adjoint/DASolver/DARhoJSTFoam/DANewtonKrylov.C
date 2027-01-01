@@ -2078,7 +2078,7 @@ bool DANewtonKrylov::solveANK(const scalar resNormRef, label& iter, const bool w
         useApproxRes_ = (mode != 2);
         if (useApproxRes_)
         {
-            frozenSensor_.reset(new surfaceScalarField(daResidual_.calcJSTShockSensor()));
+            frozenSensor_.reset(new surfaceScalarField(daResidual_.calcJSTDissipationSwitch()));
         }
         // decoupled: update the flow variables only. With turbFrozen_, the
         // residual vectors have zero turbulence entries, so the matrix-free
