@@ -1950,6 +1950,10 @@ class DAFoamSolverUnsteady(ExplicitComponent):
         ad.initializedRdWTMatrixFree()
         try:
             for step in range(steps, 0, -1):
+                # Separate the steps in the log in the same way as the primal
+                if self.comm.rank == 0:
+                    names = ", ".join(name for name, seed in seeds.items() if seed)
+                    print(f"\n\nTime = {step * options['deltaT']:.8g} (adjoint of {names}, step {step} of {steps})", flush=True)
                 da.loadJSTStep(step, levels)
                 # Final functions contribute only at the terminal step.
                 weights = {}

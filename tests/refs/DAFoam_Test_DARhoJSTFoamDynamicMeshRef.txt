@@ -1,2 +1,30 @@
-Dictionary Key: CD
-@value         1.6961467212704502 1e-10 1e-12
+Dictionary Key: CDMean
+@value         1.0258630127192121 1e-10 1e-12
+Dictionary Key: CL
+@value         2.3081366345370569 1e-10 1e-12
+Dictionary Key: CDMean
+Dictionary Key: betaFINuTilda0-Adjoint
+@value         0.0000001303080058 1e-08 1e-16
+Dictionary Key: betaFINuTilda0-ForwardAD
+@value         0.0000001303080058 1e-08 1e-16
+Dictionary Key: betaFINuTilda3504-Adjoint
+@value        -0.0000002849826653 1e-08 1e-16
+Dictionary Key: betaFINuTilda3504-ForwardAD
+@value        -0.0000002849826653 1e-08 1e-16
+Dictionary Key: shape0-Adjoint
+@value        -0.0730344306832280 1e-08 1e-16
+Dictionary Key: shape0-ForwardAD
+@value        -0.0730344306832177 1e-08 1e-16
+Dictionary Key: CL
+Dictionary Key: betaFINuTilda0-Adjoint
+@value         0.0000002127779903 1e-08 1e-16
+Dictionary Key: betaFINuTilda0-ForwardAD
+@value         0.0000002127779903 1e-08 1e-16
+Dictionary Key: betaFINuTilda3504-Adjoint
+@value        -0.0000001748237899 1e-08 1e-16
+Dictionary Key: betaFINuTilda3504-ForwardAD
+@value        -0.0000001748237899 1e-08 1e-16
+Dictionary Key: shape0-Adjoint
+@value        -0.0967588502854775 1e-08 1e-16
+Dictionary Key: shape0-ForwardAD
+@value        -0.0967588502854292 1e-08 1e-16
