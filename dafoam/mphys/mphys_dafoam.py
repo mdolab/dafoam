@@ -1542,7 +1542,9 @@ class DAFoamSolverUnsteady(ExplicitComponent):
         self.jst = DASolver.getOption("solverName") == "DARhoJSTFoam"
         if self.jst:
             if not DASolver.getOption("rhoJST")["unsteady"]["active"] or DASolver.getOption("dynamicMesh")["active"]:
-                raise AnalysisError("Unsteady JST requires rhoJST-unsteady-active. Set the mesh motion in dynamicMeshDict, not dynamicMesh")
+                raise AnalysisError(
+                    "Unsteady JST requires rhoJST-unsteady-active. Set the mesh motion in dynamicMeshDict, not dynamicMesh"
+                )
             self.initialStates = DASolver.getStates()
         self.unsteadyCompOutput = DASolver.getOption("unsteadyCompOutput")
         if len(self.unsteadyCompOutput) == 0:
@@ -1953,7 +1955,10 @@ class DAFoamSolverUnsteady(ExplicitComponent):
                 # Separate the steps in the log in the same way as the primal
                 if self.comm.rank == 0:
                     names = ", ".join(name for name, seed in seeds.items() if seed)
-                    print(f"\n\nTime = {step * options['deltaT']:.8g} (adjoint of {names}, step {step} of {steps})", flush=True)
+                    print(
+                        f"\n\nTime = {step * options['deltaT']:.8g} (adjoint of {names}, step {step} of {steps})",
+                        flush=True,
+                    )
                 da.loadJSTStep(step, levels)
                 # Final functions contribute only at the terminal step.
                 weights = {}
