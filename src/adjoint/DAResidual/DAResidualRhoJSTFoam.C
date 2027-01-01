@@ -1123,6 +1123,13 @@ void DAResidualRhoJSTFoam::correctBoundaryConditions()
     Description:
         Update the boundary condition for all the states in the selected solver
     */
+
+    // At a replayed time step, inletOutlet uses the phi of the converged primal step
+    forAll(phiBC, patchI)
+    {
+        phi_.boundaryFieldRef()[patchI] = phiBC[patchI];
+    }
+
     U_.correctBoundaryConditions();
     // rotating walls of the MRF zones: U = Omega x r
     MRF_.correctBoundaryVelocity(U_);

@@ -9,6 +9,8 @@
 \*---------------------------------------------------------------------------*/
 
 #include "DARhoJSTFoam.H"
+#include "IFstream.H"
+#include "OFstream.H"
 #include "DAMeshMotion.H"
 #include "dynamicMotionSolverFvMesh.H"
 #include "dynamicRefineFvMesh.H"
@@ -670,6 +672,7 @@ label DARhoJSTFoam::solveUnsteady()
         // Courant number at the start of the step, as OpenFOAM's compressibleCourantNo.H (rhoPimpleFoam), with the
         // mass flux of the interpolated momentum: Co = 0.5*deltaT*sum_faces(|phi|)/(rho*V), mean volume weighted
         surfaceScalarField massFlux(linearInterpolate(rhoUPtr_()) & mesh.Sf());
+        scalar maxGCLError = 0.0;
         if (motion)
         {
             // Report the Courant number relative to the moving faces.
@@ -683,7 +686,7 @@ label DARhoJSTFoam::solveUnsteady()
             const scalarField& V00 = mesh.V00();
             const scalarField volumeChange(step == 1 ? V - V0 : 1.5 * (V - V0) - 0.5 * (V0 - V00));
             const scalarField error(volumeChange / V - deltaT * fvc::div(meshFlux)().primitiveField());
-            Info << "Max relative geometric conservation error = " << gMax(mag(error)) << endl;
+            maxGCLError = gMax(mag(error));
         }
         const scalarField sumPhi(fvc::surfaceSum(mag(massFlux))().primitiveField());
         const scalarField& rhoCells = rhoPtr_().primitiveField();
@@ -692,9 +695,13 @@ label DARhoJSTFoam::solveUnsteady()
         const scalar CoMax = gMax(Co);
         const scalar CoMean = 0.5 * (gSum(sumPhi) / gSum(mesh.V().field() * rhoCells)) * deltaT;
 
-        // two empty lines before each time step to separate the steps in the log
-        Info << nl << nl << "Time = " << runTime.timeName() << nl
+        // the elapsed time and this line leave two empty lines between the steps in the log
+        Info << nl << "Time = " << runTime.timeName() << nl
              << "Courant Number mean: " << CoMean << " min: " << CoMin << " max: " << CoMax << endl;
+        if (motion)
+        {
+            Info << "Max relative geometric conservation error = " << maxGCLError << endl;
+        }
 
         // the reference residual of each step is its initial residual
         scalar resNormRef = -1.0;
@@ -714,16 +721,23 @@ label DARhoJSTFoam::solveUnsteady()
             mesh.write();
             return 1;
         }
+        if (save)
+        {
+            // Save the boundary phi used by inletOutlet. The AD solvers load it in setJSTStep
+            mkDir(runTime.path() / "phiBC");
+            OFstream phiFile(runTime.path() / "phiBC" / Foam::name(step));
+            phiFile << daNewtonKrylovPtr_->phiBC() << endl;
+        }
         maxRelResNorm = max(maxRelResNorm, relResNorm);
         if (relResNorm > relTol)
         {
             nNotConverged++;
         }
 
-        // yPlus and the functions at every step, the elapsed time only at the write steps
+        // yPlus, the functions, and the elapsed time at every step
         daTurbulenceModelPtr_->printYPlus(true);
         this->calcAllFunctions(true);
-        this->printElapsedTime(runTime, writeStep);
+        this->printElapsedTime(runTime, 1);
 
         if (writeStep)
         {
@@ -861,6 +875,10 @@ void DARhoJSTFoam::setJSTStep(label step, label order, const double* levels)
         residual.restartHistory.setSize(n);
         std::copy(levels + 2 * n, levels + 3 * n, residual.restartHistory.begin());
     }
+    // Load the boundary phi that the primal solver used at this step
+    IFstream phiFile(runTimePtr_->path() / "phiBC" / Foam::name(step));
+    phiFile() >> residual.phiBC;
+
     scalarList current(n);
     std::copy(levels, levels + n, current.begin());
     this->updateOFFields(current.begin());

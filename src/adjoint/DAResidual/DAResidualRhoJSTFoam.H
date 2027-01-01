@@ -262,6 +262,8 @@ public:
     /// Set only for AD at a replayed time step. Restart history is fixed.
     label bdfOrder = 0;
     scalarField restartHistory;
+    /// Boundary phi used by inletOutlet in the converged primal step.
+    List<scalarField> phiBC;
 
     /// Add the physical time derivative after both spatial residuals are assembled.
     /// Reconstruct rho, rhoU, rhoE and rho*q from each primitive time level
