@@ -125,6 +125,9 @@ protected:
     scalar jst_maxWeightSkew_;
     /// scale the undivided Laplacian of the 4th order dissipation by 6/nFaces
     label jst_normalizeLaplacian_;
+
+    /// weight of the sum in the denominator of the shock switch, 0: TVD switch, 1: standard JST switch
+    scalar jst_omega_;
     //@}
 
     /// Momentum jump at the walls in the 4th order dissipation: zeroGradient, mirror, or extrapolate.
@@ -322,8 +325,11 @@ public:
     /// update U, e, T, p and their BCs, and the boundary values of rho, rhoU, rhoE from the interior conservative variables (used by DANewtonKrylov)
     void updatePrimitiveFromConservative();
 
-    /// Return the face shock sensor computed from pressure or the entropy proxy, bounded to [0, 1].
+    /// Return the relative jump of pressure or the entropy proxy between the two cells of a face, bounded to [0, 1] (mesh refinement indicator).
     tmp<surfaceScalarField> calcJSTShockSensor() const;
+
+    /// Return the face switch that scales the 2nd order dissipation, from the second differences of pressure or the entropy proxy, bounded to [0, 1].
+    tmp<surfaceScalarField> calcJSTDissipationSwitch() const;
 
     /// set the frozen shock sensor for the approximate residual R1 (ANK), nullptr gives the exact residual
     void setFrozenSensor(const surfaceScalarField* sensorPtr)

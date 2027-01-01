@@ -1,21 +1,21 @@
 Dictionary Key: CD
-@value         0.0785496628760157 1e-10 1e-12
+@value         0.0786166634247551 1e-10 1e-12
 Dictionary Key: CDMean
-@value         0.0793239749548394 1e-10 1e-12
+@value         0.0792111119113769 1e-10 1e-12
 Dictionary Key: CL
-@value         0.2117565683371794 1e-10 1e-12
+@value         0.2098281490947755 1e-10 1e-12
 Dictionary Key: CD
 Dictionary Key: twist0-Adjoint
-@value         0.0068413219498421 1e-08 1e-12
+@value         0.0067680666796706 1e-08 1e-12
 Dictionary Key: twist0-ForwardAD
-@value         0.0068413219498403 1e-08 1e-12
+@value         0.0067680666796725 1e-08 1e-12
 Dictionary Key: CDMean
 Dictionary Key: twist0-Adjoint
-@value         0.0070183381230277 1e-08 1e-12
+@value         0.0069748173847552 1e-08 1e-12
 Dictionary Key: twist0-ForwardAD
-@value         0.0070183381230258 1e-08 1e-12
+@value         0.0069748173847574 1e-08 1e-12
 Dictionary Key: CL
 Dictionary Key: twist0-Adjoint
-@value         0.0699052255847796 1e-08 1e-12
+@value         0.0693198832289969 1e-08 1e-12
 Dictionary Key: twist0-ForwardAD
-@value         0.0699052255847996 1e-08 1e-12
+@value         0.0693198832289955 1e-08 1e-12

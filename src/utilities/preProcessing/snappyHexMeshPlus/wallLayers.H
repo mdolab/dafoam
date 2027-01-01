@@ -38,12 +38,18 @@ Description
         maxFoldAngle         30;    // split wall polygons folded beyond this
         cellRings            6;     // rows of core cells that may move
         iterations           300;   // optimiser steps
+        skewWeight           0;     // 0: off. Higher: more even layers between neighbouring
+                                    // prisms, but more risk of inverted faces. Try 20 to 200
         repairPasses         3;     // most times to repair and cut again; 0: none
         repairMaxNonOrtho    70;    // repair faces above this angle [deg],
         repairMaxSkewness    4;     // this skewness
         repairMaxVolRatio    100;   // or this volume ratio of the two cells
         repairMinThickness   0.5;   // lowest layer thickness in repair / original
     }
+
+    Optional: skewWeight lines up the layers of neighbouring prism stacks.
+    Uneven layers can make the surface pressure oscillate, and checkMesh does
+    not detect them.
 
 SourceFiles
     wallLayers.C

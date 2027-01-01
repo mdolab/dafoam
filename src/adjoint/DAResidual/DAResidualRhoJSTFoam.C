@@ -98,12 +98,20 @@ DAResidualRhoJSTFoam::DAResidualRhoJSTFoam(
     jst_sigma_ = coeffs.get<scalar>("jst_sigma");
     jst_maxWeightSkew_ = coeffs.getOrDefault<scalar>("jst_maxWeightSkew", 1.0 / 6.0);
     jst_normalizeLaplacian_ = coeffs.getOrDefault<label>("jst_normalizeLaplacian", 1);
+    jst_omega_ = coeffs.getOrDefault<scalar>("jst_omega", 0.1);
+    if (!(jst_omega_ >= 0 && jst_omega_ <= 1))
+    {
+        FatalIOErrorInFunction(rhoJST)
+            << "Set jst_omega to a value in [0, 1]. Selected: " << jst_omega_
+            << exit(FatalIOError);
+    }
     jst_zeta_ = lowMach ? machRef_ : scalar(1.0);
 
     Info << "DAResidualRhoJSTFoam: jst_k2: " << jst_k2_ << ", jst_k4: " << jst_k4_
          << ", shockSensor: " << sensor << ", wallDissipation: " << wallDissipation_ << ", jst_sigma: " << jst_sigma_
          << ", jst_zeta: " << jst_zeta_ << ", jst_maxWeightSkew: " << jst_maxWeightSkew_
          << ", jst_normalizeLaplacian: " << jst_normalizeLaplacian_
+         << ", jst_omega: " << jst_omega_
          << ", inviscid: " << inviscid_ << endl;
 }
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
@@ -309,9 +317,9 @@ tmp<surfaceScalarField> DAResidualRhoJSTFoam::calcJSTShockSensor() const
     Description:
         JST shock sensor at the faces, nu_f = |s_N - s_P|/(s_P + s_N),
         bounded to [0, 1]. The switch variable s is the pressure p, or the
-        entropy proxy p/rho^gamma if rhoJST.shockSensor = entropy. It scales
-        the 2nd order dissipation jst_k2*nu_f in the JST fluxes and in the
-        approximate Jacobian
+        entropy proxy p/rho^gamma if rhoJST.shockSensor = entropy. It is the
+        mesh refinement indicator (jstSensor). The dissipation uses
+        calcJSTDissipationSwitch
 
     Output:
         the face sensor field (zero dimension, not oriented)
@@ -336,6 +344,98 @@ tmp<surfaceScalarField> DAResidualRhoJSTFoam::calcJSTShockSensor() const
     tsensor.ref() = min(max(tsensor(), scalar(0)), scalar(1));
 
     return tsensor;
+}
+
+tmp<surfaceScalarField> DAResidualRhoJSTFoam::calcJSTDissipationSwitch() const
+{
+    /*
+    Description:
+        Switch nu_f that scales the 2nd order dissipation jst_k2*nu_f in the
+        JST fluxes and in the approximate Jacobian. It is the switch of Swanson
+        and Turkel (1992) for strong shocks. For a face between the cells P and
+        N, and s = p or p/rho^gamma (rhoJST.shockSensor),
+
+            nu_P = |s_N - 2 s_P + s_U|
+                 / (omega (s_N + 2 s_P + s_U)
+                    + (1 - omega) (|s_N - s_P| + |s_P - s_U|)),
+
+        nu_N is similar, and the face takes max(nu_P, nu_N). It gives the
+        standard JST switch for omega = 1 and the TVD switch for omega = 0.
+        With jst_k2 = 1/2, the TVD switch gives the dissipation of a first
+        order upwind scheme at extrema. s_U is the value on the far side of P
+        on the line from N. An unstructured mesh has no such cell in general,
+        so we get it from the cell gradient, s_U = s_N - 2 grad(s)_P & d_PN.
+        This is exact on uniform hexahedra. The stencil stays within the
+        level 2 neighbours that the 4th order dissipation already uses
+
+    Output:
+        the face switch field (zero dimension, not oriented)
+    */
+
+    // Non-coupled faces have no dissipation flux and keep the zero value
+    tmp<surfaceScalarField> tswitch(
+        new surfaceScalarField(
+            IOobject("sensor", mesh_.time().timeName(), mesh_, IOobject::NO_READ, IOobject::NO_WRITE),
+            mesh_,
+            dimensionedScalar(dimless, Zero)));
+    surfaceScalarField& faceSwitch = tswitch.ref();
+    faceSwitch.setOriented(false);
+
+    tmp<volScalarField> ts(p_);
+    if (entropySensor_)
+    {
+        const dimensionedScalar rhoUnit("rhoUnit", dimDensity, 1.0);
+        ts = p_ / pow(rho_ / rhoUnit, thermo_.gamma());
+    }
+    const volScalarField& s = ts();
+    const surfaceScalarField sf(linearInterpolate(s));
+    const volVectorField gradS(fvc::grad(sf));
+
+    // switch of the cell with value sP towards the neighbour sN, d points from P to N
+    const scalar omega = jst_omega_;
+    auto cellSwitch = [&omega](const scalar& sP, const scalar& sN, const vector& gradP, const vector& d) -> scalar {
+        scalar sU = sN - 2.0 * (gradP & d);
+        sU = max(sU, scalar(0));
+        const scalar dN = sN - sP;
+        const scalar dU = sP - sU;
+        // The last term avoids a zero denominator and ignores very small oscillations in uniform flow
+        const scalar den = omega * (sN + 2.0 * sP + sU) + (1.0 - omega) * (mag(dN) + mag(dU)) + 1e-3 * sP;
+        const scalar nu = mag(dN - dU) / den;
+        return min(nu, scalar(1));
+    };
+
+    const labelUList& owner = mesh_.owner();
+    const labelUList& neighbour = mesh_.neighbour();
+    const vectorField& C = mesh_.C().primitiveField();
+    forAll(owner, faceI)
+    {
+        const label P = owner[faceI];
+        const label N = neighbour[faceI];
+        const vector d = C[N] - C[P];
+        const scalar nuP = cellSwitch(s[P], s[N], gradS[P], d);
+        const scalar nuN = cellSwitch(s[N], s[P], gradS[N], -d);
+        faceSwitch[faceI] = max(nuP, nuN);
+    }
+    forAll(faceSwitch.boundaryField(), patchI)
+    {
+        fvsPatchScalarField& switchP = faceSwitch.boundaryFieldRef()[patchI];
+        if (switchP.coupled())
+        {
+            const labelUList& faceCells = switchP.patch().faceCells();
+            const vectorField dP(switchP.patch().delta());
+            const scalarField sN(s.boundaryField()[patchI].patchNeighbourField());
+            const vectorField gradN(gradS.boundaryField()[patchI].patchNeighbourField());
+            forAll(switchP, faceI)
+            {
+                const label P = faceCells[faceI];
+                const scalar nuP = cellSwitch(s[P], sN[faceI], gradS[P], dP[faceI]);
+                const scalar nuN = cellSwitch(sN[faceI], s[P], gradN[faceI], -dP[faceI]);
+                switchP[faceI] = max(nuP, nuN);
+            }
+        }
+    }
+
+    return tswitch;
 }
 
 tmp<surfaceScalarField> DAResidualRhoJSTFoam::frameFlux() const
@@ -475,7 +575,7 @@ void DAResidualRhoJSTFoam::calcJSTFluxes()
     // shock sensor, frozen at the ANK base state for R1
     const surfaceScalarField sensor(
         "sensor",
-        approxJST ? *frozenSensorPtr_ : calcJSTShockSensor()());
+        approxJST ? *frozenSensorPtr_ : calcJSTDissipationSwitch()());
 
     // undivided Laplacians d2W of the cells for the 4th order dissipation,
     // zero for R1 (no 4th order dissipation)
@@ -1191,7 +1291,7 @@ void DAResidualRhoJSTFoam::calcApproxJacobian(
     // energy offset e0 = e - Cv*T of OpenFOAM's thermo
     const volScalarField e0(he_ - Cv * T);
     // JST shock sensor at faces for the dissipation coefficient
-    const surfaceScalarField sensor(this->calcJSTShockSensor());
+    const surfaceScalarField sensor(this->calcJSTDissipationSwitch());
 
     const label inviscid = inviscid_;
     const scalar jst_k2 = jst_k2_;

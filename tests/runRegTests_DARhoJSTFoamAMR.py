@@ -25,7 +25,8 @@ daOptions = {
         "shockSensor": "pressure",
         # The Mach 2.5 inlet exceeds the default velocity bound of 500 m/s.
         "stateBounds": {"U": [-1000.0, 1000.0]},
-        "jst_coeffs": {"jst_k2": 1.0, "jst_k4": 0.02},
+        # Exercise the blended shock switch on the Mach 2.5 wedge.
+        "jst_coeffs": {"jst_k2": 1.0, "jst_k4": 0.02, "jst_omega": 0.5},
         "NewtonKrylov": {
             "ANK_maxIters": 80,
             "NK_maxIters": 30,
