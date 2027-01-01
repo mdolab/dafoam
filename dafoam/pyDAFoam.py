@@ -637,7 +637,7 @@ class DAOPTION(object):
         #     and max(omega), respectively.
         #
         # Advanced ANK controls (ANKD, ANK, ANKE)
-        #   ANK_CFL0 (optional, default 5.0): Starting CFL for a cold flow. ANK-only warm solves reuse the last converged CFL.
+        #   ANK_CFL0 (optional, default 5.0): Starting CFL for a cold flow. Warm solves reuse the last converged CFL if they run ANK only or NK only.
         #   ANK_CFLMin0 (optional, default 1.0): Lower the initial CFL floor if steps are still rejected at minimum CFL.
         #   ANK_CFLMax (optional, default 1e5): Lower the maximum CFL if instability appears late in the ramp.
         #   ANK_CFLFactor (optional, default 10.0): Reduce toward 1 for slower CFL growth after a residual decrease.

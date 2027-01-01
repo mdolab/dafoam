@@ -14,7 +14,6 @@
 
 #include "DAOutput.H"
 #include "addToRunTimeSelectionTable.H"
-#include "mixedFvPatchFields.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
