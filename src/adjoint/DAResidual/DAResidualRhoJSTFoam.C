@@ -8,6 +8,7 @@
 \*---------------------------------------------------------------------------*/
 
 #include "DAResidualRhoJSTFoam.H"
+#include "scalarIOList.H"
 #include "orthogonalSnGrad.H"
 #include "emptyFvPatch.H"
 #include "cyclicFvPatch.H"
@@ -446,6 +447,11 @@ tmp<surfaceScalarField> DAResidualRhoJSTFoam::frameFlux() const
     if (mesh_.moving())
     {
         flux.ref() += fvc::meshPhi(U_);
+    }
+    // Time-spectral method: prescribed mesh velocity (DAInputMeshVelocity).
+    if (const auto* meshU = mesh_.findObject<surfaceVectorField>("meshVelocity"))
+    {
+        flux.ref() += *meshU & mesh_.Sf();
     }
     return flux;
 }
@@ -1042,6 +1048,38 @@ void DAResidualRhoJSTFoam::subtractViscousBoundaryFlux(
 
 void DAResidualRhoJSTFoam::addTimeResidual(const wordList& modelStates)
 {
+    // Time-spectral method: add the time derivative S of V*(1, W) from the other time instances
+    // (DAInputTimeSource). Subtract W times the difference between the change of the cell volume and the
+    // mesh flux, which are not equal in discrete form, so that a uniform flow stays uniform.
+    const auto* source = mesh_.findObject<scalarIOList>("timeSource");
+    const auto* meshU = mesh_.findObject<surfaceVectorField>("meshVelocity");
+    if (source && meshU)
+    {
+        const wordList perVol = daOption_.getOption<wordList>("normalizeResiduals");
+        const scalarField& vol = mesh_.V();
+        const label n = 6 + modelStates.size();
+        scalarField gcl(-fvc::surfaceIntegrate(*meshU & mesh_.Sf())().primitiveField() * vol);
+        forAll(gcl, i)
+        {
+            const label i0 = n * i;
+            gcl[i] += (*source)[i0];
+            pRes_[i] += ((*source)[i0 + 1] - gcl[i] * rho_[i]) / (perVol.found("pRes") ? vol[i] : scalar(1));
+            const vector dM((*source)[i0 + 2], (*source)[i0 + 3], (*source)[i0 + 4]);
+            URes_[i] += (dM - gcl[i] * rhoU_[i]) / (perVol.found("URes") ? vol[i] : scalar(1));
+            TRes_[i] += ((*source)[i0 + 5] - gcl[i] * rhoE_[i]) / (perVol.found("TRes") ? vol[i] : scalar(1));
+        }
+        forAll(modelStates, t)
+        {
+            const auto& q = mesh_.lookupObject<volScalarField>(modelStates[t]);
+            auto& res = mesh_.lookupObjectRef<volScalarField>(modelStates[t] + "Res");
+            const bool normalized = perVol.found(modelStates[t] + "Res");
+            forAll(q, i)
+            {
+                res[i] += ((*source)[n * i + 6 + t] - gcl[i] * rho_[i] * q[i]) / (normalized ? vol[i] : scalar(1));
+            }
+        }
+    }
+
     // Differentiate the same conservative BDF term as DANewtonKrylov::getResidualVec.
     // Reconstruct old densities and energies from the registered primitive inputs.
     if (!bdfOrder)

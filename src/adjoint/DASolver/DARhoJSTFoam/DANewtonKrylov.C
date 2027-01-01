@@ -562,6 +562,8 @@ void DANewtonKrylov::calcResiduals()
     options.set("isPC", 0);
     daResidual_.calcResiduals(options);
     daModel_.calcResiduals(options);
+    // the time-spectral source, if set. The BDF term is added in getResidualVec
+    daResidual_.addTimeResidual(turbNames_);
 
     daResidual_.setFrozenSensor(nullptr);
 }
@@ -2490,6 +2492,11 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     const bool resumeANK = (!firstPrimal || unsteady_) && !nkActive && lastConvergedANKCFL_ > 0;
     if (this->solveANK(resNormRef, iter, resumeANK))
     {
+        // a warm start that is close enough to skip ANK: resume the last converged CFL instead of ramping it up again
+        if (!firstPrimal && iter == 0)
+        {
+            CFL_ = max(CFL_, min(lastConvergedANKCFL_, ankCFLMax_));
+        }
         this->solveNK(resNormRef, iter);
     }
 
@@ -2508,7 +2515,7 @@ label DANewtonKrylov::solve(scalar& resNormRef, scalar& relResNorm)
     VecNorm(rVec0_, NORM_2, &resNorm);
     relResNorm = resNorm / resNormRef;
 
-    if (!nkActive && relResNorm <= finalRelTol_)
+    if (relResNorm <= finalRelTol_)
     {
         lastConvergedANKCFL_ = CFL_;
     }
