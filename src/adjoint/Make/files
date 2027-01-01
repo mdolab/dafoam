@@ -53,6 +53,8 @@ DAFvSource/DAFvSourceUniformPressureGradient.C
 
 DAInput/DAInput.C
 DAInput/DAInputVolCoord.C
+DAInput/DAInputMeshVelocity.C
+DAInput/DAInputTimeSource.C
 DAInput/DAInputBatch.C
 DAInput/DAInputStateVar.C
 DAInput/DAInputPatchVelocity.C
@@ -67,6 +69,7 @@ DAInput/DAInputMomentCenter.C
 
 DAOutput/DAOutput.C
 DAOutput/DAOutputResidual.C
+DAOutput/DAOutputConserved.C
 DAOutput/DAOutputFunction.C
 DAOutput/DAOutputThermalCoupling.C
 DAOutput/DAOutputForceCoupling.C
