@@ -683,7 +683,7 @@ class DAOPTION(object):
                 "jst_sigma": 6.0,
                 "jst_maxWeightSkew": 1.0 / 6.0,
                 "jst_normalizeLaplacian": True,
-                "jst_omega": 0.5,
+                "jst_omega": 1.0,
             },
             "NewtonKrylov": {
                 "ANKD_maxIters": 100,
