@@ -9,6 +9,7 @@
 \*---------------------------------------------------------------------------*/
 
 #include "DARhoJSTFoam.H"
+#include "DAMeshMotion.H"
 #include "dynamicMotionSolverFvMesh.H"
 #include "dynamicRefineFvMesh.H"
 
@@ -92,10 +93,10 @@ void DARhoJSTFoam::initSolver()
     }
     else if (mesh.dynamic())
     {
-        if (!unsteady_ || daOptionPtr_->getAllOptions().subDict("useAD").getWord("mode") != "none")
+        if (!unsteady_)
         {
             FatalErrorInFunction
-                << "Moving JST requires rhoJST.unsteady.active and useAD.mode = none"
+                << "Moving JST requires rhoJST.unsteady.active"
                 << exit(FatalError);
         }
         if (!isA<dynamicMotionSolverFvMesh>(mesh))
@@ -128,6 +129,10 @@ void DARhoJSTFoam::initSolver()
         }
         runTime.setDeltaT(deltaT);
         runTime.setEndTime(endTime);
+        if (mesh.dynamic() && daOptionPtr_->getAllOptions().subDict("useAD").getWord("mode") != "none")
+        {
+            DAMeshMotion::init(mesh);
+        }
     }
     else
     {
@@ -571,6 +576,14 @@ label DARhoJSTFoam::solveUnsteady()
 
     const bool amr = isA<dynamicRefineFvMesh>(mesh);
     const bool motion = mesh.dynamic() && !amr;
+    // Do not retain checkpoints for a primal-only simulation.
+    const bool save = daOptionPtr_->getAllOptions().subDict("useAD").getWord("mode") != "none";
+    if (motion && save)
+    {
+        // A previous primal solution left the mesh at the end time
+        DAMeshMotion::move(mesh, 0);
+        this->updateStateBoundaryConditions();
+    }
 
     // deltaT and endTime are set from rhoJST.unsteady in initSolver
     const scalar deltaT = runTime.deltaT().value();
@@ -584,8 +597,6 @@ label DARhoJSTFoam::solveUnsteady()
     scalar maxRelResNorm = 0.0;
     label nNotConverged = 0;
 
-    // Do not retain checkpoints for a primal-only simulation.
-    const bool save = daOptionPtr_->getAllOptions().subDict("useAD").getWord("mode") != "none";
     const label n = daIndexPtr_->nLocalAdjointStates;
     scalarList previous(n);
     replayStart_ = -1;
@@ -641,9 +652,17 @@ label DARhoJSTFoam::solveUnsteady()
         }
         if (motion)
         {
-            mesh.update();
-            // Allocate the second volume level before the next movePoints.
-            mesh.V00();
+            if (save)
+            {
+                // Differentiable motion, which the adjoint repeats for each step
+                DAMeshMotion::move(mesh, step);
+            }
+            else
+            {
+                mesh.update();
+                // Allocate the second volume level before the next movePoints.
+                mesh.V00();
+            }
             this->updateStateBoundaryConditions();
         }
         const bool writeStep = (step % writeInterval_ == 0) || (step == nSteps);
@@ -755,6 +774,7 @@ label DARhoJSTFoam::getJSTStep(label step, double* levels)
     }
     const label n = daIndexPtr_->nLocalAdjointStates;
     const scalar dt = runTimePtr_->deltaTValue();
+    const bool motion = dynamic_cast<dynamicFvMesh&>(meshPtr_()).dynamic();
     const auto& cp = checkpoints_[block];
     if (replayStart_ != start)
     {
@@ -765,6 +785,10 @@ label DARhoJSTFoam::getJSTStep(label step, double* levels)
         replay_[1] = cp.primitive;
         replay_.last() = checkpoints_[block + 1].primitive;
         runTimePtr_->setTime(start * dt, start);
+        if (motion)
+        {
+            DAMeshMotion::move(meshPtr_(), start);
+        }
         this->updateOFFields(cp.primitive.begin());
         daNewtonKrylovPtr_->restoreCheckpoint(cp);
         for (label i = start + 1; i < end; i++)
@@ -774,6 +798,12 @@ label DARhoJSTFoam::getJSTStep(label step, double* levels)
                 daNewtonKrylovPtr_->advanceTime(dt, false);
             }
             runTimePtr_->setTime(i * dt, i);
+            if (motion)
+            {
+                // the same sequence as in solveUnsteady
+                DAMeshMotion::move(meshPtr_(), i);
+                this->updateStateBoundaryConditions();
+            }
             scalar ref = -1.0, rel = 1.0;
             daNewtonKrylovPtr_->solve(ref, rel);
             if (!std::isfinite(rel))
@@ -794,6 +824,10 @@ label DARhoJSTFoam::getJSTStep(label step, double* levels)
     }
     // The primal fields are used to assemble the preconditioner at this step.
     runTimePtr_->setTime(step * dt, step);
+    if (motion)
+    {
+        DAMeshMotion::move(meshPtr_(), step);
+    }
     this->updateOFFields(levels);
     const label order = step == 1 && cp.steps == 1 ? 1 : 2;
     // Replay ends at the last interior step. The PC must use the order
@@ -815,6 +849,10 @@ void DARhoJSTFoam::setJSTStep(label step, label order, const double* levels)
     // history after we assign it. Both AD modes differentiate the same BDF.
     const label n = daIndexPtr_->nLocalAdjointStates;
     runTimePtr_->setTime(step * runTimePtr_->deltaTValue(), step);
+    if (dynamic_cast<dynamicFvMesh&>(meshPtr_()).dynamic())
+    {
+        DAMeshMotion::move(meshPtr_(), step);
+    }
     auto& residual = refCast<DAResidualRhoJSTFoam>(daResidualPtr_());
     residual.bdfOrder = order;
     residual.restartHistory.clear();

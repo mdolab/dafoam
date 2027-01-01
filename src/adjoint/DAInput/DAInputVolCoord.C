@@ -7,6 +7,8 @@
 
 #include "DAUtility.H"
 #include "DAInputVolCoord.H"
+#include "DAMeshMotion.H"
+#include "dynamicMotionSolverFvMesh.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -56,6 +58,12 @@ void DAInputVolCoord::run(const scalarList& input)
             meshPoints[i][j] = input[counterI];
             counterI++;
         }
+    }
+    // Moving JST meshes: the input is the undeformed mesh of all time steps
+    if (isA<dynamicMotionSolverFvMesh>(mesh_))
+    {
+        DAMeshMotion::setPoints(mesh_, meshPoints);
+        return;
     }
     DAUtility::movePoints(mesh_, meshPoints);
     if (daOption_.getAllOptions().subDict("dynamicMesh").getLabel("active"))

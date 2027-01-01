@@ -133,6 +133,7 @@ DASolver/DAInterFoam/DAInterFoam.C
 DASolver/DATopoChtFoam/DATopoChtFoam.C
 DASolver/DAHisaFoam/DAHisaFoam.C
 DASolver/DARhoJSTFoam/DARhoJSTFoam.C
+DASolver/DARhoJSTFoam/DAMeshMotion.C
 DASolver/DARhoJSTFoam/DANewtonKrylov.C
 
 DAMisc/MRFDF/MRFZoneDF.C

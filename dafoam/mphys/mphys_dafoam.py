@@ -1542,7 +1542,7 @@ class DAFoamSolverUnsteady(ExplicitComponent):
         self.jst = DASolver.getOption("solverName") == "DARhoJSTFoam"
         if self.jst:
             if not DASolver.getOption("rhoJST")["unsteady"]["active"] or DASolver.getOption("dynamicMesh")["active"]:
-                raise AnalysisError("Unsteady JST requires an active, fixed-grid trajectory")
+                raise AnalysisError("Unsteady JST requires rhoJST-unsteady-active. Set the mesh motion in dynamicMeshDict, not dynamicMesh")
             self.initialStates = DASolver.getStates()
         self.unsteadyCompOutput = DASolver.getOption("unsteadyCompOutput")
         if len(self.unsteadyCompOutput) == 0:
