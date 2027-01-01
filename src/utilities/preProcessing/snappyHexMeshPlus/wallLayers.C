@@ -1702,10 +1702,8 @@ public:
             local.stack_ = stack_;
             // Both ranks of a side face must make the same choice.
             List<label> moves(baseFaces_.size(), 0);
-            forAll(baseFaces_, i)
-                for (label p : mesh_.faces()[baseFaces_[i]])
-                    if (local.kind[p] != FIXED || local.kind[core_[p]] != FIXED)
-                        moves[i] = 1;
+            forAll(baseFaces_, i) for (label p : mesh_.faces()[baseFaces_[i]]) if (local.kind[p] != FIXED || local.kind[core_[p]] != FIXED)
+                moves[i] = 1;
             const List<label> others(across<label>(moves));
             for (const sideFace& side : sides_)
                 if (moves[side.own] || (side.nei < 0 ? others[side.coupled] : moves[side.nei]))
