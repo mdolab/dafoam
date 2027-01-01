@@ -1,44 +1,44 @@
 Dictionary Key: stage.aero_post.functionals.CMZ
-@value         6.3008669443276517 1e-09 1e-11
+@value         6.2971767359243103 1e-09 1e-11
 Dictionary Key: stage.aero_post.functionals.MFR
-@value         8.5449732678403088 1e-09 1e-11
+@value         8.5413220573035922 1e-09 1e-11
 Dictionary Key: stage.aero_post.functionals.TPR
-@value         1.0301756941567584 1e-09 1e-11
+@value         1.0301578573295327 1e-09 1e-11
 Dictionary Key: stage.aero_post.functionals.TTR
-@value         1.0152498999074082 1e-09 1e-11
+@value         1.0152477484663966 1e-09 1e-11
 Dictionary Key: stage.aero_post.functionals.CMZ
 Dictionary Key: pOut0-Adjoint
-@value        -0.0004145445054057 1e-08 1e-14
+@value        -0.0004153725120180 1e-08 1e-14
 Dictionary Key: pOut0-ForwardAD
-@value        -0.0004145445054060 1e-08 1e-14
+@value        -0.0004153725120184 1e-08 1e-14
 Dictionary Key: shape0-Adjoint
-@value        21.6527698476156374 1e-08 1e-14
+@value        21.6499395045794003 1e-08 1e-14
 Dictionary Key: shape0-ForwardAD
-@value        21.6527698476046169 1e-08 1e-14
+@value        21.6499395045674703 1e-08 1e-14
 Dictionary Key: stage.aero_post.functionals.MFR
 Dictionary Key: pOut0-Adjoint
-@value        -0.0007738950567936 1e-08 1e-14
+@value        -0.0007750933042487 1e-08 1e-14
 Dictionary Key: pOut0-ForwardAD
-@value        -0.0007738950567936 1e-08 1e-14
+@value        -0.0007750933042487 1e-08 1e-14
 Dictionary Key: shape0-Adjoint
-@value         6.2268610891401988 1e-08 1e-14
+@value         6.1995400939230585 1e-08 1e-14
 Dictionary Key: shape0-ForwardAD
-@value         6.2268610891090290 1e-08 1e-14
+@value         6.1995400938889302 1e-08 1e-14
 Dictionary Key: stage.aero_post.functionals.TPR
 Dictionary Key: pOut0-Adjoint
-@value         0.0000008902871302 1e-08 1e-14
+@value         0.0000008825063966 1e-08 1e-14
 Dictionary Key: pOut0-ForwardAD
-@value         0.0000008902871302 1e-08 1e-14
+@value         0.0000008825063966 1e-08 1e-14
 Dictionary Key: shape0-Adjoint
-@value         0.0896595528450007 1e-08 1e-14
+@value         0.0895389383978974 1e-08 1e-14
 Dictionary Key: shape0-ForwardAD
-@value         0.0896595528447161 1e-08 1e-14
+@value         0.0895389383975966 1e-08 1e-14
 Dictionary Key: stage.aero_post.functionals.TTR
 Dictionary Key: pOut0-Adjoint
-@value         0.0000003681700225 1e-08 1e-14
+@value         0.0000003677774295 1e-08 1e-14
 Dictionary Key: pOut0-ForwardAD
-@value         0.0000003681700225 1e-08 1e-14
+@value         0.0000003677774295 1e-08 1e-14
 Dictionary Key: shape0-Adjoint
-@value         0.0354944206912324 1e-08 1e-14
+@value         0.0355347982412684 1e-08 1e-14
 Dictionary Key: shape0-ForwardAD
-@value         0.0354944206912461 1e-08 1e-14
+@value         0.0355347982412947 1e-08 1e-14
