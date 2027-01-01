@@ -1139,6 +1139,23 @@ class optimiser
     labelList cells_; // cells with centroid corners
     labelListList cellPoints_;
     bitSet master_;
+    // Sideways skewness: neighbouring stacks share a side face. The solver
+    // averages the two cells there, at the height where the line between their
+    // centres crosses the face. That height must be the one of the face centre.
+    struct sideFace
+    {
+        label a = -1, b = -1; // wall points of the face
+        label own = -1, nei = -1; // stacks on both sides; nei -1: on another rank
+        label coupled = -1; // boundary face index if nei is -1
+        scalar w = 0.5, scale = 0; // weight of own; 1 / height of the last layer, or 0
+        vector n = vector::zero; // wall normal
+    };
+    DynamicList<sideFace> sides_;
+    labelList baseFaces_; // wall face of each stack
+    List<scalarList> centre_; // weights of the wall points that give its centre
+    labelList core_; // point on top of the stack at each wall point, or -1
+    scalarField stack_; // wanted height of the layers at each wall point
+    scalar skewWeight_ = 0;
     scalar eps_ = 1;
     bool square_ = false; // square the energy, so that poor corners count more
 
@@ -1306,6 +1323,291 @@ public:
         corners_.append(k);
     }
 
+    void addSkewness(const labelList& core, const labelList& patches, const scalarField& height, const pointField& x, scalar weight)
+    {
+        /*
+            Description:
+                Add the sideways skewness of the layers to the energy.
+
+            Input:
+                core: point on top of the prism for each wall point, or -1
+                patches: the wall patches
+                height: height of all layers at each wall point
+                x: mesh points
+                weight: weight of the term; 0: leave it out
+        */
+
+        skewWeight_ = weight;
+        if (weight <= 0)
+            return;
+        core_ = core;
+        stack_ = height;
+        labelList stack(mesh_.nCells(), -1);
+        DynamicList<label> base;
+        for (label k : patches)
+        {
+            const polyPatch& patch = mesh_.boundaryMesh()[k];
+            forAll(patch, i)
+            {
+                stack[patch.faceCells()[i]] = base.size();
+                base.append(patch.start() + i);
+            }
+        }
+        baseFaces_ = base;
+        const label ni = mesh_.nInternalFaces();
+        labelList other(mesh_.nBoundaryFaces());
+        forAll(other, i) other[i] = stack[mesh_.faceOwner()[ni + i]];
+        syncTools::swapBoundaryFaceList(mesh_, other);
+        sides_.clear();
+        forAll(mesh_.faces(), f)
+        {
+            const label own = stack[mesh_.faceOwner()[f]];
+            const bool internal = f < ni;
+            if (own < 0 || (internal && stack[mesh_.faceNeighbour()[f]] < 0))
+                continue;
+            if (!internal && (!mesh_.boundaryMesh()[mesh_.boundaryMesh().whichPatch(f)].coupled() || other[f - ni] < 0))
+                continue;
+            sideFace side;
+            label n = 0;
+            for (label p : mesh_.faces()[f])
+                if (core[p] >= 0)
+                    (n++ ? side.b : side.a) = p;
+            if (n != 2)
+                continue;
+            side.own = own;
+            side.nei = internal ? stack[mesh_.faceNeighbour()[f]] : -1;
+            side.coupled = internal ? -1 : f - ni;
+            sides_.append(side);
+        }
+        placeSides(x);
+
+        // Sharp edges of the wall end or meet at corners. The stacks lean in
+        // several directions there, so leave out the cells around them.
+        scalarField edges(mesh_.nPoints(), Zero);
+        for (const sideFace& side : sides_)
+            if (side.scale <= 0)
+                for (label p : {side.a, side.b})
+                    edges[p] += side.nei < 0 ? 0.5 : 1; // both ranks have the face
+        syncTools::syncPointList(mesh_, edges, plusEqOp<scalar>(), scalar(0));
+        boolList corner(mesh_.nPoints(), false);
+        label corners = 0;
+        forAll(edges, p) if (edges[p] > 0.25 && mag(edges[p] - 2) > 0.25)
+        {
+            corner[p] = true;
+            corners += master_[p];
+        }
+        for (label ring = 0; ring < 4; ++ring)
+        {
+            const boolList old(corner);
+            for (label i : baseFaces_)
+            {
+                const face& f = mesh_.faces()[i];
+                bool touched = false;
+                for (label p : f)
+                    touched = touched || old[p];
+                if (touched)
+                    for (label p : f)
+                        corner[p] = true;
+            }
+            syncTools::syncPointList(mesh_, corner, orEqOp<bool>(), false);
+        }
+        const label all = sides_.size();
+        dropSides(corner);
+        Info << "    sideways skewness left out around " << returnReduce(corners, sumOp<label>()) << " corner points: "
+             << returnReduce(all - sides_.size(), sumOp<label>()) << " of " << returnReduce(all, sumOp<label>()) << " side faces" << endl;
+    }
+
+    template<class Type>
+    List<Type> across(const List<Type>& value) const
+    {
+        /*
+            Description:
+                Get the values of the stacks on the other ranks.
+
+            Input:
+                value: value of each stack
+
+            Output:
+                return: value on the other side of each boundary face
+        */
+
+        List<Type> result(mesh_.nBoundaryFaces(), Zero);
+        for (const sideFace& side : sides_)
+            if (side.coupled >= 0)
+                result[side.coupled] = value[side.own];
+        syncTools::swapBoundaryFaceList(mesh_, result);
+        return result;
+    }
+
+    void placeSides(const pointField& x)
+    {
+        /*
+            Description:
+                Calculate the centre weights, the interpolation weights and the
+                normals of the side faces. They stay constant in minimise. Faces
+                on a wall edge sharper than 30 degrees are left out.
+
+            Input:
+                x: mesh points
+        */
+
+        if (skewWeight_ <= 0)
+            return;
+        vectorField normal(baseFaces_.size()), middle(baseFaces_.size());
+        centre_.setSize(baseFaces_.size());
+        forAll(baseFaces_, i)
+        {
+            const face& f = mesh_.faces()[baseFaces_[i]];
+            const vector area(f.areaNormal(x));
+            normal[i] = -normalised(area);
+            // Triangles around the average of the points, exact for a height
+            // that varies linearly over the polygon.
+            const point mean(f.average(x, x));
+            scalarList& w = centre_[i];
+            w.setSize(f.size());
+            w = 0;
+            scalar sum = 0, shared = 0;
+            forAll(f, j)
+            {
+                const scalar part = max(0.5 * (((x[f[j]] - mean) ^ (x[f.nextLabel(j)] - mean)) & -normal[i]), scalar(0));
+                w[j] += part / 3;
+                w[f.fcIndex(j)] += part / 3;
+                shared += part / 3;
+                sum += part;
+            }
+            middle[i] = Zero;
+            forAll(f, j)
+            {
+                w[j] = sum > VSMALL ? (w[j] + shared / f.size()) / sum : 1.0 / f.size();
+                middle[i] += w[j] * x[f[j]];
+            }
+        }
+        const List<vector> normals(across<vector>(normal)), middles(across<vector>(middle));
+        for (sideFace& side : sides_)
+        {
+            const vector& n0 = normal[side.own];
+            const vector& n1 = side.nei < 0 ? normals[side.coupled] : normal[side.nei];
+            const point& c0 = middle[side.own];
+            const point& c1 = side.nei < 0 ? middles[side.coupled] : middle[side.nei];
+            const point m(0.5 * (x[side.a] + x[side.b]));
+            side.n = normalised(n0 + n1);
+            const vector out(normalised((x[side.b] - x[side.a]) ^ side.n));
+            const scalar d0 = mag((m - c0) & out), d1 = mag((c1 - m) & out);
+            side.w = d0 + d1 > VSMALL ? d1 / (d0 + d1) : 0.5;
+            // At a growth ratio of 1.25 the last layer is 0.2 of the stack.
+            const scalar last = 0.2 * 0.5 * (stack_[side.a] + stack_[side.b]);
+            side.scale = (n0 & n1) > 0.866 && last > VSMALL ? 1 / last : 0;
+        }
+    }
+
+    void dropSides(const boolList& bad)
+    {
+        /*
+            Description:
+                Leave out the side faces of bad cells, because valid cells are more
+                important than a small skewness.
+
+            Input:
+                bad: true for the points of bad cells, the same on all ranks
+        */
+
+        DynamicList<sideFace> keep;
+        for (const sideFace& side : sides_)
+            if (!bad[side.a] || !bad[side.b])
+                keep.append(side);
+        sides_.transfer(keep);
+    }
+
+    scalar addSkewEnergy(const pointField& x, vectorField* g, scalar* largest = nullptr, scalar* square = nullptr) const
+    {
+        /*
+            Description:
+                Compute the energy of the sideways skewness and its gradient. The
+                skewness is the height between the face centre and the line between
+                the cell centres, divided by the height of the last layer. The
+                energy is quadratic below 0.5 and linear above it, so that the
+                corners decide where the mesh is tangled.
+
+            Input:
+                x: mesh points
+
+            Output:
+                g: adds the gradient, not yet summed over the ranks
+                largest, square: largest skewness and sum of its squares, this rank
+                return: the energy on this rank
+        */
+
+        vectorField mean(baseFaces_.size(), Zero), pull(baseFaces_.size(), Zero);
+        forAll(baseFaces_, i)
+        {
+            const face& f = mesh_.faces()[baseFaces_[i]];
+            forAll(f, j) mean[i] += centre_[i][j] * (x[core_[f[j]]] - x[f[j]]);
+        }
+        const List<vector> means(across<vector>(mean));
+        const scalar c2 = 0.25;
+        scalar sum = 0;
+        for (const sideFace& side : sides_)
+        {
+            if (side.scale <= 0)
+                continue;
+            const bool internal = side.nei >= 0;
+            const label a = side.a, b = side.b, ta = core_[a], tb = core_[b];
+            const vector rail(0.5 * (x[ta] - x[a] + x[tb] - x[b]));
+            const scalar r = side.scale * (side.n & (rail - side.w * mean[side.own] - (1 - side.w) * (internal ? mean[side.nei] : means[side.coupled])));
+            const scalar root = std::sqrt(1 + r * r / c2);
+            const scalar share = internal ? 1 : 0.5; // both ranks have the face
+            sum += share * skewWeight_ * 2 * c2 * (root - 1);
+            if (largest)
+                *largest = max(*largest, mag(r));
+            if (square)
+                *square += share * r * r;
+            if (!g)
+                continue;
+            const vector d(skewWeight_ * 2 * r / root * side.scale * side.n);
+            const vector half(0.5 * share * d);
+            (*g)[ta] += half;
+            (*g)[tb] += half;
+            (*g)[a] -= half;
+            (*g)[b] -= half;
+            pull[side.own] -= side.w * d;
+            if (internal)
+                pull[side.nei] -= (1 - side.w) * d;
+        }
+        if (g)
+            forAll(baseFaces_, i)
+            {
+                const face& f = mesh_.faces()[baseFaces_[i]];
+                forAll(f, j)
+                {
+                    (*g)[core_[f[j]]] += centre_[i][j] * pull[i];
+                    (*g)[f[j]] -= centre_[i][j] * pull[i];
+                }
+            }
+        return sum;
+    }
+
+    void reportSkewness(const pointField& x) const
+    {
+        /*
+            Description:
+                Print the sideways skewness of the last layer.
+
+            Input:
+                x: mesh points
+        */
+
+        if (skewWeight_ <= 0)
+            return;
+        scalar largest = 0, square = 0, count = 0;
+        addSkewEnergy(x, nullptr, &largest, &square);
+        for (const sideFace& side : sides_)
+            count += side.scale > 0 ? (side.nei < 0 ? 0.5 : 1) : 0;
+        reduce(largest, maxOp<scalar>());
+        reduce(square, sumOp<scalar>());
+        reduce(count, sumOp<scalar>());
+        Info << "    sideways skewness / last layer height: rms " << std::sqrt(square / max(count, scalar(1))) << ", max " << largest << endl;
+    }
+
     boolList movable() const
     {
         /*
@@ -1331,6 +1633,7 @@ public:
                 factor: new / old height at each point
         */
 
+        forAll(stack_, p) stack_[p] *= factor[p];
         for (corner& k : corners_)
             if (k.weight > 1 && k.cell < 0)
             {
@@ -1389,6 +1692,24 @@ public:
                     moves = moves || local.kind[p] != FIXED;
             if (moves)
                 local.corners_.append(k);
+        }
+        local.skewWeight_ = skewWeight_;
+        if (skewWeight_ > 0)
+        {
+            local.baseFaces_ = baseFaces_;
+            local.centre_ = centre_;
+            local.core_ = core_;
+            local.stack_ = stack_;
+            // Both ranks of a side face must make the same choice.
+            List<label> moves(baseFaces_.size(), 0);
+            forAll(baseFaces_, i)
+                for (label p : mesh_.faces()[baseFaces_[i]])
+                    if (local.kind[p] != FIXED || local.kind[core_[p]] != FIXED)
+                        moves[i] = 1;
+            const List<label> others(across<label>(moves));
+            for (const sideFace& side : sides_)
+                if (moves[side.own] || (side.nei < 0 ? others[side.coupled] : moves[side.nei]))
+                    local.sides_.append(side);
         }
         return local;
     }
@@ -1470,6 +1791,8 @@ public:
                     g[k.p[3]] += dc;
             }
         }
+        if (skewWeight_ > 0)
+            sum += addSkewEnergy(x, &g);
         syncTools::syncPointList(mesh_, g, plusEqOp<vector>(), vector(Zero));
         reduce(sum, sumOp<scalar>());
         reduce(worst, minOp<scalar>());
@@ -1509,6 +1832,7 @@ public:
             return returnReduce(s, sumOp<scalar>());
         };
         vectorField all(x.size()); // gradient at all points
+        placeSides(x);
         scalar f = evaluate(x, all);
         const scalar before = f;
         vectorField g(all, ids), d(n);
@@ -2459,6 +2783,9 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
     }
     syncTools::syncPointList(mesh, opt.scale, minEqOp<scalar>(), GREAT);
 
+    // The term counts once per layer, like the corners of the prisms.
+    opt.addSkewness(core, wall.patches, height, x, dict.getOrDefault<scalar>("skewWeight", 0) * layers);
+    opt.reportSkewness(x);
     reportTime("grow the prisms");
 
     // Untangle and smooth. Wall points slide on the surface between
@@ -2505,6 +2832,7 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
         }
     }
     straighten();
+    opt.reportSkewness(x);
     reportTime("optimise the prisms");
 
     // Cut the layers, count the faces that violate the quality targets, and
@@ -2574,6 +2902,7 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
         {
             // Start from the best version.
             x = bestX;
+            opt.dropSides(bad);
             if (pass > 1)
             {
                 // Two feature lines closer together than the cells can leave no
@@ -2673,6 +3002,8 @@ void Foam::addWallLayers(meshRefinement& refiner, const searchableSurfaces& geom
     }
     reportTime("repair the bad faces");
     x = bestX;
+    opt.placeSides(x);
+    opt.reportSkewness(x);
     mesh.movePoints(x);
     mesh.moving(false);
     mesh.setInstance(instance);
