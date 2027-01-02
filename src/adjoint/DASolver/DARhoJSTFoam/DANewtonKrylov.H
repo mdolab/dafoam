@@ -495,7 +495,10 @@ public:
     void restoreCheckpoint(const Checkpoint& cp);
 
     /// Boundary phi used by inletOutlet in the converged solution, see freezeBCFlux.
-    const List<scalarField>& phiBC() const { return phiBC_; }
+    const List<scalarField>& phiBC() const
+    {
+        return phiBC_;
+    }
 
     /// Select the physical time coefficients for a primal or replayed step.
     void setBDFOrder(label order);
