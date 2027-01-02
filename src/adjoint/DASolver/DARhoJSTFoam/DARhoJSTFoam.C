@@ -195,10 +195,10 @@ void DARhoJSTFoam::initMeshObjects()
             .lookup("RASModel"));
     // the supported RAS models: SA, SA-neg, SST, and GEKO
     if (turbModelName != "SpalartAllmaras" && turbModelName != "SpalartAllmarasNEG"
-        && turbModelName != "kOmegaSST" && turbModelName != "GEKO")
+        && turbModelName != "kOmegaSST" && turbModelName != "GEKO" && turbModelName != "dummy")
     {
         FatalErrorIn("DARhoJSTFoam::initSolver")
-            << "DARhoJSTFoam supports only the SpalartAllmaras, SpalartAllmarasNEG, kOmegaSST, and GEKO RAS models, not "
+            << "DARhoJSTFoam supports only the dummy (aka laminar), SpalartAllmaras, SpalartAllmarasNEG, kOmegaSST, and GEKO RAS models, not "
             << turbModelName << abort(FatalError);
     }
     daTurbulenceModelPtr_.reset(DATurbulenceModel::New(turbModelName, mesh, daOptionPtr_()));
