@@ -1378,11 +1378,11 @@ class PYDAFOAM(object):
                     model = subprocess.check_output(command + ["simulationType"], text=True).strip()
                     if model == "RAS":
                         model = subprocess.check_output(command + ["RAS.RASModel"], text=True).strip()
-                        supported = model in ("SpalartAllmaras", "SpalartAllmarasNEG", "kOmegaSST", "GEKO")
+                        supported = model in ("SpalartAllmaras", "SpalartAllmarasNEG", "kOmegaSST", "GEKO", "dummy")
                     else:
                         supported = False
                     if not supported:
-                        error = f"DARhoJSTFoam requires RAS with SpalartAllmaras, SpalartAllmarasNEG, kOmegaSST, or GEKO. Selected: {model}."
+                        error = f"DARhoJSTFoam requires RAS with SpalartAllmaras, SpalartAllmarasNEG, kOmegaSST, GEKO, or dummy (laminar). Selected: {model}."
                 except (OSError, subprocess.CalledProcessError) as exc:
                     error = (
                         f"DARhoJSTFoam could not read the turbulence model from constant/turbulenceProperties: {exc}"
