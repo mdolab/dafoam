@@ -73,6 +73,14 @@
         in time. The adjoint then traverses that interval in reverse before
         moving to the preceding interval.
 
+        4. Moving meshes
+
+        The mesh at each step is a rigid motion of the design points (the
+        undeformed mesh), see DAMeshMotion.H. ADF and ADR differentiate the
+        volumes, face areas, and swept volumes of all three BDF2 levels with
+        respect to the design points. The time derivative d(V*W)/dt uses the
+        volume of each level.
+
 \*---------------------------------------------------------------------------*/
 
 #ifndef DARhoJSTFoam_H

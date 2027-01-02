@@ -323,8 +323,12 @@ void DALinearEqn::createMLRKSP(
     assignValueCheckAD(atol, gmresAbsTol);
     KSPSetTolerances(ksp, rtol, atol, PETSC_DEFAULT, maxIts);
 
-    if (printInfo)
+    // The options do not change during a run, so print them only for the first linear equation.
+    // The unsteady adjoint calls this function at every time step
+    static bool printOptions = true;
+    if (printInfo && printOptions)
     {
+        printOptions = false;
         Info << "Solver Type: " << kspObjectType << endl;
         Info << "GMRES Restart: " << restartGMRES << endl;
         Info << "ASM Overlap: " << MLRoverlap << endl;

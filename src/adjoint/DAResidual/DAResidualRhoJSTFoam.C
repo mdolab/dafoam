@@ -1060,6 +1060,12 @@ void DAResidualRhoJSTFoam::addTimeResidual(const wordList& modelStates)
     {
         const scalar coeff = invDt * (bdfOrder == 1 ? (k == 0 ? 1.0 : -1.0) : (k == 0 ? 1.5 : (k == 1 ? -2.0 : 0.5)));
         const bool restart = k == 2 && restartHistory.size();
+        // On moving meshes each old state belongs to its own cell volume
+        const bool oldVolume = k > 0 && mesh_.moving();
+        const auto& Vk = !oldVolume ? V : (k == 1 ? mesh_.V0() : mesh_.V00());
+        auto weight = [&](const bool normalized, const label i) -> scalar {
+            return normalized ? (oldVolume ? scalar(Vk[i] / V[i]) : scalar(1)) : Vk[i];
+        };
         auto level = [k](const auto& field) -> const auto&
         {
             return k == 0 ? field : (k == 1 ? field.oldTime() : field.oldTime().oldTime());
@@ -1075,9 +1081,9 @@ void DAResidualRhoJSTFoam::addTimeResidual(const wordList& modelStates)
             density[i] = rho;
             const vector m = restart ? vector(restartHistory[idx + 1], restartHistory[idx + 2], restartHistory[idx + 3]) : rho * U[i];
             const scalar E = restart ? restartHistory[idx + 4] : rho * (Cp_ * (T[i] - 298.15) - T[i] * R + 0.5 * magSqr(U[i]));
-            pRes_[i] += coeff * (pv ? scalar(1) : V[i]) * rho;
-            URes_[i] += coeff * (uv ? scalar(1) : V[i]) * m;
-            TRes_[i] += coeff * (tv ? scalar(1) : V[i]) * E;
+            pRes_[i] += coeff * weight(pv, i) * rho;
+            URes_[i] += coeff * weight(uv, i) * m;
+            TRes_[i] += coeff * weight(tv, i) * E;
         }
         forAll(modelStates, t)
         {
@@ -1088,7 +1094,7 @@ void DAResidualRhoJSTFoam::addTimeResidual(const wordList& modelStates)
             forAll(q, i)
             {
                 const scalar conserved = restart ? restartHistory[i * width + 5 + t] : density[i] * q[i];
-                res[i] += coeff * (normalized ? scalar(1) : V[i]) * conserved;
+                res[i] += coeff * weight(normalized, i) * conserved;
             }
         }
     }
@@ -1117,6 +1123,13 @@ void DAResidualRhoJSTFoam::correctBoundaryConditions()
     Description:
         Update the boundary condition for all the states in the selected solver
     */
+
+    // At a replayed time step, inletOutlet uses the phi of the converged primal step
+    forAll(phiBC, patchI)
+    {
+        phi_.boundaryFieldRef()[patchI] = phiBC[patchI];
+    }
+
     U_.correctBoundaryConditions();
     // rotating walls of the MRF zones: U = Omega x r
     MRF_.correctBoundaryVelocity(U_);

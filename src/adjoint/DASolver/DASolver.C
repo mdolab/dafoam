@@ -74,8 +74,10 @@ DASolver::DASolver(
 
     daOptionPtr_.reset(new DAOption(meshPtr_(), pyOptions_));
 
-    // Native JST motion needs live wall distances and owns its mesh history.
-    if (!isJST || !dynamic_cast<dynamicFvMesh&>(meshPtr_()).dynamic())
+    // Native JST motion needs live wall distances and owns its mesh history. With AD,
+    // use the same wall distances in the primal and AD solvers, as for fixed meshes.
+    if (!isJST || !dynamic_cast<dynamicFvMesh&>(meshPtr_()).dynamic()
+        || daOptionPtr_->getAllOptions().subDict("useAD").getWord("mode") != "none")
     {
         this->freezeWallDistance();
     }

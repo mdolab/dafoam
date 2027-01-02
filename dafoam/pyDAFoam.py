@@ -570,6 +570,8 @@ class DAOPTION(object):
         #     active: Set True to run unsteady.
         #     deltaT, endTime: The physical time step and end time in seconds (required when active).
         #     writeInterval: Write the fields every writeInterval time steps (and at the last step).
+        #     Moving mesh: set the motion in constant/dynamicMeshDict. Derivatives support rigid motion of the whole
+        #       mesh (motionSolver solidBody), e.g., pitch, plunge, or multiMotion to mix them.
         #     checkpointInterval: Save an in-memory checkpoint every K physical steps for AD.
         #       The default (1) stores every state and skips replay. Larger K saves fewer checkpoints
         #       and caches one longer interval. For 20 steps and K = 6, the adjoint starts with
